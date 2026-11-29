@@ -132,8 +132,8 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
   // 2) vt.ready 首帧立即无延迟起飞：水波从指尖高速涌出，胶囊浮于顶层跟手滑行，双翼丝滑展收
   return runCircularTransition({
     originPt: pt,
-    durationMs: 360,
-    easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+    durationMs: 620,
+    easing: 'cubic-bezier(0.22, 0.82, 0.36, 1)',
     waveTone: m === 'iteration' ? 'cool' : 'warm',
     mutateDOM: () => applyWorkModeDOM(m, !hasVT, { deferMotion: hasVT }),
     onReady: () => {

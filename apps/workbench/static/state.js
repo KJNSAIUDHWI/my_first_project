@@ -82,8 +82,8 @@ function playFallbackWave(tone, originPt) {
  */
 function runCircularTransition({
   originPt = null,
-  durationMs = 360,
-  easing = 'cubic-bezier(0.16, 1, 0.3, 1)',
+  durationMs = 620,
+  easing = 'cubic-bezier(0.22, 0.82, 0.36, 1)',
   waveTone = 'warm',
   mutateDOM,
   onReady = null,
