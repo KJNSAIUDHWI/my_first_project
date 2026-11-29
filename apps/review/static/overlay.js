@@ -385,7 +385,7 @@ function renderFillMarginInto(el, it, containerSource = "pop") {
 
 function renderLowConfFocusOverlay() {
   const f = state.focusedLowConf;
-  if (!f || !state.img || !f.box || f.box.length !== 4) return;
+  if (!state.showConf || !f || !state.img || !f.box || f.box.length !== 4) return;
   const [x1, y1, x2, y2] = f.box;
   const sx1 = x1 * state.scale + state.tx;
   const sy1 = y1 * state.scale + state.ty;
@@ -994,7 +994,7 @@ function renderOverlays() {
       }
 
       const chip = document.createElement("div");
-      const low = isLowConfChoice(it);
+      const low = state.showConf && isLowConfChoice(it);
       const edited = Boolean(
         (state.itemEdits[it.id] && state.itemEdits[it.id].answer !== undefined) ||
         (((state.feedback.items || {})[it.id] || {}).answer !== undefined)
@@ -1017,7 +1017,7 @@ function renderOverlays() {
       chip.style.fontSize = fs + "px";
       chip.style.left = Math.round(sx1) + "px";
       chip.style.top = Math.round(sy1 + (bh - h) / 2) + "px";
-      const ruleTip = isChoiceRuleInferred(it) ? " · 题号由几何连续性规则推算补全（非OCR）" : "";
+      const ruleTip = (state.showConf && isChoiceRuleInferred(it)) ? " · 题号由几何连续性规则推算补全（非OCR）" : "";
       const stdTip = cg ? ` · 标准答案 ${cg.standard}（得分 ${fmtScoreNum(cg.earned)}/${fmtScoreNum(cg.possible)}）` : "";
       chip.title = `第 ${it.number || "?"} 题：${ans}${stdTip}${ruleTip}（单击原地改选项）`;
       chip.onmouseenter = () => setHoverCanvasItem(it.id);
@@ -1202,10 +1202,12 @@ function renderInlinePop(it) {
 
   if (it.kind === "choice") {
     const cur = getChoiceDisplayAnswer(it);
-    const showTrust = isLowConfChoice(it);
-    const ruleBanner = isChoiceRuleInferred(it)
-      ? `<div style="font-size:11.5px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;margin-bottom:6px;">规则推算补全（非OCR识别）：PP-OCRv6 原读 ${escHtml(it.recognition.no_raw > 0 ? it.recognition.no_raw : "?")}，按几何连续性规则补为第 ${escHtml(it.number)} 题</div>`
-      : (showTrust ? `<div style="font-size:11.5px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;margin-bottom:6px;">${escHtml(describeLowConfChoice(it))}</div>` : "");
+    const showTrust = state.showConf && isLowConfChoice(it);
+    const ruleBanner = state.showConf
+      ? (isChoiceRuleInferred(it)
+        ? `<div style="font-size:11.5px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;margin-bottom:6px;">规则推算补全（非OCR识别）：PP-OCRv6 原读 ${escHtml(it.recognition.no_raw > 0 ? it.recognition.no_raw : "?")}，按几何连续性规则补为第 ${escHtml(it.number)} 题</div>`
+        : (showTrust ? `<div style="font-size:11.5px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;margin-bottom:6px;">${escHtml(describeLowConfChoice(it))}</div>` : ""))
+      : "";
     pop.innerHTML = `
       <div class="inline-pop-head">
         <span>修改第 ${escHtml(it.number || "?")} 题答案</span>
@@ -1214,7 +1216,7 @@ function renderInlinePop(it) {
       ${ruleBanner}
       <input id="popInput" placeholder="输入选项如 A / BD" style="font-weight:700;text-transform:uppercase;">
       <div class="inline-pop-foot">
-        <span>${escHtml(choiceConfText(it) || "回车保存")}</span>
+        <span>${escHtml((state.showConf && choiceConfText(it)) || "回车保存")}</span>
         <div style="display:flex;gap:6px;">
           ${showTrust ? `<button id="popTrust" style="padding:3px 9px;background:#15803d;color:#fff;border-color:#15803d;font-weight:600;">${uiIcon("check", "ui-ico-xs")}<span>信任无误</span></button>` : ""}
           <button class="btn-primary" id="popSave" style="padding:3px 10px;">确定</button>
@@ -1255,7 +1257,7 @@ function renderInlinePop(it) {
   } else {
     const title = it.kind === "identity" ? "姓名学号" : ("第 " + ((it.transcription && it.transcription.question_number) || it.number || "?") + " 题");
     const cur = getFillDisplayText(it);
-    const showTrust = !isItemTrusted(it) && Boolean(it.error || (it.issues && it.issues.length > 0));
+    const showTrust = state.showConf && !isItemTrusted(it) && Boolean(it.error || (it.issues && it.issues.length > 0));
     pop.innerHTML = `
       <div class="inline-pop-head">
         <span>修改 ${escHtml(title)} 识别文字</span>

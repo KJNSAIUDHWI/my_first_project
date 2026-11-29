@@ -556,7 +556,7 @@ function renderRightPanel() {
         (state.itemEdits[it.id] && state.itemEdits[it.id].answer !== undefined) ||
         (((state.feedback.items || {})[it.id] || {}).answer !== undefined)
       );
-      chip.className = "choice-chip" + (isLowConfChoice(it) ? " low-conf" : "") + (edited ? " edited" : "");
+      chip.className = "choice-chip" + ((state.showConf && isLowConfChoice(it)) ? " low-conf" : "") + (edited ? " edited" : "");
       chip.innerHTML = `
         <div class="choice-top"><span class="choice-no">${escHtml(it.number || "?")}</span><span class="choice-ans">${escHtml(getChoiceDisplayAnswer(it))}</span></div>
         <div class="choice-conf">${escHtml(choiceConfText(it) || "—")}</div>

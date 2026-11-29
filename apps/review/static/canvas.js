@@ -427,7 +427,7 @@ function renderFxCanvasNow() {
       if (skipFocusId && it.id === skipFocusId) return;
       const [x1, y1, x2, y2] = it.box;
       const cg = pgGrade && pgGrade.items ? pgGrade.items[it.id] : null;
-      const low = isLowConfChoice(it);
+      const low = state.showConf && isLowConfChoice(it);
       fxCtx.lineWidth = (cg ? 1.9 : 1.55) * inv;
       if (cg && cg.status === "correct") {
         fxCtx.fillStyle = "rgba(22, 163, 74, 0.12)";
