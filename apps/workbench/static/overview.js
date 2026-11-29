@@ -635,13 +635,17 @@ function renderOverview(data) {
 }
 
 async function openTask(taskId, hostForLinks, extra = {}) {
-  showBanner('gui', '正在打开审核页...', 5000);
-  const pendingWin = window.open('about:blank', '_blank');
-  if (pendingWin && pendingWin.document) {
-    try {
-      pendingWin.document.title = '正在打开...';
-      pendingWin.document.body.innerHTML = '<div style="font-family:sans-serif;padding:40px;color:#475569;text-align:center;">正在准备审核页面...</div>';
-    } catch (_) {}
+  showBanner('gui', '正在启动并打开审核页...', 5000);
+  const desktop = isDesktopShell();
+  let pendingWin = null;
+  if (!desktop) {
+    pendingWin = window.open('about:blank', '_blank');
+    if (pendingWin && pendingWin.document) {
+      try {
+        pendingWin.document.title = '正在打开...';
+        pendingWin.document.body.innerHTML = '<div style="font-family:sans-serif;padding:40px;color:#475569;text-align:center;">正在准备审核页面...</div>';
+      } catch (_) {}
+    }
   }
   try {
     const res = await api('/api/service/ensure', { method: 'POST', body: JSON.stringify({ task_id: taskId, ...extra }) });
@@ -649,8 +653,14 @@ async function openTask(taskId, hostForLinks, extra = {}) {
     const qs = who ? ('?reviewer=' + encodeURIComponent(who)) : '';
     const url = `http://${hostForLinks}:${res.port}/${qs}`;
     pingPresence(taskId);
-    if (pendingWin && !pendingWin.closed) pendingWin.location.href = url;
-    else window.location.href = url;
+    if (desktop) {
+      await openExternalUrl(url);
+      showBanner('gui', `已在系统浏览器中打开（端口 ${res.port}）`, 3500);
+    } else if (pendingWin && !pendingWin.closed) {
+      pendingWin.location.href = url;
+    } else {
+      window.location.href = url;
+    }
     await refreshOverview();
   } catch (err) {
     if (pendingWin && !pendingWin.closed) pendingWin.close();

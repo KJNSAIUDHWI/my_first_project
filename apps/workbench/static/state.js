@@ -410,3 +410,31 @@ async function api(url, opts = {}) {
   return data;
 }
 
+function isDesktopShell() {
+  return Boolean(window.__IS_DESKTOP_SHELL__ || window.pywebview?.api);
+}
+
+async function openExternalUrl(url) {
+  const absUrl = new URL(url, window.location.origin).href;
+  if (window.pywebview?.api?.open_url) {
+    try {
+      const res = await window.pywebview.api.open_url(absUrl);
+      if (res && res.ok) return true;
+    } catch (_) {}
+  }
+  if (isDesktopShell()) {
+    try {
+      const res = await api('/api/system/open-url', {
+        method: 'POST',
+        body: JSON.stringify({ url: absUrl }),
+      });
+      if (res && res.ok) return true;
+    } catch (_) {}
+    window.open(absUrl, '_blank');
+    return true;
+  }
+  const w = window.open(absUrl, '_blank');
+  if (!w) window.location.href = absUrl;
+  return true;
+}
+

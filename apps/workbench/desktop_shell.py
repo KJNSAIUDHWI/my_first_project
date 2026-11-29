@@ -15,7 +15,9 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,6 +94,19 @@ class DesktopBridge:
         except Exception as exc:
             return {"ok": False, "error": f"系统默认打开失败：{exc}"}
 
+    def open_url(self, target_url: str) -> dict:
+        raw = str(target_url or "").strip()
+        parsed = urllib.parse.urlparse(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": f"不支持的网页地址：{raw}"}
+        try:
+            opened = webbrowser.open(raw, new=2)
+            if not opened and os.name == "nt":
+                os.startfile(raw)  # type: ignore[attr-defined]
+            return {"ok": True, "url": raw}
+        except Exception as exc:
+            return {"ok": False, "error": f"在浏览器中打开失败：{exc}"}
+
 
 def _extract_drop_paths(event: dict) -> list[str]:
     if not isinstance(event, dict):
@@ -122,6 +137,7 @@ def launch_desktop(port: int = 8888, batches_root: Path | None = None, debug: bo
     bridge = DesktopBridge(ROOT)
 
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+    webview.settings["ALLOW_DOWNLOADS"] = True
     window = webview.create_window(
         title="自动改卷工作台",
         url=url,

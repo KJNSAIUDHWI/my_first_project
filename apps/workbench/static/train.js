@@ -173,12 +173,19 @@ async function refreshTrainOverview(force = true) {
   finally { TRAIN_INFLIGHT = false; }
 }
 async function openMonitor(runName = '') {
-  const pendingWin = window.open('about:blank', '_blank');
+  const desktop = isDesktopShell();
+  const pendingWin = desktop ? null : window.open('about:blank', '_blank');
   try {
     const res = await api('/api/train/monitor', { method: 'POST', body: JSON.stringify({ run: runName }) });
     const url = `http://${window.location.hostname || '127.0.0.1'}:${res.port}/`;
-    if (pendingWin && !pendingWin.closed) pendingWin.location.href = url;
-    else window.open(url, '_blank');
+    if (desktop) {
+      await openExternalUrl(url);
+      showBanner('gui', `已在系统浏览器中打开训练监控（端口 ${res.port}）`, 3500);
+    } else if (pendingWin && !pendingWin.closed) {
+      pendingWin.location.href = url;
+    } else {
+      window.open(url, '_blank');
+    }
   } catch (err) {
     if (pendingWin && !pendingWin.closed) pendingWin.close();
     alert(err.message);

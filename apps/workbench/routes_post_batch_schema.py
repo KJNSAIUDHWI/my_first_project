@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import urllib.parse
+import webbrowser
 from pathlib import Path
 
 from apps.workbench import core
@@ -557,6 +558,27 @@ def handle_post_batch_schema(self, state, path: str, body: dict) -> bool:
             self._send_json(200, {"ok": True, "path": str(p)})
         except Exception as exc:
             self._send_json(400, {"ok": False, "error": f"打开文件失败：{exc}"})
+        return True
+
+    if path == "/api/system/open-url":
+        if not self._require_host():
+            return True
+        raw_url = str(body.get("url") or "").strip()
+        parsed_u = urllib.parse.urlparse(raw_url)
+        allowed_ports = {state.port, 8888, 8900, 8901, 8904, 8905}
+        if parsed_u.scheme not in ("http", "https") or not parsed_u.hostname:
+            self._send_json(400, {"ok": False, "error": f"无效的网页地址：{raw_url}"})
+            return True
+        if parsed_u.port not in allowed_ports:
+            self._send_json(403, {"ok": False, "error": f"仅允许打开本工作台关联端口，拒绝端口：{parsed_u.port}"})
+            return True
+        try:
+            opened = webbrowser.open(raw_url, new=2)
+            if not opened and os.name == "nt":
+                os.startfile(raw_url)  # type: ignore[attr-defined]
+            self._send_json(200, {"ok": True, "url": raw_url})
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": f"打开网页失败：{exc}"})
         return True
 
     if path == "/api/ingest":

@@ -147,6 +147,22 @@ class TestIngestDesktopAndStream(unittest.TestCase):
         paths = desktop_shell._extract_drop_paths(ev)
         self.assertEqual(paths, [r"D:\试卷\期中", r"D:\试卷\单图.jpg"])
 
+    def test_desktop_bridge_open_url_validates_and_opens_http(self):
+        from unittest import mock
+        from apps.workbench import desktop_shell
+
+        bridge = desktop_shell.DesktopBridge(desktop_shell.ROOT)
+        bad = bridge.open_url("about:blank")
+        self.assertFalse(bad["ok"])
+        bad_js = bridge.open_url("javascript:alert(1)")
+        self.assertFalse(bad_js["ok"])
+
+        opened = []
+        with mock.patch.object(desktop_shell.webbrowser, "open", side_effect=lambda u, new=2: opened.append(u) or True):
+            ok = bridge.open_url("http://127.0.0.1:8904/?reviewer=%E4%B8%BB%E6%9C%BA")
+        self.assertTrue(ok["ok"])
+        self.assertEqual(opened, ["http://127.0.0.1:8904/?reviewer=%E4%B8%BB%E6%9C%BA"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -366,7 +366,9 @@ $('btnClearSchema').onclick = async () => {
 };
 $('btnExportGradesCsv').onclick = () => {
   const bid = OVERVIEW?.active_batch?.batch_id || '';
-  window.open('/api/grades.csv' + (bid ? `?batch_id=${encodeURIComponent(bid)}` : ''), '_blank');
+  const path = '/api/grades.csv' + (bid ? `?batch_id=${encodeURIComponent(bid)}` : '');
+  if (isDesktopShell()) openExternalUrl(path);
+  else window.open(path, '_blank');
 };
 
 function renderMemCropStrip(data) {
