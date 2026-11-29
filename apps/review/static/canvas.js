@@ -214,16 +214,18 @@ function resolveFocusTargetSpec() {
   if (focusItem.kind === "choice") {
     const cg = (gradingOn && pgGrade && pgGrade.items) ? pgGrade.items[focusItem.id] : null;
     if (cg && cg.status === "correct") { rgb = [22, 163, 74]; fillA = 0.19; }
-    else if (cg && cg.status === "partial") { rgb = [234, 88, 12]; fillA = 0.19; }
+    else if (cg && cg.status === "partial") { rgb = [194, 134, 8]; fillA = 0.20; }
     else if (cg && cg.status === "wrong") { rgb = [220, 38, 38]; fillA = 0.18; }
+    else if (gradingOn) { rgb = [100, 116, 139]; fillA = 0.14; }
     else { rgb = isIter ? [37, 99, 235] : [196, 125, 23]; fillA = 0.16; }
   } else if (focusItem.kind === "fill") {
     if (gradingOn) {
       const fSum = summarizeFillGrade(focusItem, pgGrade);
       if (fSum.state === "correct") { rgb = [22, 163, 74]; fillA = isPinned ? 0.16 : 0.12; }
       else if (fSum.state === "wrong") { rgb = [220, 38, 38]; fillA = isPinned ? 0.16 : 0.12; }
-      else if (fSum.state === "mixed") { rgb = [71, 85, 105]; fillA = isPinned ? 0.15 : 0.11; }
-      else if (fSum.state === "pending") { rgb = [161, 98, 7]; fillA = isPinned ? 0.15 : 0.11; }
+      else if (fSum.state === "mixed") { rgb = [194, 134, 8]; fillA = isPinned ? 0.17 : 0.13; }
+      else if (fSum.state === "pending") { rgb = [2, 132, 199]; fillA = isPinned ? 0.15 : 0.11; }
+      else { rgb = [100, 116, 139]; fillA = isPinned ? 0.14 : 0.10; }
     }
   } else if (focusItem.kind === "identity") {
     rgb = [51, 65, 85];
@@ -338,14 +340,18 @@ function renderFxCanvasNow() {
       const confVal = typeof b.confidence === "number" ? b.confidence : (typeof b.conf === "number" ? b.conf : null);
       const lowBox = Boolean(state.showConf && !b.trusted && confVal !== null && confVal < 0.70);
       if (b.cls === 0) {
-        fxCtx.lineWidth = 1.55 * inv;
-        fxCtx.strokeStyle = lowBox ? "#d97706" : identityColor;
+        fxCtx.save();
+        fxCtx.lineWidth = (lowBox ? 2.0 : 1.55) * inv;
+        fxCtx.strokeStyle = lowBox ? "#7c3aed" : identityColor;
+        if (lowBox) fxCtx.setLineDash([5 * inv, 3.5 * inv]);
         fxCtx.strokeRect(x1, y1, bw, bh);
+        fxCtx.restore();
         return;
       }
       let strokeCol = viewBaseColor;
       let fillCol = null;
       let lw = 1.55;
+      let dashed = false;
       const bound = findBoundItemForBox(b);
       if (gradingOn && bound && bound.kind === "fill") {
         const fSum = summarizeFillGrade(bound, pgGrade);
@@ -358,26 +364,36 @@ function renderFxCanvasNow() {
           fillCol = "rgba(220, 38, 38, 0.06)";
           lw = 1.75;
         } else if (fSum.state === "mixed") {
-          strokeCol = "rgba(71, 85, 105, 0.78)";
-          fillCol = "rgba(148, 163, 184, 0.045)";
-          lw = 1.65;
+          strokeCol = "rgba(194, 134, 8, 0.88)";
+          fillCol = "rgba(234, 179, 8, 0.085)";
+          lw = 1.80;
         } else if (fSum.state === "pending") {
-          strokeCol = "rgba(161, 98, 7, 0.80)";
-          fillCol = "rgba(250, 204, 21, 0.06)";
+          strokeCol = "rgba(2, 132, 199, 0.80)";
+          fillCol = "rgba(56, 189, 248, 0.06)";
           lw = 1.65;
+        } else {
+          // 判分视图下未配标准答案的单题：降级为中性浅灰虚线，绝不与半对黄撞色
+          strokeCol = "rgba(100, 116, 139, 0.72)";
+          fillCol = "rgba(148, 163, 184, 0.035)";
+          lw = 1.5;
+          dashed = true;
         }
       }
-      if (lowBox && !fillCol) {
-        strokeCol = "#d97706";
-        lw = 1.9;
+      if (lowBox) {
+        strokeCol = "#7c3aed";
+        lw = 2.05;
+        dashed = true;
       }
       if (fillCol) {
         fxCtx.fillStyle = fillCol;
         fxCtx.fillRect(x1, y1, bw, bh);
       }
+      fxCtx.save();
       fxCtx.lineWidth = lw * inv;
       fxCtx.strokeStyle = strokeCol;
+      if (dashed) fxCtx.setLineDash([5 * inv, 3.5 * inv]);
       fxCtx.strokeRect(x1, y1, bw, bh);
+      fxCtx.restore();
       return;
     }
 
@@ -443,7 +459,7 @@ function renderFxCanvasNow() {
       ? "#2563eb"
       : ((isVlmRecogCls(b.cls) && b._needsRecog)
           ? "#d97706"
-          : ((state.showConf && !b.trusted && confVal !== null && confVal < 0.7) ? "#d97706" : meta.color));
+          : ((state.showConf && !b.trusted && confVal !== null && confVal < 0.7) ? "#7c3aed" : meta.color));
     fxCtx.beginPath();
     traceRoundedRect(fxCtx, tx, ty, tw, th, 3.2 * inv);
     fxCtx.fill();
@@ -472,23 +488,37 @@ function renderFxCanvasNow() {
       const [x1, y1, x2, y2] = it.box;
       const cg = (gradingOn && pgGrade && pgGrade.items) ? pgGrade.items[it.id] : null;
       const low = state.showConf && isLowConfChoice(it);
+      fxCtx.save();
+      let dashed = false;
       fxCtx.lineWidth = (cg ? 1.85 : 1.55) * inv;
       if (cg && cg.status === "correct") {
         fxCtx.fillStyle = "rgba(22, 163, 74, 0.11)";
         fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
         fxCtx.strokeStyle = "#16a34a";
       } else if (cg && cg.status === "partial") {
-        fxCtx.fillStyle = "rgba(234, 88, 12, 0.13)";
+        fxCtx.fillStyle = "rgba(234, 179, 8, 0.15)";
         fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
-        fxCtx.strokeStyle = "#ea580c";
+        fxCtx.strokeStyle = "#c28608";
       } else if (cg && cg.status === "wrong") {
         fxCtx.fillStyle = "rgba(220, 38, 38, 0.13)";
         fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
         fxCtx.strokeStyle = "#dc2626";
+      } else if (gradingOn) {
+        fxCtx.fillStyle = "rgba(148, 163, 184, 0.05)";
+        fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        fxCtx.strokeStyle = "rgba(100, 116, 139, 0.72)";
+        dashed = true;
       } else {
-        fxCtx.strokeStyle = low ? "#d97706" : viewBaseColor;
+        fxCtx.strokeStyle = viewBaseColor;
       }
+      if (low) {
+        fxCtx.strokeStyle = "#7c3aed";
+        fxCtx.lineWidth = 2.05 * inv;
+        dashed = true;
+      }
+      if (dashed) fxCtx.setLineDash([5 * inv, 3.5 * inv]);
       fxCtx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      fxCtx.restore();
     });
   }
 

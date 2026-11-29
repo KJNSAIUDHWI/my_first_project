@@ -39,7 +39,7 @@ function renderLowConfFocusOverlay() {
   const trustBtn = document.createElement("button");
   trustBtn.className = "lowconf-trust-btn";
   trustBtn.innerHTML = `${uiIcon("check", "ui-ico-xs")}<span>信任无误</span>`;
-  trustBtn.title = "确认此处识别无误，立即清除低置信度橙色警告";
+  trustBtn.title = "确认此处识别无误，立即清除低置信度紫色警告";
   trustBtn.onmousedown = (e) => { e.stopPropagation(); };
   trustBtn.onclick = (e) => {
     e.stopPropagation();
@@ -629,10 +629,11 @@ function renderOverlays() {
       );
       let gCls = "";
       if (cg && cg.status) gCls = " grade-" + cg.status;
+      else if (gradingOn) gCls = " grade-unkeyed";
       chip.dataset.itemId = it.id;
       chip.className = "overlay-chip overlay-choice"
         + gCls
-        + (low && !gCls ? " low-conf" : "")
+        + (low ? " low-conf" : "")
         + (edited ? " edited" : "")
         + (focusId && focusId === it.id ? " active" : "");
       const ans = getChoiceDisplayAnswer(it);
@@ -646,7 +647,9 @@ function renderOverlays() {
       chip.style.left = Math.round(sx1) + "px";
       chip.style.top = Math.round(sy1 + (bh - h) / 2) + "px";
       const ruleTip = (state.showConf && isChoiceRuleInferred(it)) ? " · 题号由几何连续性规则推算补全（非OCR）" : "";
-      const stdTip = cg ? ` · 标准答案 ${cg.standard}（得分 ${fmtScoreNum(cg.earned)}/${fmtScoreNum(cg.possible)}）` : "";
+      const stdTip = cg
+        ? ` · 标准答案 ${cg.standard}（得分 ${fmtScoreNum(cg.earned)}/${fmtScoreNum(cg.possible)}）`
+        : (gradingOn ? " · 未配标准答案" : "");
       const diagTip = low ? " · 右键查看低置信度环节" : "";
       chip.title = `第 ${it.number || "?"} 题：${ans}${stdTip}${ruleTip}${diagTip}（单击原地改选项）`;
       chip.onmouseenter = () => setHoverCanvasItem(it.id);
@@ -743,9 +746,16 @@ function renderOverlays() {
       const fSum = gradingOn ? summarizeFillGrade(it, pgGrade) : { total: 0, state: "none", dots: [] };
       const tag = document.createElement("div");
       tag.dataset.itemId = it.id;
-      const gradeCls = fSum.total > 0 ? ` grade-${fSum.state}` : "";
+      const gradeCls = fSum.total > 0 ? ` grade-${fSum.state}` : (gradingOn ? " grade-unkeyed" : "");
+      const hasLowFillBox = Boolean(state.showConf && state.workingBoxes.some(wb => {
+        if (!wb || wb.trusted) return false;
+        const cv = typeof wb.confidence === "number" ? wb.confidence : (typeof wb.conf === "number" ? wb.conf : null);
+        if (cv === null || cv >= 0.70) return false;
+        return wb.item_id === it.id || (wb.box && it.box && boxIoU(wb.box, it.box) > 0.75);
+      }));
       tag.className = "fill-mini-tag"
         + gradeCls
+        + (hasLowFillBox ? " low-conf" : "")
         + (edited ? " edited" : (isFailed ? " failed" : (isPending ? " pending" : "")))
         + (isActive ? " active" : "")
         + (isPinned ? " pinned" : "");
@@ -777,7 +787,7 @@ function renderOverlays() {
         dot.title = "含学生未作答空位";
         tag.appendChild(dot);
       }
-      const gradeTip = fSum.total > 0 ? ` · 对${fSum.correct}/共${fSum.total}空` : "";
+      const gradeTip = fSum.total > 0 ? ` · 对${fSum.correct}/共${fSum.total}空` : (gradingOn ? " · 未配标准答案" : "");
       tag.title = `第 ${qno} 题${gradeTip}（悬停预览，点击固定改字）`;
       tag.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
       tag.onmouseenter = () => setHoverCanvasItem(it.id);
