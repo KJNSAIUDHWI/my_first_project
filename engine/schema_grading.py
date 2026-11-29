@@ -29,18 +29,43 @@ def _normalize_fill_answer(raw: str) -> str:
         return ''
     # 去掉公式外层美元符号以便与纯文本答案比对
     s = s.replace('$', '')
+    # 剥离常见 LaTeX 字体/文本封装命令（如 \mathrm{m/s} -> m/s，\text{北} -> 北）
+    s = re.sub(r'\\(?:mathrm|text|textbf|textit|rm|bf)\s*\{([^{}]*)\}', r'\1', s)
+    s = re.sub(r'\\(?:left|right|quad|qquad)\b', '', s)
+    # 简单分数 \frac{a}{b} / \dfrac{a}{b} -> a/b
+    s = re.sub(r'\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}', r'\1/\2', s)
+    # 角度/摄氏度符号归一化
+    s = re.sub(r'\^\s*\{\s*\\circ\s*\}|\^\s*\\circ|\\circ', '°', s)
+    s = s.replace('℃', '°c').replace('°C', '°c')
     s = s.replace('×', '*').replace('·', '*').replace('\\times', '*').replace('\\cdot', '*')
+    s = s.replace('÷', '/').replace('\\div', '/')
     s = s.replace('−', '-').replace('—', '-').replace('–', '-')
     s = s.replace('，', ',').replace('。', '.').replace('；', ';').replace('（', '(').replace('）', ')')
     s = re.sub(r'\s+', '', s)
     return s.lower()
 
 
+def _try_parse_real(s: str) -> float | None:
+    try:
+        v = float(s)
+        return v if math.isfinite(v) else None
+    except ValueError:
+        pass
+    m = re.fullmatch(r'([+-]?\d+(?:\.\d+)?)/([+-]?\d+(?:\.\d+)?)', s)
+    if m:
+        num = float(m.group(1))
+        den = float(m.group(2))
+        if math.isfinite(num) and math.isfinite(den) and abs(den) > 1e-12:
+            return num / den
+    return None
+
+
 def _answers_equivalent(student_raw: str, std_raw: str) -> bool:
     s_norm = _normalize_fill_answer(student_raw)
     if not s_norm:
         return False
-    # 支持 | 或 ； 分隔多组等价参考答案
+    sf = _try_parse_real(s_norm)
+    # 支持 | 分隔多组等价参考答案
     variants = [v.strip() for v in re.split(r'\s*\|\s*', str(std_raw or '')) if v.strip()]
     for v in variants:
         v_norm = _normalize_fill_answer(v)
@@ -48,14 +73,11 @@ def _answers_equivalent(student_raw: str, std_raw: str) -> bool:
             continue
         if s_norm == v_norm:
             return True
-        # 纯数值等价（如 2.50 == 2.5, +3 == 3）
-        try:
-            sf = float(s_norm)
-            vf = float(v_norm)
-            if math.isfinite(sf) and math.isfinite(vf) and abs(sf - vf) <= 1e-6:
+        # 纯数值及简单分数等价（如 2.50 == 2.5 == 5/2 == \frac{5}{2}, +3 == 3）
+        if sf is not None:
+            vf = _try_parse_real(v_norm)
+            if vf is not None and abs(sf - vf) <= 1e-6:
                 return True
-        except ValueError:
-            pass
     return False
 
 

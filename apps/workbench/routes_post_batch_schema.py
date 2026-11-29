@@ -372,10 +372,13 @@ def handle_post_raw(self, state, path: str, parsed) -> bool:
                 f"用户刚刚为批次「{batch['batch_id']}」上传了一份试卷标准答案文件：{manifest['source_name']}（共 {manifest['page_count']} 页）。\n"
                 f"- 已提取的清晰答案页图片：{json.dumps(imgs, ensure_ascii=False)}\n"
                 + (f"- 已提取的 PDF 文本文件：{txt_file}\n" if txt_file else "")
-                + "请你仔细阅读上述答案文件（图片与文本），完整整理出所有选择题（单选/多选及分值，多选题默认漏选给一半即 partial_score=score*0.5）与填空/实验题（大题号、小题号、每小题空位数量、每空标准答案、分值、含图舍弃标志），"
-                f"先将标准 exam_schema JSON 写入 `{out_src_dir / 'parsed_schema.json'}`，再立即执行同构 CLI 生效并推送界面：\n"
-                f"`python -m apps.workbench schema set --batch \"{batch['batch_id']}\" --file \"{out_src_dir / 'parsed_schema.json'}\" --hub http://127.0.0.1:{state.port} --json`\n"
-                "完成后用简明中文向用户汇报已解析的选择题数、填空题大题数与总分。"
+                + "请你以图片视觉印刷内容为准（结合提取文本交叉校验），完整整理出所有选择题与填空/实验题，严格遵守以下规范：\n"
+                + "1. 先读取原卷真实分值写入 scoring 与每题 score/scores；选择题键用纯数字，多选题字母升序无空格，漏选分 partial_score 优先按原卷否则默认 score*0.5；\n"
+                + "2. 填空/实验题按严格逐空 0/1 拆槽（answers/scores 长度等于 blanks），无子问用 \"无小题号\"，有子问用纯编号 \"1\"/\"2\"；同一空多个等价答案用 \" | \" 分隔，严禁合并独立空；\n"
+                + "3. 剥离【解析】【详解】、答：、分值括号等冗余说明；开放主观空（合理即可等）以 \"开放:\" 开头；画图/连线题设 discard_if_figure=true；公式用 LaTeX `$...$` 且反斜杠双写。\n"
+                + f"请先将标准 exam_schema JSON 写入 `{out_src_dir / 'parsed_schema.json'}`，再立即执行同构 CLI 生效并推送界面：\n"
+                + f"`python -m apps.workbench schema set --batch \"{batch['batch_id']}\" --file \"{out_src_dir / 'parsed_schema.json'}\" --hub http://127.0.0.1:{state.port} --json`\n"
+                + "完成后用简明中文向用户汇报已解析的选择题数、填空题大题数与总分。"
             )
             ai_started = None
             if auto_ai:

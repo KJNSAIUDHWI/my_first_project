@@ -172,6 +172,74 @@ def extract_answer_source(source_path: Path, out_dir: Path, max_pages: int = 16,
     return manifest
 
 
+def build_answer_schema_parse_prompt(
+    manifest: dict | None = None,
+    *,
+    subject: str = '',
+    title: str = '',
+) -> str:
+    """生成高精度的试卷标准答案解析提示词（供直连与流式 VLM 解析共用，与手写转录及 0/1 判分引擎严格对齐）。"""
+    prompt = (
+        '你是高精度的中小学/理科试卷标准答案与结构化解析引擎。请根据提供的参考答案页面（图片与提取文本），'
+        '完整、准确地整理并输出严格合法的 JSON 对象 exam_schema，供自动判分引擎直接比对学生手写转录结果。\n'
+        '返回格式必须严格遵守以下 Schema：\n'
+        '{\n'
+        '  "title": "试卷标题（没有可留空）",\n'
+        '  "subject": "学科名（如 物理 / 数学 / 化学）",\n'
+        '  "scoring": {\n'
+        '    "default_choice_single_score": 3,\n'
+        '    "default_choice_multi_score": 4,\n'
+        '    "multi_choice_partial_ratio": 0.5,\n'
+        '    "default_fill_blank_score": 1\n'
+        '  },\n'
+        '  "choices": {\n'
+        '    "1": {"answer": "A", "type": "single", "score": 3},\n'
+        '    "11": {"answer": "BD", "type": "multi", "score": 4, "partial_score": 2}\n'
+        '  },\n'
+        '  "fills": {\n'
+        '    "13": {\n'
+        '      "score_per_blank": 1,\n'
+        '      "sub_questions": {\n'
+        '        "无小题号": {"blanks": 2, "answers": ["运动", "静止"], "scores": [1, 1], "discard_if_figure": false}\n'
+        '      }\n'
+        '    },\n'
+        '    "20": {\n'
+        '      "score_per_blank": 2,\n'
+        '      "sub_questions": {\n'
+        '        "1": {"blanks": 2, "answers": ["2.5 | 5/2", "变大"], "scores": [2, 2], "discard_if_figure": false},\n'
+        '        "2": {"blanks": 1, "answers": ["开放:合理即可"], "scores": [2], "discard_if_figure": false},\n'
+        '        "3": {"blanks": 0, "answers": [], "scores": [], "discard_if_figure": true}\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+        '【必须严格遵守的解析规则】\n'
+        '1. 【图文交叉校验与完整性】：同时提供图片与 PDF 文本时，以图片视觉印刷内容为准（防止 PDF 文字层公式乱码或丢符号），结合文本互相校验；跨页题目必须合并完整，严禁漏题、跳号或凭空编造未出现的题号。\n'
+        '2. 【真实分值提取】：先读取原卷各题型真实分值填入 scoring 与每题 score / score_per_blank / scores（如每空 1 分或每空 2 分），切勿盲目套用示例中的默认数字。\n'
+        '3. 【选择题规范】：键名用纯数字字符串（如 "1"、"12"，不含“第”“题”“.”）；answer 只含去重且按字母升序拼接的大写选项字母（如 "A"、"BD"，严禁含逗号/顿号/空格）；单字母标 type="single"，多字母标 type="multi"；多选题漏选分 partial_score 优先按原卷明确标明分值，未标明则默认取 score 的一半（0.5）。\n'
+        '4. 【填空/实验题严格逐空 0/1 结构】：\n'
+        '   - 大题号用纯数字字符串（如 "13"、"20"）；无 (1)(2) 子问层时小题号固定为 "无小题号"，有子问层时提取纯编号 "1"、"2"、"4.1"（严禁保留括号或圆圈）。\n'
+        '   - 同一小题包含多个独立填空（如原答案用分号、顿号、空格或横线并列多个空）时，必须拆成数组多个槽位（blanks 等于槽位数，且 answers 与 scores 长度严格等于 blanks），绝不可把两个独立空合并成一条 " | "。\n'
+        '   - 同一空位存在多种等价写法时（如分数/小数、带或不带单位、同义简写），用 " | " 分隔放入该空位字符串中，例如 "2.5 | 5/2"、"340 | 340m/s"、"匀速直线 | 匀速直线运动"。\n'
+        '5. 【去噪提纯（严禁混入解析废话）】：只提取最终得分点答案文本！必须剥离“【解析】”“【详解】”“【答案】”“答：”“(每空1分)”“(2分)”“评分标准：”等过程讲解与标注，保证与学生手写转录纯文本可直接比对。\n'
+        '6. 【开放空与作图题特殊标记】：\n'
+        '   - 若某空参考答案为“合理即可 / 言之有理即可 / 略 / 答案不唯一 / 酌情给分”等开放主观空，答案必须以 "开放:" 开头（如 "开放:合理即可"），以便系统自动标为待人工核对而非误判 0 分。\n'
+        '   - 若某小题或整题为画图/作图/连线/画电路图/画光路图/描点连线等非纯文本题，必须设 "discard_if_figure": true, "blanks": 0, "answers": [], "scores": []。\n'
+        '   - 纯大型解答/计算过程题若无明确填空空位，可不强行塞入 fills（若其中含明确填空小问则只提取填空小问）。\n'
+        '7. 【公式与纯文本格式对齐】：普通数字、汉字、字母、比值（如 "3:4"、"3.25"、"响度"）直接写纯文本，不要画蛇添足套 $...$；分数、根号、上标下标、希腊字母、物理化学公式使用合法 LaTeX `$...$`，且 JSON 字符串中所有反斜杠必须双写（如 "$\\\\frac{3}{4}$"、"$2\\\\times 10^8$"）。\n'
+        '8. 【纯净输出】：只返回一个合法 JSON 对象，严禁输出 Markdown 代码块以外的任何说明文字。'
+    )
+    if subject or title:
+        prompt += f'\n补充上下文：学科={subject or "未知"}，标题={title or "未知"}。'
+    if isinstance(manifest, dict):
+        txt_file = manifest.get('extracted_text_file')
+        if txt_file and Path(txt_file).is_file():
+            extracted = Path(txt_file).read_text(encoding='utf-8', errors='ignore')[:18000]
+            if extracted.strip():
+                prompt += f'\n\n【PDF/文本提取参考（若与图片公式冲突以图片为准）】\n{extracted}'
+    return prompt
+
+
 def parse_schema_via_vlm(
     manifest: dict,
     *,
@@ -188,42 +256,10 @@ def parse_schema_via_vlm(
     if not cfg.get('api_key') and transport is None:
         raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先配置 VLM Key 或改用本地 AI 帮手）')
 
-    prompt = (
-        '你是高精度的试卷标准答案与结构化解析助手。请根据提供的参考答案页面（图片与提取文本），整理输出严格合法的 JSON 对象 exam_schema。\n'
-        '返回格式必须严格遵守：\n'
-        '{\n'
-        '  "title": "试卷标题（没有可留空）",\n'
-        '  "subject": "学科名",\n'
-        '  "scoring": {"default_choice_single_score": 4, "default_choice_multi_score": 6, "multi_choice_partial_ratio": 0.5, "default_fill_blank_score": 2},\n'
-        '  "choices": {\n'
-        '    "1": {"answer": "A", "type": "single", "score": 4},\n'
-        '    "9": {"answer": "BD", "type": "multi", "score": 6, "partial_score": 3}\n'
-        '  },\n'
-        '  "fills": {\n'
-        '    "13": {\n'
-        '      "score_per_blank": 2,\n'
-        '      "sub_questions": {\n'
-        '        "1": {"blanks": 2, "answers": ["2.5 | 5/2", "变大"], "scores": [2, 2], "discard_if_figure": false}\n'
-        '      }\n'
-        '    }\n'
-        '  }\n'
-        '}\n'
-        '规则：\n'
-        '1. 选择题按卷面题号（纯数字字符串）存入 choices；多个正确字母自动标 type="multi"，partial_score 默认为 score 的一半（若原卷明确写出漏选得分则按原卷）。\n'
-        '2. 填空题/实验题按大题号存入 fills；小题号用 "1"、"2"、"4.1" 等（无小题号用 "无小题号"）；同一空若有多个等价答案用 " | " 分隔；公式用 LaTeX `$...$` 且反斜杠双写。\n'
-        '3. 如果某小题明显是画图/连线/作图题，设置 "discard_if_figure": true。\n'
-        '4. 只返回纯 JSON 对象，不要输出解释文字。'
-    )
-    if subject or title:
-        prompt += f'\n补充上下文：学科={subject or "未知"}，标题={title or "未知"}。'
-    txt_file = manifest.get('extracted_text_file')
-    if txt_file and Path(txt_file).is_file():
-        extracted = Path(txt_file).read_text(encoding='utf-8', errors='ignore')[:12000]
-        if extracted.strip():
-            prompt += f'\n\n【PDF 提取文本参考】\n{extracted}'
+    prompt = build_answer_schema_parse_prompt(manifest, subject=subject, title=title)
 
     content_parts: list[dict] = [{'type': 'text', 'text': prompt}]
-    for img_path in (manifest.get('rendered_images') or [])[:8]:
+    for img_path in (manifest.get('rendered_images') or [])[:12]:
         p = Path(img_path)
         if not p.is_file():
             continue
@@ -302,42 +338,10 @@ def stream_parse_schema_via_vlm(
     if not cfg.get('api_key') and stream_transport is None:
         raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先点击右上角「大模型 API」配置）')
 
-    prompt = (
-        '你是高精度的试卷标准答案与结构化解析助手。请根据提供的参考答案页面（图片与提取文本），整理输出严格合法的 JSON 对象 exam_schema。\n'
-        '返回格式必须严格遵守：\n'
-        '{\n'
-        '  "title": "试卷标题（没有可留空）",\n'
-        '  "subject": "学科名",\n'
-        '  "scoring": {"default_choice_single_score": 4, "default_choice_multi_score": 6, "multi_choice_partial_ratio": 0.5, "default_fill_blank_score": 2},\n'
-        '  "choices": {\n'
-        '    "1": {"answer": "A", "type": "single", "score": 4},\n'
-        '    "9": {"answer": "BD", "type": "multi", "score": 6, "partial_score": 3}\n'
-        '  },\n'
-        '  "fills": {\n'
-        '    "13": {\n'
-        '      "score_per_blank": 2,\n'
-        '      "sub_questions": {\n'
-        '        "1": {"blanks": 2, "answers": ["2.5 | 5/2", "变大"], "scores": [2, 2], "discard_if_figure": false}\n'
-        '      }\n'
-        '    }\n'
-        '  }\n'
-        '}\n'
-        '规则：\n'
-        '1. 选择题按卷面题号（纯数字字符串）存入 choices；多个正确字母自动标 type="multi"，partial_score 默认为 score 的一半（若原卷明确写出漏选得分则按原卷）。\n'
-        '2. 填空题/实验题按大题号存入 fills；小题号用 "1"、"2"、"4.1" 等（无小题号用 "无小题号"）；同一空若有多个等价答案用 " | " 分隔；公式用 LaTeX `$...$` 且反斜杠双写。\n'
-        '3. 如果某小题明显是画图/连线/作图题，设置 "discard_if_figure": true。\n'
-        '4. 只返回纯 JSON 对象，不要输出解释文字。'
-    )
-    if subject or title:
-        prompt += f'\n补充上下文：学科={subject or "未知"}，标题={title or "未知"}。'
-    txt_file = manifest.get('extracted_text_file')
-    if txt_file and Path(txt_file).is_file():
-        extracted = Path(txt_file).read_text(encoding='utf-8', errors='ignore')[:12000]
-        if extracted.strip():
-            prompt += f'\n\n【PDF 提取文本参考】\n{extracted}'
+    prompt = build_answer_schema_parse_prompt(manifest, subject=subject, title=title)
 
     content_parts: list[dict] = [{'type': 'text', 'text': prompt}]
-    for img_path in (manifest.get('rendered_images') or [])[:8]:
+    for img_path in (manifest.get('rendered_images') or [])[:12]:
         p = Path(img_path)
         if not p.is_file():
             continue

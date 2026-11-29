@@ -23,6 +23,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.exam_schema import (
+    _answers_equivalent,
+    build_answer_schema_parse_prompt,
     build_dynamic_prompt_hint,
     build_subbox_prompt,
     export_scores_csv,
@@ -32,6 +34,7 @@ from engine.exam_schema import (
     normalize_schema,
     parse_schema_via_vlm,
     save_batch_schema,
+    stream_parse_schema_via_vlm,
     summarize_schema,
 )
 from engine.memory_budget import run_memory_crop_preflight
@@ -202,7 +205,10 @@ class TestExamSchemaAndGrading(unittest.TestCase):
             self.assertTrue(Path(manifest["rendered_images"][0]).is_file())
             self.assertIn("Physics Answer Key", manifest["text_preview"])
 
+            seen_prompts = []
+
             def fake_transport(payload):
+                seen_prompts.append(payload["messages"][0]["content"][0]["text"])
                 return {
                     "choices": [{
                         "message": {
@@ -215,12 +221,44 @@ class TestExamSchemaAndGrading(unittest.TestCase):
                     }]
                 }
 
-            parsed = parse_schema_via_vlm(manifest, root=root, transport=fake_transport)
+            parsed = parse_schema_via_vlm(manifest, root=root, subject="物理", title="物理期中", transport=fake_transport)
             summ = summarize_schema(parsed)
             self.assertEqual(summ["choice_count"], 2)
             self.assertEqual(summ["multi_count"], 1)
             self.assertEqual(parsed["choices"]["9"]["partial_score"], 3.0)
             self.assertEqual(summ["fill_blank_count"], 2)
+
+            # 流式解析应复用完全一致的高精度提示词
+            def fake_stream(payload):
+                seen_prompts.append(payload["messages"][0]["content"][0]["text"])
+                yield {
+                    "choices": [{
+                        "delta": {
+                            "content": json.dumps({
+                                "title": "物理期中",
+                                "choices": {"1": "A"},
+                                "fills": {"14": {"1": ["开放:合理即可"]}},
+                            })
+                        }
+                    }]
+                }
+
+            streamed = stream_parse_schema_via_vlm(manifest, root=root, subject="物理", title="物理期中", stream_transport=fake_stream)
+            self.assertEqual(len(seen_prompts), 2)
+            self.assertEqual(seen_prompts[0], seen_prompts[1])
+            self.assertEqual(seen_prompts[0], build_answer_schema_parse_prompt(manifest, subject="物理", title="物理期中"))
+            for kw in ("以图片视觉印刷内容为准", "去噪提纯", "开放:", "discard_if_figure", "无小题号", "严禁"):
+                self.assertIn(kw, seen_prompts[0])
+            self.assertEqual(streamed["schema"]["fills"]["14"]["sub_questions"]["1"]["answers"], ["开放:合理即可"])
+
+    def test_enhanced_fill_answer_equivalence_and_open_pending(self):
+        self.assertTrue(_answers_equivalent(r"$340\mathrm{m/s}$", "340m/s"))
+        self.assertTrue(_answers_equivalent(r"$\frac{3}{4}$", "0.75"))
+        self.assertTrue(_answers_equivalent(r"$\dfrac{5}{2}$", "2.50"))
+        self.assertTrue(_answers_equivalent(r"$30^{\circ}$", "30°"))
+        self.assertTrue(_answers_equivalent("25℃", "25°C"))
+        self.assertFalse(_answers_equivalent("3:4", "0.75"))
+        self.assertTrue(_answers_equivalent("3：4", "3:4"))
 
 
 class TestMemoryCropsAndBudget(unittest.TestCase):

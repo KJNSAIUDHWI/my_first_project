@@ -88,7 +88,7 @@ async function scenario(filter) {
   assert.equal(exec('JSON.stringify(boxOrder())'),'[1,2]');
   assert.equal(exec('state.selected'),-1);assert.equal(exec('state.cls'),5);
   assert(!elements.classCounts.innerHTML.includes('姓名学号'));
-  assert(elements.classCounts.innerHTML.includes('大题-题号'));
+  assert(elements.classCounts.innerHTML.includes('单题题号'));
   assert.equal(elements.boxCount.textContent,'(2 / 全部 4)');
   assert.equal(exec('hitBox({x:100,y:80})'),-1);
   const writes=posts.length;
