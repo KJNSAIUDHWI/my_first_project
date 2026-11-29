@@ -443,20 +443,7 @@ function renderPipelineDashboard(data) {
   }
 }
 
-function renderSubjects(list) {
-  const subjects = list && list.length ? list : ['物理','数学','化学','生物','地理','其他'];
-  if (!subjects.includes(SELECTED_SUBJECT)) SELECTED_SUBJECT = subjects[0];
-  $('subjectPills').innerHTML = subjects.map(s => `
-    <button type="button" class="subj ${s === SELECTED_SUBJECT ? 'active' : ''}" data-subj="${esc(s)}">${esc(s)}</button>
-  `).join('');
-  $('subjectPills').querySelectorAll('.subj').forEach(btn => {
-    btn.onclick = () => {
-      SELECTED_SUBJECT = btn.dataset.subj;
-      localStorage.setItem('wbLastSubject', SELECTED_SUBJECT);
-      renderSubjects(subjects);
-    };
-  });
-}
+/* renderSubjects 已迁移至 subject_brush.js（支持默认单一入口 + 涂黑集风格滑动分科画刷器） */
 
 function updateEnvStatusPill(rep) {
   const pill = $('btnEnvPill');

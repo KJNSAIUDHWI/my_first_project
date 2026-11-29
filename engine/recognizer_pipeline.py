@@ -50,7 +50,16 @@ def run(args):
     _preflight_check(args, out)
 
     if args.input:
-        sources = sorted(p for p in args.input.iterdir() if p.suffix.lower() in ('.jpg', '.jpeg', '.png'))
+        inp = Path(args.input)
+        if inp.is_file() and inp.suffix.lower() == '.json':
+            raw_list = json.loads(inp.read_text(encoding='utf-8'))
+            items = raw_list.get('files', raw_list) if isinstance(raw_list, dict) else raw_list
+            sources = [Path(x) for x in items if Path(x).is_file()]
+        else:
+            sources = sorted(
+                p for p in inp.iterdir()
+                if p.is_file() and p.suffix.lower() in ('.jpg', '.jpeg', '.png', '.bmp', '.webp')
+            )
     else:
         if not args.selection.is_file():
             raise FileNotFoundError(

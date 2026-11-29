@@ -64,6 +64,8 @@ from apps.workbench.core_batches import (
     _file_sha256,
     _sanitize_token,
     _clean_path_str,
+    list_batch_image_paths,
+    stage_uploaded_file,
     inspect_ingest_path,
     _auto_batch_id,
     ingest_batch,

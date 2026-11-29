@@ -273,3 +273,210 @@ def parse_schema_via_vlm(
         parsed['subject'] = subject
     parsed['source_file'] = manifest.get('source_name') or ''
     return normalize_schema(parsed)
+
+
+def _estimate_stream_tokens(text: str) -> int:
+    """流式阶段在服务端未回传最终 usage 前的轻量 token 估算（兼容中英文 + JSON 符号）。"""
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if '\u4e00' <= ch <= '\u9fff')
+    other = len(text) - cjk
+    return max(1, int(round(cjk * 1.15 + other / 3.2)))
+
+
+def stream_parse_schema_via_vlm(
+    manifest: dict,
+    *,
+    root: Path | None = None,
+    subject: str = '',
+    title: str = '',
+    on_event=None,
+    stream_transport=None,
+    timeout: float = 120.0,
+) -> dict:
+    """流式调用视觉大模型解析试卷标准答案 JSON，实时回调 delta / tok_per_sec / tokens。"""
+    import time as _time
+    from engine.vlm_client import load_vlm_config, _strip_json_fences
+
+    cfg = load_vlm_config(root)
+    if not cfg.get('api_key') and stream_transport is None:
+        raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先点击右上角「大模型 API」配置）')
+
+    prompt = (
+        '你是高精度的试卷标准答案与结构化解析助手。请根据提供的参考答案页面（图片与提取文本），整理输出严格合法的 JSON 对象 exam_schema。\n'
+        '返回格式必须严格遵守：\n'
+        '{\n'
+        '  "title": "试卷标题（没有可留空）",\n'
+        '  "subject": "学科名",\n'
+        '  "scoring": {"default_choice_single_score": 4, "default_choice_multi_score": 6, "multi_choice_partial_ratio": 0.5, "default_fill_blank_score": 2},\n'
+        '  "choices": {\n'
+        '    "1": {"answer": "A", "type": "single", "score": 4},\n'
+        '    "9": {"answer": "BD", "type": "multi", "score": 6, "partial_score": 3}\n'
+        '  },\n'
+        '  "fills": {\n'
+        '    "13": {\n'
+        '      "score_per_blank": 2,\n'
+        '      "sub_questions": {\n'
+        '        "1": {"blanks": 2, "answers": ["2.5 | 5/2", "变大"], "scores": [2, 2], "discard_if_figure": false}\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+        '规则：\n'
+        '1. 选择题按卷面题号（纯数字字符串）存入 choices；多个正确字母自动标 type="multi"，partial_score 默认为 score 的一半（若原卷明确写出漏选得分则按原卷）。\n'
+        '2. 填空题/实验题按大题号存入 fills；小题号用 "1"、"2"、"4.1" 等（无小题号用 "无小题号"）；同一空若有多个等价答案用 " | " 分隔；公式用 LaTeX `$...$` 且反斜杠双写。\n'
+        '3. 如果某小题明显是画图/连线/作图题，设置 "discard_if_figure": true。\n'
+        '4. 只返回纯 JSON 对象，不要输出解释文字。'
+    )
+    if subject or title:
+        prompt += f'\n补充上下文：学科={subject or "未知"}，标题={title or "未知"}。'
+    txt_file = manifest.get('extracted_text_file')
+    if txt_file and Path(txt_file).is_file():
+        extracted = Path(txt_file).read_text(encoding='utf-8', errors='ignore')[:12000]
+        if extracted.strip():
+            prompt += f'\n\n【PDF 提取文本参考】\n{extracted}'
+
+    content_parts: list[dict] = [{'type': 'text', 'text': prompt}]
+    for img_path in (manifest.get('rendered_images') or [])[:8]:
+        p = Path(img_path)
+        if not p.is_file():
+            continue
+        b64 = base64.b64encode(p.read_bytes()).decode('ascii')
+        img_obj: dict[str, Any] = {'url': f'data:image/png;base64,{b64}'}
+        if cfg.get('provider') == 'doubao' or 'volces.com' in (cfg.get('endpoint') or ''):
+            img_obj['detail'] = 'high'
+        content_parts.append({'type': 'image_url', 'image_url': img_obj})
+
+    payload: dict[str, Any] = {
+        'model': cfg['model'],
+        'stream': True,
+        'stream_options': {'include_usage': True},
+        'messages': [{'role': 'user', 'content': content_parts}],
+        'response_format': {'type': 'json_object'},
+    }
+    if cfg.get('provider') == 'doubao' or 'volces.com' in (cfg.get('endpoint') or ''):
+        payload['thinking'] = {'type': 'disabled'}
+        payload['max_completion_tokens'] = 8192
+    else:
+        payload['max_tokens'] = 8192
+
+    def _emit(evt: dict):
+        if on_event:
+            try:
+                on_event(evt)
+            except Exception:
+                pass
+
+    t_req = _time.monotonic()
+    t_first: float | None = None
+    chunks: list[str] = []
+    exact_completion_tokens: int | None = None
+    last_emit = 0.0
+
+    _emit({
+        'event': 'status',
+        'stage': 'connecting',
+        'model': cfg.get('model') or '',
+        'message': f'已连接 {cfg.get("model") or "视觉大模型"}，等待首字流式输出...',
+    })
+
+    def _iter_sse_objs():
+        if stream_transport is not None:
+            for item in stream_transport(payload):
+                yield item
+            return
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        req = urllib.request.Request(
+            cfg['endpoint'],
+            body,
+            {
+                'Authorization': 'Bearer ' + cfg['api_key'],
+                'Content-Type': 'application/json',
+                'Accept': 'text/event-stream',
+                'User-Agent': 'AutoGradeWorkbench/2.0',
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = (resp.headers.get('Content-Type') or '').lower()
+            if 'text/event-stream' not in ctype and 'application/json' in ctype:
+                obj = json.loads(resp.read().decode('utf-8', errors='replace'))
+                yield obj
+                return
+            for raw_line in resp:
+                line = raw_line.decode('utf-8', errors='replace').strip()
+                if not line or line.startswith(':'):
+                    continue
+                if line.startswith('data:'):
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == '[DONE]':
+                        continue
+                    try:
+                        yield json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+
+    for obj in _iter_sse_objs():
+        if not isinstance(obj, dict):
+            continue
+        usage = obj.get('usage')
+        if isinstance(usage, dict) and usage.get('completion_tokens') is not None:
+            try:
+                exact_completion_tokens = int(usage['completion_tokens'])
+            except (TypeError, ValueError):
+                pass
+        choices = obj.get('choices') or []
+        delta_text = ''
+        if choices and isinstance(choices[0], dict):
+            c0 = choices[0]
+            delta = c0.get('delta')
+            if isinstance(delta, dict) and delta.get('content'):
+                delta_text = str(delta['content'])
+            elif isinstance(c0.get('message'), dict) and c0['message'].get('content'):
+                delta_text = str(c0['message']['content'])
+        if not delta_text:
+            continue
+        now_m = _time.monotonic()
+        if t_first is None:
+            t_first = now_m
+        chunks.append(delta_text)
+        acc = ''.join(chunks)
+        est_tok = exact_completion_tokens if exact_completion_tokens is not None else _estimate_stream_tokens(acc)
+        gen_dt = max(0.08, now_m - t_first)
+        tps = round(est_tok / gen_dt, 1)
+        if (now_m - last_emit) >= 0.06 or len(chunks) <= 3:
+            last_emit = now_m
+            _emit({
+                'event': 'delta',
+                'delta': delta_text,
+                'tokens': est_tok,
+                'tok_per_sec': tps,
+                'elapsed_s': round(now_m - t_req, 2),
+                'chars': len(acc),
+                'tail': acc[-140:],
+            })
+
+    raw_text = ''.join(chunks).strip()
+    if not raw_text:
+        raise ValueError('视觉大模型未返回有效答案 JSON')
+    parsed = json.loads(_strip_json_fences(raw_text))
+    if not isinstance(parsed, dict):
+        raise ValueError('视觉大模型返回的答案格式不是 JSON 对象')
+    if title and not parsed.get('title'):
+        parsed['title'] = title
+    if subject and not parsed.get('subject'):
+        parsed['subject'] = subject
+    parsed['source_file'] = manifest.get('source_name') or ''
+    normalized = normalize_schema(parsed)
+
+    now_end = _time.monotonic()
+    total_tokens = exact_completion_tokens if exact_completion_tokens is not None else _estimate_stream_tokens(raw_text)
+    gen_elapsed = max(0.08, now_end - (t_first or t_req))
+    final_tps = round(total_tokens / gen_elapsed, 1)
+    return {
+        'schema': normalized,
+        'tokens': total_tokens,
+        'tok_per_sec': final_tps,
+        'elapsed_s': round(now_end - t_req, 2),
+        'ttft_s': round((t_first - t_req), 2) if t_first else 0.0,
+        'model': cfg.get('model') or '',
+    }

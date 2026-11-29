@@ -21,6 +21,7 @@ namespace AutoGradeLauncher
             Application.EnableVisualStyles();
             string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             string serveScript = Path.Combine(root, "apps", "workbench", "server.py");
+            string desktopScript = Path.Combine(root, "apps", "workbench", "desktop_shell.py");
 
             if (!File.Exists(serveScript))
             {
@@ -33,15 +34,14 @@ namespace AutoGradeLauncher
                 return;
             }
 
-            if (IsServerHealthy())
-            {
-                OpenAppWindow(AppUrl);
-                return;
-            }
-
             string python = FindPython(root);
             if (string.IsNullOrEmpty(python))
             {
+                if (IsServerHealthy())
+                {
+                    OpenAppWindow(AppUrl);
+                    return;
+                }
                 string prompt = "请帮我在这台 Windows 电脑上安装 Python 3.11~3.13（勾选 Add to PATH），然后进入项目目录 `" + root + "` 运行 `python apps/workbench/cli.py check` 检查自动改卷环境。";
                 try { Clipboard.SetText(prompt); } catch { }
                 MessageBox.Show(
@@ -53,45 +53,87 @@ namespace AutoGradeLauncher
                 return;
             }
 
+            // 1. 若本地服务尚未运行，先在后台启动 8888 HTTP 守护服务（关闭窗口后服务可保留，局域网协作不断线）
+            if (!IsServerHealthy())
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = python,
+                        Arguments = "-B \"" + serveScript + "\" --port " + Port,
+                        WorkingDirectory = root,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    Process.Start(psi);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("启动本地工作台失败：\n" + ex.Message, "自动改卷工作台", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                bool ready = false;
+                for (int i = 0; i < 40; i++)
+                {
+                    if (IsServerHealthy()) { ready = true; break; }
+                    Thread.Sleep(250);
+                }
+                if (!ready)
+                {
+                    MessageBox.Show(
+                        "工作台服务启动超时（端口 " + Port + " 未响应）。\n可在项目目录运行 `python apps\\workbench\\cli.py serve --open` 查看详细日志。",
+                        "自动改卷工作台",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                    return;
+                }
+            }
+
+            // 2. 优先拉起轻量 WebView2 原生桌面壳（支持拖拽文件夹直取真实 Windows 路径 + 统一 16:10 窗口）
+            if (File.Exists(desktopScript) && TryLaunchDesktopShell(python, desktopScript, root))
+            {
+                return;
+            }
+
+            // 3. 若未安装 pywebview，无缝降级为 Edge/Chrome --app 独立窗口
+            OpenAppWindow(AppUrl);
+        }
+
+        private static bool TryLaunchDesktopShell(string python, string desktopScript, string root)
+        {
             try
             {
+                string pyExec = python;
+                string pyDir = Path.GetDirectoryName(python) ?? "";
+                string pythonw = Path.Combine(pyDir, "pythonw.exe");
+                if (File.Exists(pythonw)) pyExec = pythonw;
+
                 var psi = new ProcessStartInfo
                 {
-                    FileName = python,
-                    Arguments = "\"" + serveScript + "\" --port " + Port,
+                    FileName = pyExec,
+                    Arguments = "-B \"" + desktopScript + "\" --port " + Port,
                     WorkingDirectory = root,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
-                Process.Start(psi);
+                Process proc = Process.Start(psi);
+                if (proc == null) return false;
+                // 若缺少 pywebview，脚本会在 <1.5 秒内以 42 退出，立刻回退浏览器窗口
+                if (proc.WaitForExit(1500))
+                {
+                    return proc.ExitCode == 0;
+                }
+                return true;
             }
-            catch (Exception ex)
+            catch
             {
-                MessageBox.Show("启动本地工作台失败：\n" + ex.Message, "自动改卷工作台", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                return false;
             }
-
-            // 等待本地服务就绪（最多 10 秒）
-            bool ready = false;
-            for (int i = 0; i < 40; i++)
-            {
-                if (IsServerHealthy()) { ready = true; break; }
-                Thread.Sleep(250);
-            }
-
-            if (!ready)
-            {
-                MessageBox.Show(
-                    "工作台服务启动超时（端口 " + Port + " 未响应）。\n可在项目目录运行 `python apps\\workbench\\cli.py serve --open` 查看详细日志。",
-                    "自动改卷工作台",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
-                return;
-            }
-
-            OpenAppWindow(AppUrl);
         }
 
         private static bool IsServerHealthy()

@@ -227,8 +227,7 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
             if not batch:
                 self._send_json(400, {"ok": False, "error": "当前还没有导入试卷批次"})
                 return True
-            img_dir = Path(batch["images_dir"])
-            imgs = sorted(p for p in img_dir.iterdir() if p.is_file() and p.suffix.lower() in core.IMAGE_EXTS) if img_dir.is_dir() else []
+            imgs = core.list_batch_image_paths(batch)
             infer_cfg = core.get_infer_settings(state.batches_root)
             plan = run_memory_crop_preflight(
                 imgs,

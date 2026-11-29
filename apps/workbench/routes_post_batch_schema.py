@@ -13,36 +13,39 @@ from apps.workbench.state_services import ROOT
 from engine import exam_schema as exam_schema_mod
 
 
-def pick_windows_folder(initial_dir: Path | str | None = None, timeout_seconds: int = 120) -> dict:
-    """弹出 Windows 原生文件夹选择对话框（默认定位到当前项目路径、强制置顶、优雅处理超时取消）。"""
+def pick_windows_folder(initial_dir: Path | str | None = None, timeout_seconds: int = 60) -> dict:
+    """弹出 Windows 现代原生文件夹选择框（优先 tkinter IFileOpenDialog 强制置顶，避免旧版弹窗卡在后台）。"""
     if os.name != "nt":
         return {"ok": True, "path": "", "cancelled": True, "message": "当前非 Windows 系统，请手动粘贴文件夹路径"}
     init_p = Path(initial_dir).resolve() if initial_dir else ROOT
     if not init_p.is_dir():
         init_p = ROOT
-    ps = (
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        "$f.Description = '请选择存放新试卷照片的文件夹（默认从当前项目目录展开）'; "
-        "$f.ShowNewFolderButton = $true; "
-        "if ($env:AGY_PICK_INIT_DIR -and (Test-Path -LiteralPath $env:AGY_PICK_INIT_DIR)) { $f.SelectedPath = $env:AGY_PICK_INIT_DIR }; "
-        "$top = New-Object System.Windows.Forms.Form; $top.TopMost = $true; $top.StartPosition = 'Manual'; $top.Location = New-Object System.Drawing.Point(-2000, -2000); $top.ShowInTaskbar = $false; "
-        "$top.Show(); $top.Activate(); "
-        "$res = $f.ShowDialog($top); $top.Dispose(); "
-        "if ($res -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $f.SelectedPath }"
+    import sys as _sys
+    py_code = (
+        "import os, sys, tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "r = tk.Tk()\n"
+        "r.withdraw()\n"
+        "r.attributes('-topmost', True)\n"
+        "r.lift()\n"
+        "r.focus_force()\n"
+        "r.update()\n"
+        "p = filedialog.askdirectory(parent=r, initialdir=os.environ.get('AGY_PICK_INIT_DIR') or os.getcwd(), title='请选择存放试卷照片的文件夹', mustexist=True)\n"
+        "r.destroy()\n"
+        "if p:\n"
+        "    sys.stdout.buffer.write(p.encode('utf-8'))\n"
     )
     env = dict(os.environ, AGY_PICK_INIT_DIR=str(init_p))
     try:
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps],
+            [_sys.executable, "-B", "-c", py_code],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=max(10, int(timeout_seconds)),
             env=env,
         )
-        chosen = (proc.stdout or "").strip()
+        chosen = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+        if chosen:
+            chosen = str(Path(chosen).resolve())
         return {"ok": True, "path": chosen, "cancelled": not bool(chosen)}
     except subprocess.TimeoutExpired:
         return {
@@ -50,13 +53,205 @@ def pick_windows_folder(initial_dir: Path | str | None = None, timeout_seconds: 
             "path": "",
             "cancelled": True,
             "timeout": True,
-            "message": "文件夹选择弹窗超过 120 秒未操作已自动关闭；您可以重新点击选择，或直接粘贴文件夹路径。",
+            "message": "文件夹选择弹窗超过 60 秒未操作已自动关闭；可直接拖入文件夹或粘贴路径。",
         }
     except Exception as exc:
         return {"ok": False, "path": "", "error": f"打开系统文件夹弹窗失败：{exc}"}
 
 
+_SAFE_OPEN_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".pdf", ".txt", ".md", ".json", ".csv"}
+
+
+def _send_sse_event(handler, event_name: str, data: dict) -> None:
+    payload = f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
+    handler.wfile.write(payload)
+    handler.wfile.flush()
+
+
 def handle_post_raw(self, state, path: str, parsed) -> bool:
+    # 轻量单文件/多文件暂存通道：供浏览器拖入文件夹/图片或 Ctrl+V 截图立刻落地到 _staging/，无 64MB 总量限制
+    if path == "/api/ingest/stage-files":
+        if not self._require_host():
+            return True
+        try:
+            import base64
+            qs = urllib.parse.parse_qs(parsed.query)
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 42_000_000:
+                self._send_json(413, {"ok": False, "error": "单个请求超过 40MB 限制，请分批上传"})
+                return True
+            sid = str((qs.get("session_id") or [""])[0] or "").strip()
+            staged: list[dict] = []
+            if "application/json" in ctype:
+                payload = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                sid = str(payload.get("session_id") or sid).strip()
+                for idx_f, item in enumerate(payload.get("files") or [], 1):
+                    if not isinstance(item, dict):
+                        continue
+                    b64 = str(item.get("data_b64") or "").strip()
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    if not b64:
+                        continue
+                    fname = str(item.get("name") or f"paper_{idx_f}.png").strip()
+                    rel = str(item.get("rel_path") or fname).strip()
+                    res_item = core.stage_uploaded_file(
+                        fname,
+                        base64.b64decode(b64),
+                        batches_root=state.batches_root,
+                        session_id=sid,
+                        rel_path=rel,
+                    )
+                    sid = res_item["session_id"]
+                    staged.append(res_item)
+            else:
+                raw_bytes = self.rfile.read(length) if length > 0 else b""
+                fname = str((qs.get("filename") or ["paper.png"])[0] or "paper.png").strip()
+                rel = str((qs.get("rel_path") or [fname])[0] or fname).strip()
+                if raw_bytes:
+                    res_item = core.stage_uploaded_file(
+                        fname,
+                        raw_bytes,
+                        batches_root=state.batches_root,
+                        session_id=sid,
+                        rel_path=rel,
+                    )
+                    sid = res_item["session_id"]
+                    staged.append(res_item)
+            if not staged:
+                self._send_json(400, {"ok": False, "error": "未收到有效文件"})
+                return True
+            self._send_json(200, {"ok": True, "session_id": sid, "files": staged})
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": f"暂存文件失败：{exc}"})
+        return True
+
+    # 答案独立流式解析通道（无需先建批次！放手即自动走 VLM stream=True 并实时推送 tok/s）
+    if path == "/api/schema/stage-and-stream":
+        if not self._require_host():
+            return True
+        import base64
+        import time as _time
+        from engine.exam_schema import extract_answer_source, normalize_schema, stream_parse_schema_via_vlm, summarize_schema
+
+        qs = urllib.parse.parse_qs(parsed.query)
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 42_000_000:
+            self._send_json(413, {"ok": False, "error": "答案文件超过 40MB 限制"})
+            return True
+
+        raw_filename = str((qs.get("filename") or [""])[0] or "").strip()
+        subject = str((qs.get("subject") or [""])[0] or "").strip()
+        src_file_path: Path | None = None
+        raw_bytes: bytes | None = None
+        try:
+            if "application/json" in ctype and not (qs.get("filename") or [""])[0]:
+                payload = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                raw_filename = str(payload.get("filename") or raw_filename).strip()
+                subject = str(payload.get("subject") or subject).strip()
+                sp = core._clean_path_str(str(payload.get("source_path") or ""))
+                text_content = str(payload.get("text_content") or "")
+                if sp:
+                    src_file_path = Path(sp).expanduser().resolve()
+                elif payload.get("data_b64"):
+                    b64 = str(payload["data_b64"])
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    raw_bytes = base64.b64decode(b64)
+                elif text_content.strip():
+                    raw_bytes = text_content.encode("utf-8")
+                    if not raw_filename:
+                        raw_filename = "pasted_answer.txt"
+            else:
+                raw_bytes = self.rfile.read(length) if length > 0 else b""
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": f"读取答案输入失败：{exc}"})
+            return True
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        try:
+            stage_dir = (state.batches_root / "_staging" / f"ans_{int(_time.time() * 1000)}").resolve()
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            if src_file_path is None:
+                if not raw_bytes:
+                    _send_sse_event(self, "error", {"ok": False, "error": "未收到答案文件内容"})
+                    return True
+                safe_name = Path(raw_filename or "answer.pdf").name
+                if not Path(safe_name).suffix:
+                    safe_name += ".pdf"
+                tmp_in = stage_dir / ("source_" + safe_name)
+                tmp_in.write_bytes(raw_bytes)
+                src_file_path = tmp_in
+            elif not src_file_path.is_file():
+                _send_sse_event(self, "error", {"ok": False, "error": f"找不到答案文件：{src_file_path}"})
+                return True
+
+            # 若直接拖入的是 .json，免 API 秒级验证并直接完成
+            if src_file_path.suffix.lower() == ".json":
+                parsed_json = json.loads(src_file_path.read_text(encoding="utf-8-sig"))
+                if not isinstance(parsed_json, dict):
+                    raise ValueError("JSON 文件根节点必须是对象")
+                norm = normalize_schema(parsed_json)
+                summ = summarize_schema(norm)
+                _send_sse_event(self, "done", {
+                    "ok": True,
+                    "direct_json": True,
+                    "source_path": str(src_file_path),
+                    "source_name": src_file_path.name,
+                    "schema": norm,
+                    "summary": summ,
+                    "tokens": 0,
+                    "tok_per_sec": 0,
+                    "elapsed_s": 0.05,
+                })
+                return True
+
+            _send_sse_event(self, "status", {
+                "stage": "extracting",
+                "source_path": str(src_file_path),
+                "source_name": src_file_path.name,
+                "message": f"正在提取答案页：{src_file_path.name}...",
+            })
+            manifest = extract_answer_source(src_file_path, stage_dir)
+            _send_sse_event(self, "status", {
+                "stage": "streaming",
+                "source_path": str(manifest.get("source_copy") or src_file_path),
+                "source_name": manifest.get("source_name") or src_file_path.name,
+                "page_count": manifest.get("page_count") or 1,
+                "message": f"已提取 {manifest.get('page_count') or 1} 页，正在流式生成标准答案 JSON...",
+            })
+            res = stream_parse_schema_via_vlm(
+                manifest,
+                root=state.root,
+                subject=subject,
+                on_event=lambda ev: _send_sse_event(self, ev.get("event") or "delta", ev),
+            )
+            summ = summarize_schema(res["schema"])
+            _send_sse_event(self, "done", {
+                "ok": True,
+                "source_path": str(manifest.get("source_copy") or src_file_path),
+                "source_name": manifest.get("source_name") or src_file_path.name,
+                "schema": res["schema"],
+                "summary": summ,
+                "tokens": res["tokens"],
+                "tok_per_sec": res["tok_per_sec"],
+                "elapsed_s": res["elapsed_s"],
+                "model": res.get("model") or "",
+            })
+        except Exception as exc:
+            try:
+                _send_sse_event(self, "error", {"ok": False, "error": str(exc)})
+            except Exception:
+                pass
+        return True
+
     # 大文件上传通道：单张/多张试卷照片直接上传入库（支持拖放图片或 Ctrl+V 剪贴板贴图）
     if path == "/api/ingest/upload":
         if not self._require_host():
@@ -340,24 +535,64 @@ def handle_post_batch_schema(self, state, path: str, body: dict) -> bool:
         })
         return True
 
+    if path == "/api/system/open-path":
+        if not self._require_host():
+            return True
+        raw_p = core._clean_path_str(str(body.get("path") or ""))
+        if not raw_p:
+            self._send_json(400, {"ok": False, "error": "路径为空"})
+            return True
+        try:
+            p = Path(raw_p).expanduser().resolve()
+            if not p.exists():
+                self._send_json(404, {"ok": False, "error": f"找不到目标文件或文件夹：{p}"})
+                return True
+            if p.is_file() and p.suffix.lower() not in _SAFE_OPEN_EXTS:
+                self._send_json(403, {"ok": False, "error": f"出于安全考虑，不允许直接打开此后缀文件：{p.suffix}"})
+                return True
+            if os.name == "nt":
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", str(p)])
+            self._send_json(200, {"ok": True, "path": str(p)})
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": f"打开文件失败：{exc}"})
+        return True
+
     if path == "/api/ingest":
         source_dir = core._clean_path_str(str(body.get("source_dir") or ""))
-        subject = str(body.get("subject") or "通用").strip() or "通用"
+        subject = str(body.get("subject") or "物理").strip() or "物理"
         batch_name = str(body.get("batch_name") or "").strip() or None
+        selected_files = body.get("selected_files") if isinstance(body.get("selected_files"), list) else None
+        file_subjects = body.get("file_subjects") if isinstance(body.get("file_subjects"), dict) else None
+        work_mode = str(body.get("work_mode") or core.get_work_mode(state.batches_root)).strip()
+        if "copy_images" in body:
+            copy_images = bool(body.get("copy_images"))
+        else:
+            copy_images = work_mode == "iteration"
+        staged_schema = body.get("staged_schema") if isinstance(body.get("staged_schema"), dict) else None
         try:
-            state.bus.publish({"source": "gui", "step": "ingest", "status": "running", "message": "正在整理试卷入库..."})
+            act_tip = "正在整理试卷入库..." if copy_images else "正在建立轻量改卷索引（不复制原图）..."
+            state.bus.publish({"source": "gui", "step": "ingest", "status": "running", "message": act_tip})
             meta = core.ingest_batch(
                 source_dir=source_dir,
                 subject=subject,
                 batches_root=state.batches_root,
                 batch_name=batch_name,
+                selected_files=selected_files,
+                file_subjects=file_subjects,
+                copy_images=copy_images,
                 progress_cb=lambda m: state.bus.publish({"source": "gui", "step": "ingest", "status": "running", "message": m}),
             )
-            msg = f"入库完成：{meta['batch_id']}，新增 {meta['last_imported']} 张（跳过重复 {meta['last_skipped_dup']} 张）"
+            if staged_schema:
+                from engine.exam_schema import save_batch_schema
+                save_batch_schema(core.batch_root_dir(meta), staged_schema)
+            mode_tag = "入库完成" if copy_images else "改卷就绪（零拷贝引用）"
+            msg = f"{mode_tag}：{meta['batch_id']}，共 {meta['last_imported']} 张（跳过重复 {meta['last_skipped_dup']} 张）"
             state.bus.publish({"source": "gui", "step": "ingest", "status": "done", "message": msg})
             self._send_json(200, {"ok": True, "batch": meta, "message": msg})
         except Exception as exc:
-            state.bus.publish({"source": "gui", "step": "ingest", "status": "error", "message": f"入库失败：{exc}"})
+            state.bus.publish({"source": "gui", "step": "ingest", "status": "error", "message": f"导入失败：{exc}"})
             self._send_json(400, {"ok": False, "error": str(exc)})
         return True
 

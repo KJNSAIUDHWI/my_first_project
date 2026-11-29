@@ -220,6 +220,39 @@ def handle_get(self, state, path: str, parsed) -> bool:
         self._send_json(200, {"ok": True, **core.get_training_db_status(state.root, state.batches_root)})
         return True
 
+    if path == "/api/ingest/thumb":
+        if not self._require_host():
+            return True
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_p = core._clean_path_str(str((qs.get("path") or [""])[0] or ""))
+        w = max(80, min(640, int((qs.get("w") or ["260"])[0] or 260)))
+        if not raw_p:
+            self._send_json(400, {"ok": False, "error": "缺少路径"})
+            return True
+        try:
+            fp = Path(raw_p).expanduser().resolve()
+            if not fp.is_file() or fp.suffix.lower() not in core.IMAGE_EXTS:
+                self._send_json(404, {"ok": False, "error": "图片不存在或格式不支持"})
+                return True
+            from io import BytesIO
+            from PIL import Image, ImageOps
+
+            with Image.open(fp) as im_raw:
+                im = ImageOps.exif_transpose(im_raw).convert("RGB")
+                im.thumbnail((w, int(w * 1.45)), Image.Resampling.BILINEAR)
+                buf = BytesIO()
+                im.save(buf, format="JPEG", quality=78, optimize=False)
+                raw_jpg = buf.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(raw_jpg)))
+            self.send_header("Cache-Control", "private, max-age=120")
+            self.end_headers()
+            self.wfile.write(raw_jpg)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": f"缩略图生成失败：{exc}"})
+        return True
+
     if path == "/api/schema":
         qs = urllib.parse.parse_qs(parsed.query)
         bid = str((qs.get("batch_id") or [""])[0] or "").strip()

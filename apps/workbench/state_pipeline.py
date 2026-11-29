@@ -293,7 +293,7 @@ class WorkbenchPipelineMixin:
                 "-B",
                 str(self.root / "engine" / "run.py"),
                 "--recognize",
-                "--input", active["images_dir"],
+                "--input", active.get("source_manifest") or active["images_dir"],
                 "--out", active["recognize_dir"],
                 "--device", str(infer_cfg["infer_device"]),
                 "--yolo-batch", str(infer_cfg["yolo_batch"]),

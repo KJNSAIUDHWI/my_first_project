@@ -1,7 +1,12 @@
 'use strict';
-/* ==================== 双贴入区（试卷 + 答案）与爽感确认动效（回弹 + 礼花 + 绿勾） ==================== */
-let STAGED_PAPER = null;   // { kind: 'path', path, name, image_count, sample_names } | { kind: 'files', files: [{ name, data_b64, size, thumbUrl }] }
-let STAGED_ANSWER = null;  // { kind: 'file', file, name, size, thumbUrl } | { kind: 'path', path, name, size } | { kind: 'text', text, length }
+/* ==================== 双贴入区（拖放文件夹 + 独立胶囊 + 流式答案 tok/s + 庆祝动效） ==================== */
+let STAGED_PAPER_ITEMS = []; // [{ id, path, name, rel_path, size_bytes, subject, origin_folder, is_staged_copy }]
+let PAPER_STAGE_SESSION_ID = '';
+let PAPER_PRIMARY_SOURCE = '';
+let PAPER_NEXT_ID = 1;
+
+let STAGED_ANSWER = null; // null | { kind: 'streaming' | 'ready', source_path, source_name, schema, summary, tok_per_sec, tokens, elapsed_s, thumbUrl }
+let ANSWER_STREAM_ABORT = null;
 
 function fmtFileSize(bytes) {
   const n = Number(bytes || 0);
@@ -10,30 +15,41 @@ function fmtFileSize(bytes) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
-function readFileAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onload = () => resolve(String(fr.result || ''));
-    fr.onerror = () => reject(new Error('读取文件失败'));
-    fr.readAsDataURL(file);
-  });
+function isImageFilename(name) {
+  return /\.(jpg|jpeg|png|bmp|webp)$/i.test(String(name || ''));
+}
+
+async function openLocalFileWithOS(filePath) {
+  const p = String(filePath || '').trim();
+  if (!p) return;
+  try {
+    if (window.pywebview?.api?.open_path) {
+      const res = await window.pywebview.api.open_path(p);
+      if (res && res.ok === false) throw new Error(res.error || '打开失败');
+      return;
+    }
+    await api('/api/system/open-path', { method: 'POST', body: JSON.stringify({ path: p }) });
+  } catch (err) {
+    showBanner('gui', '系统默认打开失败：' + err.message, 4200);
+  }
 }
 
 function spawnCelebrateBurst(hostEl) {
   if (!hostEl) return;
   hostEl.innerHTML = '';
   const isIter = typeof WORK_MODE === 'string' && WORK_MODE === 'iteration';
-  const c1 = isIter ? '#2563eb' : '#b8531b';
-  const c2 = isIter ? '#0284c7' : '#d97706';
-  const c3 = isIter ? '#0e7490' : '#4a7852';
-  const c4 = isIter ? '#4f46e5' : '#e07a24';
+  const c1 = isIter ? '#2b6cb0' : '#b8531b';
+  const c2 = isIter ? '#1e7a76' : '#d97706';
+  const c3 = isIter ? '#2f7d4d' : '#4a7852';
+  const c4 = isIter ? '#6d4c9f' : '#e07a24';
   const pieces = [
-    { ico: 'sparkles', x1: -10, y1: -16, x2: -44, y2: -54, r1: '-18deg', r2: '-42deg', color: c1 },
-    { ico: 'sparkles', x1: 8,   y1: -20, x2: 26,  y2: -58, r1: '15deg',  r2: '45deg',  color: c2 },
-    { ico: 'check',    x1: -24, y1: -8,  x2: -74, y2: -34, r1: '-25deg', r2: '-60deg', color: c3 },
-    { ico: 'check',    x1: -2,  y1: -24, x2: -8,  y2: -64, r1: '0deg',   r2: '12deg',  color: c3 },
-    { ico: 'sparkles', x1: 14,  y1: -8,  x2: 42,  y2: -28, r1: '20deg',  r2: '55deg',  color: c4 },
-    { ico: 'zap',      x1: -18, y1: 6,   x2: -58, y2: 14,  r1: '-10deg', r2: '-35deg', color: c2 },
+    { ico: 'sparkles', x1: -14, y1: -18, x2: -54, y2: -62, r1: '-18deg', r2: '-48deg', color: c1 },
+    { ico: 'sparkles', x1: 10,  y1: -22, x2: 34,  y2: -64, r1: '15deg',  r2: '52deg',  color: c2 },
+    { ico: 'check',    x1: -28, y1: -8,  x2: -82, y2: -36, r1: '-25deg', r2: '-62deg', color: c3 },
+    { ico: 'check',    x1: -2,  y1: -26, x2: -10, y2: -70, r1: '0deg',   r2: '14deg',  color: c3 },
+    { ico: 'sparkles', x1: 18,  y1: -10, x2: 52,  y2: -32, r1: '20deg',  r2: '58deg',  color: c4 },
+    { ico: 'zap',      x1: -20, y1: 6,   x2: -64, y2: 16,  r1: '-10deg', r2: '-38deg', color: c2 },
+    { ico: 'sparkles', x1: 24,  y1: 4,   x2: 64,  y2: 8,   r1: '12deg',  r2: '44deg',  color: c1 },
   ];
   pieces.forEach((p, idx) => {
     const sp = document.createElement('span');
@@ -48,11 +64,11 @@ function spawnCelebrateBurst(hostEl) {
     sp.style.setProperty('--ty2', p.y2 + 'px');
     sp.style.setProperty('--rot1', p.r1);
     sp.style.setProperty('--rot2', p.r2);
-    sp.style.animationDelay = (idx * 24) + 'ms';
+    sp.style.animationDelay = (idx * 22) + 'ms';
     hostEl.appendChild(sp);
   });
   clearTimeout(hostEl._ct);
-  hostEl._ct = setTimeout(() => { hostEl.innerHTML = ''; }, 980);
+  hostEl._ct = setTimeout(() => { hostEl.innerHTML = ''; }, 1040);
 }
 
 function triggerDropConfirmFX(cardEl, celebrateEl, tagEl, tagText) {
@@ -66,11 +82,56 @@ function triggerDropConfirmFX(cardEl, celebrateEl, tagEl, tagText) {
   cardEl._pt = setTimeout(() => cardEl.classList.remove('confirm-pop'), 620);
 }
 
+/* ==================== 2 秒临时居中地址闪现条（悬停暂停 + 一键复制） ==================== */
+function flashPathToast(pillId, textId, copyBtnId, displayPath, copyValue) {
+  const pill = $(pillId);
+  const txt = $(textId);
+  const btn = $(copyBtnId);
+  if (!pill || !txt || !displayPath) return;
+  const rawCopy = copyValue || displayPath;
+  txt.textContent = displayPath;
+  txt.title = rawCopy;
+  pill.classList.remove('hidden', 'is-fading');
+  if (btn) {
+    btn.textContent = '复制';
+    btn.onclick = async e => {
+      e.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(rawCopy);
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = '复制'; }, 1200);
+      } catch (_) {
+        prompt('请复制路径：', rawCopy);
+      }
+    };
+  }
+  const scheduleHide = (ms = 2000) => {
+    clearTimeout(pill._hideT);
+    clearTimeout(pill._rmT);
+    pill._hideT = setTimeout(() => {
+      pill.classList.add('is-fading');
+      pill._rmT = setTimeout(() => {
+        pill.classList.add('hidden');
+        pill.classList.remove('is-fading');
+      }, 320);
+    }, ms);
+  };
+  pill.onmouseenter = () => {
+    clearTimeout(pill._hideT);
+    clearTimeout(pill._rmT);
+    pill.classList.remove('is-fading');
+  };
+  pill.onmouseleave = () => scheduleHide(1100);
+  scheduleHide(2000);
+}
+
 function updateIngestReadyHint() {
   const hint = $('ingestReadyHint');
   const cta = $('btnIngestAndRun');
-  const pOk = Boolean(STAGED_PAPER || $('inputSourceDir').value.trim());
-  const aOk = Boolean(STAGED_ANSWER);
+  const pOk = STAGED_PAPER_ITEMS.length > 0;
+  const aReady = STAGED_ANSWER?.kind === 'ready';
+  const aStreaming = STAGED_ANSWER?.kind === 'streaming';
+  const isIter = WORK_MODE === 'iteration';
   if (cta) {
     const wasReady = cta.dataset.ready === '1';
     cta.dataset.ready = pOk ? '1' : '0';
@@ -81,9 +142,16 @@ function updateIngestReadyHint() {
     }
   }
   if (!hint) return;
-  if (pOk && aOk) hint.textContent = '试卷与答案都已就位，点击上方按钮即可一键开改';
-  else if (pOk) hint.textContent = '试卷已就位（答案可留空，也可现在贴入）';
-  else hint.textContent = '放入试卷后即可一键开改';
+  if (pOk && aStreaming) hint.textContent = `已放入 ${STAGED_PAPER_ITEMS.length} 张试卷 · 右侧答案正在流式整理中...`;
+  else if (pOk && aReady) hint.textContent = isIter
+    ? `${STAGED_PAPER_ITEMS.length} 张试卷（已预映射）与标准答案都已就位，点击上方「导入」即可开始`
+    : `${STAGED_PAPER_ITEMS.length} 张试卷与标准答案都已就位，点击上方「开始改试卷」即可一键开改`;
+  else if (pOk) hint.textContent = isIter
+    ? `${STAGED_PAPER_ITEMS.length} 张试卷已就位（可展开下方学科画刷分科，或直接点击「导入」）`
+    : `${STAGED_PAPER_ITEMS.length} 张试卷已就位（答案可留空，也可现在拖入）`;
+  else hint.textContent = isIter
+    ? '拖入试卷文件夹或照片后即可一键导入并预识别'
+    : '拖入试卷文件夹或照片后即可一键开改';
 }
 
 function showPaperError(msg) {
@@ -93,151 +161,540 @@ function showPaperError(msg) {
   el.classList.toggle('hidden', !msg);
 }
 
+function showAnswerError(msg) {
+  const el = $('answerErrorTip');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.classList.toggle('hidden', !msg);
+}
+
+/* ==================== 左侧试卷卡片：画布 / 居中路径 / 文件夹扫描动效 / 独立胶囊 ==================== */
+function togglePaperPathOverlay(show) {
+  const ov = $('paperPathOverlay');
+  if (!ov) return;
+  ov.classList.toggle('hidden', !show);
+  if (show) {
+    const inp = $('inputSourceDir');
+    if (inp) setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  }
+}
+
+function setPaperScanOverlay(visible, text = '', pct = 20) {
+  const ov = $('paperScanOverlay');
+  if (!ov) return;
+  ov.classList.toggle('hidden', !visible);
+  if (text && $('paperScanText')) $('paperScanText').textContent = text;
+  if ($('paperScanBar')) $('paperScanBar').style.width = `${Math.max(8, Math.min(100, pct))}%`;
+}
+
+function renderPaperCapsules(opts = {}) {
+  const animateNew = opts.animateNew !== false;
+  const items = STAGED_PAPER_ITEMS;
+  const hasAny = items.length > 0;
+  const isIter = WORK_MODE === 'iteration';
+
+  $('paperDropHero')?.classList.toggle('hidden', hasAny);
+  $('paperCapsuleWrap')?.classList.toggle('hidden', !hasAny);
+  if ($('paperModeFootNote')) {
+    $('paperModeFootNote').textContent = isIter
+      ? '迭代模式：导入后按预映射归档并保留训练中间态'
+      : '改卷模式：零拷贝读原图 · 内存暂存';
+  }
+
+  if (!hasAny) {
+    $('dropZonePaper')?.classList.remove('is-confirmed', 'confirm-pop');
+    if (typeof updateSubjectEntryUI === 'function') updateSubjectEntryUI();
+    updateIngestReadyHint();
+    return;
+  }
+
+  if ($('paperCapsuleCount')) $('paperCapsuleCount').textContent = `共 ${items.length} 张`;
+  if ($('paperCapsuleModeTag')) {
+    $('paperCapsuleModeTag').textContent = isIter
+      ? '迭代预映射名（导入前不动原图）'
+      : '改卷原始文件名（不复制原图）';
+  }
+  if ($('paperConfirmTag')) $('paperConfirmTag').textContent = `已就绪 ${items.length} 张`;
+  $('dropZonePaper')?.classList.add('is-confirmed');
+
+  const listEl = $('paperCapsuleList');
+  if (listEl) {
+    listEl.innerHTML = items.map((item, idx) => {
+      const subj = item.subject || SELECTED_SUBJECT || '物理';
+      const th = typeof getSubjectTheme === 'function' ? getSubjectTheme(subj) : { c: '#2b6cb0' };
+      const label = isIter && typeof computePremappedName === 'function'
+        ? computePremappedName(item, idx)
+        : item.name;
+      const tip = isIter
+        ? `原文件：${item.name}\n预映射：${label}\n学科：${subj}\n点击用系统默认软件打开原图`
+        : `${item.path}\n点击用系统默认软件打开`;
+      const animStyle = animateNew ? `--ci:${idx};` : 'animation:none;';
+      const dotHtml = isIter ? `<i class="paper-capsule-dot" style="--cap-dot:${th.c}"></i>` : '';
+      return `<div class="paper-capsule" data-pid="${esc(item.id)}" style="${animStyle}" title="${esc(tip)}">
+        ${dotHtml}
+        <span class="paper-capsule-name">${esc(label)}</span>
+        <button type="button" class="paper-capsule-x" data-rm="${esc(item.id)}" title="移除此张">×</button>
+      </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.paper-capsule').forEach(el => {
+      const pid = el.dataset.pid;
+      el.onclick = e => {
+        if (e.target && e.target.closest('.paper-capsule-x')) return;
+        const found = STAGED_PAPER_ITEMS.find(x => x.id === pid);
+        if (found) openLocalFileWithOS(found.path);
+      };
+    });
+    listEl.querySelectorAll('.paper-capsule-x').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        const pid = btn.dataset.rm;
+        STAGED_PAPER_ITEMS = STAGED_PAPER_ITEMS.filter(x => x.id !== pid);
+        renderPaperCapsules({ animateNew: false });
+      };
+    });
+  }
+  if (typeof updateSubjectEntryUI === 'function') updateSubjectEntryUI();
+  updateIngestReadyHint();
+}
+
 function clearStagedPaper(clearInput = true) {
-  STAGED_PAPER = null;
+  STAGED_PAPER_ITEMS = [];
+  PAPER_PRIMARY_SOURCE = '';
   if (clearInput && $('inputSourceDir')) $('inputSourceDir').value = '';
-  $('dropZonePaper')?.classList.remove('is-confirmed', 'confirm-pop');
-  $('paperSummaryBox')?.classList.add('hidden');
-  $('paperThumbImg')?.classList.add('hidden');
+  togglePaperPathOverlay(false);
   showPaperError('');
-  updateIngestReadyHint();
+  renderPaperCapsules({ animateNew: false });
 }
 
-function setPaperConfirmedPath(info) {
-  STAGED_PAPER = { kind: 'path', ...info };
-  showPaperError('');
-  $('paperSummaryBox').classList.remove('hidden');
-  $('paperThumbImg').classList.add('hidden');
-  $('paperSummaryTitle').textContent = info.kind === 'file'
-    ? `单张测试卷：${info.name}`
-    : `文件夹：${info.name}（共 ${info.image_count} 张）`;
-  $('paperSummaryMeta').textContent = info.kind === 'file'
-    ? `${fmtFileSize(info.size_bytes)} · ${info.path}`
-    : `含 ${(info.sample_names || []).slice(0, 3).join('、')}${info.image_count > 3 ? ' 等' : ''}`;
-  triggerDropConfirmFX(
-    $('dropZonePaper'),
-    $('paperCelebrate'),
-    $('paperConfirmTag'),
-    info.kind === 'file' ? '已放入 1 张' : `已放入 ${info.image_count} 张`
-  );
-  updateIngestReadyHint();
+function appendStagedPaperEntries(entries, originFolder = '', isStagedCopy = false) {
+  const existingPaths = new Set(STAGED_PAPER_ITEMS.map(x => x.path));
+  const defSubj = SELECTED_SUBJECT || '物理';
+  let added = 0;
+  for (const ent of entries) {
+    if (!ent || !ent.path || existingPaths.has(ent.path)) continue;
+    existingPaths.add(ent.path);
+    STAGED_PAPER_ITEMS.push({
+      id: `p_${PAPER_NEXT_ID++}`,
+      path: ent.path,
+      name: ent.name || ent.path.split(/[\\/]/).pop() || '试卷.jpg',
+      rel_path: ent.rel_path || ent.name || '',
+      size_bytes: Number(ent.size_bytes || 0),
+      subject: defSubj,
+      origin_folder: originFolder || '',
+      is_staged_copy: Boolean(isStagedCopy),
+    });
+    added++;
+  }
+  if (originFolder && !PAPER_PRIMARY_SOURCE) PAPER_PRIMARY_SOURCE = originFolder;
+  return added;
 }
 
-async function setPaperConfirmedFiles(fileList, sourceLabel = '拖入图片') {
-  const imgs = Array.from(fileList || []).filter(f => f && (f.type.startsWith('image/') || /\.(jpg|jpeg|png|bmp|webp)$/i.test(f.name || '')));
-  if (!imgs.length) {
-    showPaperError('请放入图片格式文件（jpg / png / bmp / webp）');
-    return;
-  }
+async function addPaperByLocalPath(rawPath, opts = {}) {
+  const cleaned = String(rawPath || '').trim();
+  if (!cleaned) return 0;
   showPaperError('');
-  const encoded = [];
-  for (let i = 0; i < imgs.length; i++) {
-    const f = imgs[i];
-    const dataUrl = await readFileAsDataUrl(f);
-    const fname = f.name && f.name !== 'image.png' ? f.name : `剪贴板试卷_${i + 1}.png`;
-    encoded.push({ name: fname, data_b64: dataUrl, size: f.size || 0, thumbUrl: dataUrl });
-  }
-  STAGED_PAPER = { kind: 'files', files: encoded };
-  if ($('inputSourceDir')) $('inputSourceDir').value = '';
-  $('paperSummaryBox').classList.remove('hidden');
-  const thumb = $('paperThumbImg');
-  if (thumb && encoded[0]?.thumbUrl) {
-    thumb.src = encoded[0].thumbUrl;
-    thumb.classList.remove('hidden');
-  }
-  const totalBytes = encoded.reduce((a, b) => a + (b.size || 0), 0);
-  $('paperSummaryTitle').textContent = encoded.length === 1
-    ? `${sourceLabel}：${encoded[0].name}`
-    : `已选 ${encoded.length} 张试卷照片`;
-  $('paperSummaryMeta').textContent = encoded.length === 1
-    ? `${fmtFileSize(totalBytes)} · 单张快速测试已就绪`
-    : `共 ${fmtFileSize(totalBytes)} · ${encoded.slice(0, 3).map(x => x.name).join('、')}${encoded.length > 3 ? ' 等' : ''}`;
-  triggerDropConfirmFX(
-    $('dropZonePaper'),
-    $('paperCelebrate'),
-    $('paperConfirmTag'),
-    encoded.length === 1 ? '已贴入 1 张' : `已放入 ${encoded.length} 张`
-  );
-  updateIngestReadyHint();
-}
+  const showLongScan = opts.forceLongScan === true;
+  const t0 = performance.now();
+  if (showLongScan) setPaperScanOverlay(true, '正在读取文件夹与试卷列表...', 24);
+  try {
+    const info = await api('/api/ingest/inspect-path', { method: 'POST', body: JSON.stringify({ path: cleaned }) });
+    if (!info.ok) throw new Error(info.error || '无法读取路径');
+    const files = Array.isArray(info.files) && info.files.length
+      ? info.files
+      : [{ path: info.path, name: info.name, rel_path: info.name, size_bytes: info.size_bytes || 0 }];
 
-let _paperInspectTimer = null;
-async function inspectPaperPathInput(immediate = false) {
-  const raw = ($('inputSourceDir')?.value || '').trim();
-  if (!raw) {
-    if (STAGED_PAPER?.kind === 'path') clearStagedPaper(false);
-    return;
-  }
-  const run = async () => {
-    try {
-      const info = await api('/api/ingest/inspect-path', { method: 'POST', body: JSON.stringify({ path: raw }) });
-      if (info.ok) {
-        if ($('inputSourceDir').value.trim() !== info.path) $('inputSourceDir').value = info.path;
-        setPaperConfirmedPath(info);
-      }
-    } catch (err) {
-      STAGED_PAPER = null;
-      $('dropZonePaper')?.classList.remove('is-confirmed');
-      $('paperSummaryBox')?.classList.add('hidden');
-      showPaperError(err.message);
-      updateIngestReadyHint();
+    // 若是文件夹（或多张图片），给用户一段从容舒展的扫描整理动效
+    const isFolder = info.kind === 'folder' || files.length > 2;
+    if (isFolder) {
+      setPaperScanOverlay(true, `发现文件夹「${info.name}」· 共 ${files.length} 张试卷`, 68);
+      const elapsed = performance.now() - t0;
+      const targetMs = Math.min(1150, Math.max(680, 420 + files.length * 6));
+      if (elapsed < targetMs) await new Promise(r => setTimeout(r, targetMs - elapsed));
+      setPaperScanOverlay(true, `正在生成 ${files.length} 个独立试卷胶囊...`, 100);
+      await new Promise(r => setTimeout(r, 150));
     }
-  };
-  clearTimeout(_paperInspectTimer);
-  if (immediate) await run();
-  else _paperInspectTimer = setTimeout(run, 360);
+    setPaperScanOverlay(false);
+    togglePaperPathOverlay(false);
+
+    const originFolder = info.kind === 'folder' ? info.path : '';
+    const added = appendStagedPaperEntries(files, originFolder, false);
+    renderPaperCapsules({ animateNew: true });
+
+    // 居中显示 2 秒路径条，方便用户核对或一键复制
+    flashPathToast('paperPathToast', 'paperPathToastText', 'btnCopyPaperPathToast', info.path, info.path);
+    triggerDropConfirmFX(
+      $('dropZonePaper'),
+      $('paperCelebrate'),
+      $('paperConfirmTag'),
+      `已就绪 ${STAGED_PAPER_ITEMS.length} 张`
+    );
+    return added;
+  } catch (err) {
+    setPaperScanOverlay(false);
+    showPaperError(err.message);
+    return 0;
+  }
+}
+
+/* 浏览器 HTML5 递归读文件夹（兼容非 WebView2 的普通 Edge/Chrome 拖拽整个文件夹） */
+function readDirectoryEntryRecursive(entry, prefix = '') {
+  return new Promise(resolve => {
+    if (!entry) { resolve([]); return; }
+    if (entry.isFile) {
+      entry.file(
+        f => {
+          if (f && (f.type.startsWith('image/') || isImageFilename(f.name))) {
+            resolve([{ file: f, rel_path: prefix ? `${prefix}/${f.name}` : f.name }]);
+          } else {
+            resolve([]);
+          }
+        },
+        () => resolve([])
+      );
+      return;
+    }
+    if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const allEntries = [];
+      const readBatch = () => {
+        reader.readEntries(async batch => {
+          if (!batch || !batch.length) {
+            const out = [];
+            const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+            for (const sub of allEntries) {
+              const items = await readDirectoryEntryRecursive(sub, nextPrefix);
+              out.push(...items);
+            }
+            resolve(out);
+            return;
+          }
+          allEntries.push(...batch);
+          readBatch();
+        }, () => resolve([]));
+      };
+      readBatch();
+      return;
+    }
+    resolve([]);
+  });
+}
+
+async function stageBrowserFileList(itemsWithRel, displayFolderLabel = '') {
+  const valid = (itemsWithRel || []).filter(x => x && x.file && (x.file.type.startsWith('image/') || isImageFilename(x.file.name)));
+  if (!valid.length) {
+    showPaperError('未发现可识别的试卷图片（支持 jpg / png / bmp / webp）');
+    return;
+  }
+  showPaperError('');
+  togglePaperPathOverlay(false);
+  const isFolderLike = Boolean(displayFolderLabel) || valid.length > 2;
+  const t0 = performance.now();
+  if (isFolderLike) {
+    setPaperScanOverlay(true, `正在整理 ${displayFolderLabel || '拖入试卷'}（0 / ${valid.length} 张）...`, 12);
+  }
+  if (!PAPER_STAGE_SESSION_ID) {
+    PAPER_STAGE_SESSION_ID = `web_${Date.now()}`;
+  }
+  const stagedResults = [];
+  const CONC = 4;
+  let done = 0;
+  let nextIdx = 0;
+
+  async function worker() {
+    while (nextIdx < valid.length) {
+      const i = nextIdx++;
+      const { file, rel_path } = valid[i];
+      const fname = file.name && file.name !== 'image.png' ? file.name : `剪贴板试卷_${i + 1}.png`;
+      const rel = rel_path || fname;
+      const qs = `?session_id=${encodeURIComponent(PAPER_STAGE_SESSION_ID)}&filename=${encodeURIComponent(fname)}&rel_path=${encodeURIComponent(rel)}`;
+      const r = await fetch('/api/ingest/stage-files' + qs, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && data.ok && data.files?.[0]) {
+        PAPER_STAGE_SESSION_ID = data.session_id || PAPER_STAGE_SESSION_ID;
+        stagedResults[i] = data.files[0];
+      }
+      done++;
+      if (isFolderLike) {
+        const pct = Math.round(12 + (done / valid.length) * 82);
+        setPaperScanOverlay(true, `正在整理 ${displayFolderLabel || '拖入试卷'}（${done} / ${valid.length} 张）...`, pct);
+      }
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(CONC, valid.length) }, () => worker()));
+    if (isFolderLike) {
+      const elapsed = performance.now() - t0;
+      const minMs = Math.min(1100, Math.max(650, 420 + valid.length * 5));
+      if (elapsed < minMs) await new Promise(r => setTimeout(r, minMs - elapsed));
+      setPaperScanOverlay(true, `已整理完成，展开 ${valid.length} 个独立胶囊...`, 100);
+      await new Promise(r => setTimeout(r, 120));
+    }
+    setPaperScanOverlay(false);
+    const cleanEntries = stagedResults.filter(Boolean);
+    if (!cleanEntries.length) throw new Error('暂存试卷图片失败，请重试');
+    appendStagedPaperEntries(cleanEntries, displayFolderLabel, true);
+    renderPaperCapsules({ animateNew: true });
+
+    const toastLabel = displayFolderLabel
+      ? `${displayFolderLabel}/（共 ${cleanEntries.length} 张）`
+      : (cleanEntries.length === 1 ? cleanEntries[0].path : `已拖入 ${cleanEntries.length} 张试卷`);
+    flashPathToast('paperPathToast', 'paperPathToastText', 'btnCopyPaperPathToast', toastLabel, cleanEntries[0]?.path || toastLabel);
+    triggerDropConfirmFX(
+      $('dropZonePaper'),
+      $('paperCelebrate'),
+      $('paperConfirmTag'),
+      `已就绪 ${STAGED_PAPER_ITEMS.length} 张`
+    );
+  } catch (err) {
+    setPaperScanOverlay(false);
+    showPaperError(err.message);
+  }
+}
+
+async function handlePickFolderClick() {
+  const btn = $('btnPickFolder');
+  if (btn) btn.disabled = true;
+  try {
+    // 1. 优先桌面壳 WebView2 原生目录选择框（始终置顶、秒弹、拿真路径）
+    if (window.pywebview?.api?.pick_folder) {
+      const res = await window.pywebview.api.pick_folder('');
+      if (res?.path) {
+        await addPaperByLocalPath(res.path, { forceLongScan: true });
+      }
+      return;
+    }
+    // 2. 否则调用本机后端现代 tkinter IFileOpenDialog（强制置顶）
+    const res = await api('/api/pick-folder', { method: 'POST', body: '{}' });
+    if (res.path) {
+      await addPaperByLocalPath(res.path, { forceLongScan: true });
+    } else if (res.timeout) {
+      showBanner('gui', res.message || '系统目录框超时，已切回浏览器目录选择', 4000);
+      $('paperFolderInput')?.click();
+    }
+  } catch (err) {
+    // 3. 任何异常自动无缝降级到浏览器原生目录选择器（永不灰死不可用）
+    showBanner('gui', '已改用浏览器内置目录选择器（' + err.message + '）', 3500);
+    $('paperFolderInput')?.click();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ==================== 右侧答案卡片：自动流式输出 JSON（实时 tok/s）+ 庆祝动效 + 单份锁 ==================== */
+function isAnswerLocked() {
+  return Boolean(STAGED_ANSWER && (STAGED_ANSWER.kind === 'streaming' || STAGED_ANSWER.kind === 'ready'));
+}
+
+function triggerAnswerLockWarning() {
+  const card = $('dropZoneAnswer');
+  if (card) {
+    card.classList.remove('lock-shake');
+    void card.offsetWidth;
+    card.classList.add('lock-shake');
+    setTimeout(() => card.classList.remove('lock-shake'), 420);
+  }
+  showAnswerError('当前已有一份答案，为防误覆盖，请先点击「移除答案」后再放入新答案');
+}
+
+function toggleAnswerPathOverlay(show) {
+  if (show && isAnswerLocked()) {
+    triggerAnswerLockWarning();
+    return;
+  }
+  const ov = $('answerPathOverlay');
+  if (!ov) return;
+  ov.classList.toggle('hidden', !show);
+  if (show && $('inputAnswerPaste')) setTimeout(() => $('inputAnswerPaste').focus(), 30);
 }
 
 function clearStagedAnswer(clearTextarea = true) {
+  if (ANSWER_STREAM_ABORT) {
+    try { ANSWER_STREAM_ABORT.abort(); } catch (_) {}
+    ANSWER_STREAM_ABORT = null;
+  }
   STAGED_ANSWER = null;
   if (clearTextarea && $('inputAnswerPaste')) $('inputAnswerPaste').value = '';
-  $('dropZoneAnswer')?.classList.remove('is-confirmed', 'confirm-pop');
+  toggleAnswerPathOverlay(false);
+  $('answerDropHero')?.classList.remove('hidden');
+  $('answerStreamBox')?.classList.add('hidden');
   $('answerSummaryBox')?.classList.add('hidden');
   $('answerThumbImg')?.classList.add('hidden');
+  $('dropZoneAnswer')?.classList.remove('is-confirmed', 'confirm-pop');
+  showAnswerError('');
   updateIngestReadyHint();
 }
 
-async function setAnswerConfirmedFile(file, sourceLabel = '答案文件') {
-  if (!file) return;
-  const isImg = file.type.startsWith('image/') || /\.(png|jpg|jpeg|bmp|webp)$/i.test(file.name || '');
-  const fname = file.name && file.name !== 'image.png' ? file.name : '剪贴板答案截图.png';
-  let thumbUrl = '';
-  if (isImg) thumbUrl = await readFileAsDataUrl(file);
-  STAGED_ANSWER = { kind: 'file', file, name: fname, size: file.size || 0, thumbUrl };
-  $('answerSummaryBox').classList.remove('hidden');
+function renderStagedAnswerReady() {
+  if (!STAGED_ANSWER || STAGED_ANSWER.kind !== 'ready') return;
+  const s = STAGED_ANSWER.summary || {};
+  $('answerDropHero')?.classList.add('hidden');
+  $('answerStreamBox')?.classList.add('hidden');
+  $('answerSummaryBox')?.classList.remove('hidden');
   const thumb = $('answerThumbImg');
-  if (thumb && thumbUrl) { thumb.src = thumbUrl; thumb.classList.remove('hidden'); }
-  else if (thumb) thumb.classList.add('hidden');
-  $('answerSummaryTitle').textContent = `${sourceLabel}：${fname}`;
-  $('answerSummaryMeta').textContent = `${fmtFileSize(file.size)} · 入库后自动交 AI 整理为判分标准`;
-  triggerDropConfirmFX($('dropZoneAnswer'), $('answerCelebrate'), $('answerConfirmTag'), '答案已放入');
+  if (thumb && STAGED_ANSWER.thumbUrl) {
+    thumb.src = STAGED_ANSWER.thumbUrl;
+    thumb.classList.remove('hidden');
+  } else if (thumb) {
+    thumb.classList.add('hidden');
+  }
+  $('answerSummaryTitle').textContent = `标准答案已整理：${STAGED_ANSWER.source_name || '标准答案'}`;
+  $('answerSummaryMeta').textContent = `选择 ${s.choice_count || 0} 题 · 填空 ${s.fill_question_count || 0} 大题 ${s.fill_blank_count || 0} 空 · 满分 ${s.total_possible_score || 0}`;
+  const spd = $('ansDoneSpeedTag');
+  if (spd) {
+    if (STAGED_ANSWER.tok_per_sec > 0) {
+      spd.textContent = `${STAGED_ANSWER.tok_per_sec} tok/s · ${STAGED_ANSWER.tokens} tok`;
+      spd.classList.remove('hidden');
+    } else {
+      spd.textContent = 'JSON 直导';
+      spd.classList.remove('hidden');
+    }
+  }
+  if ($('btnOpenAnswerSource')) {
+    $('btnOpenAnswerSource').classList.toggle('hidden', !STAGED_ANSWER.source_path);
+  }
   updateIngestReadyHint();
 }
 
-function setAnswerConfirmedPath(info) {
-  STAGED_ANSWER = { kind: 'path', path: info.path, name: info.name, size: info.size_bytes || 0 };
-  $('answerSummaryBox').classList.remove('hidden');
-  $('answerThumbImg')?.classList.add('hidden');
-  $('answerSummaryTitle').textContent = `本地答案文件：${info.name}`;
-  $('answerSummaryMeta').textContent = `${fmtFileSize(info.size_bytes)} · ${info.path}`;
-  triggerDropConfirmFX($('dropZoneAnswer'), $('answerCelebrate'), $('answerConfirmTag'), '路径已确认');
-  updateIngestReadyHint();
-}
-
-function setAnswerConfirmedText(text) {
-  const clean = String(text || '').trim();
-  if (!clean) {
-    if (STAGED_ANSWER?.kind === 'text' || STAGED_ANSWER?.kind === 'path') clearStagedAnswer(false);
+async function startAnswerStream(inputSpec) {
+  if (isAnswerLocked()) {
+    triggerAnswerLockWarning();
     return;
   }
-  const lines = clean.split(/\r?\n/).filter(Boolean).length;
-  STAGED_ANSWER = { kind: 'text', text: clean, length: clean.length };
-  $('answerSummaryBox').classList.remove('hidden');
-  $('answerThumbImg')?.classList.add('hidden');
-  $('answerSummaryTitle').textContent = `已贴入答案文本（${clean.length} 字 · ${lines} 行）`;
-  $('answerSummaryMeta').textContent = clean.slice(0, 56).replace(/\s+/g, ' ') + (clean.length > 56 ? '...' : '');
-  triggerDropConfirmFX($('dropZoneAnswer'), $('answerCelebrate'), $('answerConfirmTag'), '答案已贴入');
+  showAnswerError('');
+  toggleAnswerPathOverlay(false);
+
+  const ctrl = new AbortController();
+  ANSWER_STREAM_ABORT = ctrl;
+  STAGED_ANSWER = {
+    kind: 'streaming',
+    source_name: inputSpec.filename || (inputSpec.source_path ? inputSpec.source_path.split(/[\\/]/).pop() : '粘贴答案'),
+    source_path: inputSpec.source_path || '',
+    thumbUrl: inputSpec.thumbUrl || '',
+  };
+
+  $('answerDropHero')?.classList.add('hidden');
+  $('answerSummaryBox')?.classList.add('hidden');
+  $('answerStreamBox')?.classList.remove('hidden');
+  $('dropZoneAnswer')?.classList.remove('is-confirmed');
+  if ($('ansStreamStatus')) $('ansStreamStatus').textContent = '正在准备答案文件并连接视觉大模型...';
+  if ($('ansTokSpeed')) $('ansTokSpeed').textContent = '0.0';
+  if ($('ansTokCount')) $('ansTokCount').textContent = '0';
+  if ($('ansTokElapsed')) $('ansTokElapsed').textContent = '0.0';
+  if ($('ansStreamTail')) $('ansStreamTail').textContent = '等待首字流式输出...';
   updateIngestReadyHint();
+
+  const tStart = performance.now();
+  const timer = setInterval(() => {
+    if (STAGED_ANSWER?.kind !== 'streaming') return;
+    if ($('ansTokElapsed')) $('ansTokElapsed').textContent = ((performance.now() - tStart) / 1000).toFixed(1);
+  }, 150);
+
+  try {
+    let fetchOpts;
+    let url = '/api/schema/stage-and-stream';
+    if (inputSpec.file) {
+      const qs = `?filename=${encodeURIComponent(inputSpec.filename || inputSpec.file.name || 'answer.pdf')}&subject=${encodeURIComponent(SELECTED_SUBJECT || '物理')}`;
+      url += qs;
+      fetchOpts = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: inputSpec.file,
+        signal: ctrl.signal,
+      };
+    } else {
+      fetchOpts = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_path: inputSpec.source_path || '',
+          text_content: inputSpec.text_content || '',
+          filename: inputSpec.filename || '',
+          subject: SELECTED_SUBJECT || '物理',
+        }),
+        signal: ctrl.signal,
+      };
+    }
+
+    const resp = await fetch(url, fetchOpts);
+    if (!resp.ok) {
+      const errObj = await resp.json().catch(() => ({}));
+      throw new Error(errObj.error || `HTTP ${resp.status}`);
+    }
+    if (!resp.body) throw new Error('浏览器不支持流式读取响应');
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let gotDone = false;
+
+    const handleSseBlock = block => {
+      let evName = 'message';
+      const dataLines = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('event:')) evName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      let payload;
+      try { payload = JSON.parse(dataLines.join('\n')); } catch (_) { return; }
+
+      if (evName === 'status') {
+        if ($('ansStreamStatus') && payload.message) $('ansStreamStatus').textContent = payload.message;
+        if (payload.source_path && STAGED_ANSWER) STAGED_ANSWER.source_path = payload.source_path;
+      } else if (evName === 'delta') {
+        if ($('ansStreamStatus')) $('ansStreamStatus').textContent = 'AI 正在流式输出标准答案 JSON...';
+        if ($('ansTokSpeed')) $('ansTokSpeed').textContent = Number(payload.tok_per_sec || 0).toFixed(1);
+        if ($('ansTokCount')) $('ansTokCount').textContent = String(payload.tokens || 0);
+        if ($('ansTokElapsed')) $('ansTokElapsed').textContent = Number(payload.elapsed_s || 0).toFixed(1);
+        if ($('ansStreamTail') && payload.tail) $('ansStreamTail').textContent = payload.tail.replace(/\s+/g, ' ');
+      } else if (evName === 'done') {
+        gotDone = true;
+        STAGED_ANSWER = {
+          kind: 'ready',
+          source_path: payload.source_path || STAGED_ANSWER?.source_path || '',
+          source_name: payload.source_name || STAGED_ANSWER?.source_name || '标准答案',
+          schema: payload.schema,
+          summary: payload.summary,
+          tok_per_sec: Number(payload.tok_per_sec || 0),
+          tokens: Number(payload.tokens || 0),
+          elapsed_s: Number(payload.elapsed_s || 0),
+          thumbUrl: STAGED_ANSWER?.thumbUrl || '',
+        };
+        renderStagedAnswerReady();
+        triggerDropConfirmFX($('dropZoneAnswer'), $('answerCelebrate'), $('answerConfirmTag'), '答案就绪');
+      } else if (evName === 'error') {
+        throw new Error(payload.error || '答案流式解析失败');
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) !== -1) {
+        const chunk = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (chunk.trim()) handleSseBlock(chunk);
+      }
+      if (done) break;
+    }
+    if (buf.trim()) handleSseBlock(buf);
+    if (!gotDone && !ctrl.signal.aborted) {
+      throw new Error('答案流式连接提前结束，未收到完整 JSON');
+    }
+  } catch (err) {
+    if (ctrl.signal.aborted) return;
+    clearStagedAnswer(false);
+    showAnswerError('答案解析失败：' + err.message);
+  } finally {
+    clearInterval(timer);
+    if (ANSWER_STREAM_ABORT === ctrl) ANSWER_STREAM_ABORT = null;
+  }
 }
 
 function looksLikeLocalPath(s) {
@@ -246,237 +703,290 @@ function looksLikeLocalPath(s) {
   return /^[a-zA-Z]:[\\/]/.test(t) || /^\\\\/.test(t);
 }
 
-let _ansInputTimer = null;
-async function processAnswerTextOrPath(raw, immediate = false) {
-  const clean = String(raw || '').trim();
-  if (!clean) {
-    if (STAGED_ANSWER?.kind === 'text' || STAGED_ANSWER?.kind === 'path') clearStagedAnswer(false);
-    return;
+async function handleAnswerFileInput(file) {
+  if (!file) return;
+  if (isAnswerLocked()) { triggerAnswerLockWarning(); return; }
+  const isImg = file.type.startsWith('image/') || isImageFilename(file.name);
+  let thumbUrl = '';
+  if (isImg) {
+    thumbUrl = await new Promise(resolve => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => resolve('');
+      fr.readAsDataURL(file);
+    });
   }
-  const run = async () => {
-    if (looksLikeLocalPath(clean)) {
-      try {
-        const info = await api('/api/schema/inspect-path', { method: 'POST', body: JSON.stringify({ path: clean }) });
-        if (info.ok) {
-          setAnswerConfirmedPath(info);
-          return;
-        }
-      } catch (_) {}
-    }
-    setAnswerConfirmedText(clean);
-  };
-  clearTimeout(_ansInputTimer);
-  if (immediate) await run();
-  else _ansInputTimer = setTimeout(run, 420);
+  const fname = file.name && file.name !== 'image.png' ? file.name : '剪贴板答案截图.png';
+  flashPathToast('answerPathToast', 'answerPathToastText', 'btnCopyAnswerPathToast', fname, fname);
+  await startAnswerStream({ file, filename: fname, thumbUrl });
 }
 
-// 左侧试卷卡片绑定
-$('btnPickFolder').onclick = async () => {
-  $('btnPickFolder').disabled = true;
-  try {
-    const res = await api('/api/pick-folder', { method: 'POST', body: '{}' });
-    if (res.path) {
-      $('inputSourceDir').value = res.path;
-      await inspectPaperPathInput(true);
-    } else if (res.timeout || res.cancelled) {
-      showBanner('gui', res.message || '已取消选择文件夹，可直接粘贴路径', 4500);
+/* ==================== 桌面壳 WebView2 原生真路径拖拽回调 ==================== */
+window.__onDesktopDrop = async (zone, paths) => {
+  const list = Array.isArray(paths) ? paths.filter(Boolean) : [];
+  if (!list.length) return;
+  $('dropZonePaper')?.classList.remove('dragover');
+  $('dropZoneAnswer')?.classList.remove('dragover');
+  if (zone === 'paper') {
+    for (const p of list) {
+      await addPaperByLocalPath(p, { forceLongScan: list.length === 1 });
     }
-  } catch (err) {
-    showBanner('gui', '打开目录选择框失败，请直接粘贴文件夹路径（' + err.message + '）', 5000);
-  } finally {
-    $('btnPickFolder').disabled = false;
+    return;
+  }
+  if (zone === 'answer') {
+    if (isAnswerLocked()) { triggerAnswerLockWarning(); return; }
+    const p = list[0];
+    flashPathToast('answerPathToast', 'answerPathToastText', 'btnCopyAnswerPathToast', p, p);
+    await startAnswerStream({ source_path: p, filename: p.split(/[\\/]/).pop() || 'answer' });
   }
 };
+
+/* ==================== 事件绑定：左侧试卷区 ==================== */
+if ($('btnPickFolder')) $('btnPickFolder').onclick = handlePickFolderClick;
+if ($('btnAddMoreFolder')) $('btnAddMoreFolder').onclick = handlePickFolderClick;
 if ($('btnPickPaperFiles')) $('btnPickPaperFiles').onclick = () => $('paperFilesInput')?.click();
+if ($('btnAddMoreFiles')) $('btnAddMoreFiles').onclick = () => $('paperFilesInput')?.click();
+if ($('btnTogglePaperPath')) $('btnTogglePaperPath').onclick = () => togglePaperPathOverlay(true);
+if ($('btnAddMorePath')) $('btnAddMorePath').onclick = () => togglePaperPathOverlay(true);
+if ($('btnClosePaperPath')) $('btnClosePaperPath').onclick = () => togglePaperPathOverlay(false);
+if ($('btnConfirmPaperPath')) {
+  $('btnConfirmPaperPath').onclick = () => {
+    const raw = ($('inputSourceDir')?.value || '').trim();
+    if (raw) addPaperByLocalPath(raw, { forceLongScan: true });
+  };
+}
+if ($('inputSourceDir')) {
+  $('inputSourceDir').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const raw = ($('inputSourceDir')?.value || '').trim();
+      if (raw) addPaperByLocalPath(raw, { forceLongScan: true });
+    } else if (e.key === 'Escape') {
+      togglePaperPathOverlay(false);
+    }
+  });
+}
 if ($('paperFilesInput')) {
-  $('paperFilesInput').onchange = e => {
-    const files = e.target.files;
-    if (files && files.length) setPaperConfirmedFiles(files, '已选单张测试卷');
+  $('paperFilesInput').onchange = async e => {
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
+    if (files.length) await stageBrowserFileList(files.map(f => ({ file: f, rel_path: f.name })), '');
+  };
+}
+if ($('paperFolderInput')) {
+  $('paperFolderInput').onchange = async e => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+    const firstRel = files[0].webkitRelativePath || '';
+    const folderLabel = firstRel.includes('/') ? firstRel.split('/')[0] : '已选文件夹';
+    await stageBrowserFileList(files.map(f => ({ file: f, rel_path: f.webkitRelativePath || f.name })), folderLabel);
   };
 }
 if ($('btnClearPaper')) $('btnClearPaper').onclick = () => clearStagedPaper(true);
-if ($('inputSourceDir')) {
-  $('inputSourceDir').addEventListener('paste', () => setTimeout(() => inspectPaperPathInput(true), 20));
-  $('inputSourceDir').addEventListener('change', () => inspectPaperPathInput(true));
-  $('inputSourceDir').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inspectPaperPathInput(true); } });
-}
+
 const _dzPaper = $('dropZonePaper');
 if (_dzPaper) {
   _dzPaper.addEventListener('dragover', e => { e.preventDefault(); _dzPaper.classList.add('dragover'); });
   _dzPaper.addEventListener('dragleave', e => { if (!_dzPaper.contains(e.relatedTarget)) _dzPaper.classList.remove('dragover'); });
-  _dzPaper.addEventListener('drop', e => {
+  _dzPaper.addEventListener('drop', async e => {
     e.preventDefault();
     _dzPaper.classList.remove('dragover');
-    if (e.dataTransfer?.files?.length) setPaperConfirmedFiles(e.dataTransfer.files, '拖入试卷');
+    if (window.__IS_DESKTOP_SHELL__) return; // 由 WebView2 __onDesktopDrop 直拿真路径处理
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const items = Array.from(dt.items || []);
+    const entries = items.map(it => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null)).filter(Boolean);
+    const hasDir = entries.some(en => en.isDirectory);
+    if (entries.length && hasDir) {
+      const folderNames = entries.filter(en => en.isDirectory).map(en => en.name);
+      setPaperScanOverlay(true, `正在扫描文件夹「${folderNames[0] || '试卷'}」...`, 10);
+      const collected = [];
+      for (const en of entries) {
+        const sub = await readDirectoryEntryRecursive(en, '');
+        collected.push(...sub);
+      }
+      await stageBrowserFileList(collected, folderNames[0] || '拖入文件夹');
+      return;
+    }
+    const files = Array.from(dt.files || []);
+    if (files.length) {
+      await stageBrowserFileList(files.map(f => ({ file: f, rel_path: f.name })), '');
+    }
   });
 }
 
-// 右侧答案卡片绑定
-if ($('btnPickAnswerFile')) $('btnPickAnswerFile').onclick = () => $('answerStageFileInput')?.click();
-if ($('answerStageFileInput')) {
-  $('answerStageFileInput').onchange = e => {
-    const f = e.target.files?.[0];
-    if (f) setAnswerConfirmedFile(f, '答案文件');
-    e.target.value = '';
+/* ==================== 事件绑定：右侧答案区 ==================== */
+if ($('btnPickAnswerFile')) {
+  $('btnPickAnswerFile').onclick = () => {
+    if (isAnswerLocked()) { triggerAnswerLockWarning(); return; }
+    $('answerStageFileInput')?.click();
   };
 }
-if ($('btnClearAnswerStage')) $('btnClearAnswerStage').onclick = () => clearStagedAnswer(true);
-if ($('inputAnswerPaste')) {
-  $('inputAnswerPaste').addEventListener('paste', e => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find(it => it.type && it.type.startsWith('image/'));
-    if (imgItem) {
-      e.preventDefault();
-      const f = imgItem.getAsFile();
-      if (f) setAnswerConfirmedFile(f, '剪贴板答案截图');
-      return;
-    }
-    setTimeout(() => processAnswerTextOrPath($('inputAnswerPaste').value, true), 20);
-  });
-  $('inputAnswerPaste').addEventListener('input', () => processAnswerTextOrPath($('inputAnswerPaste').value, false));
+if ($('answerStageFileInput')) {
+  $('answerStageFileInput').onchange = async e => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) await handleAnswerFileInput(f);
+  };
 }
+if ($('btnToggleAnswerPath')) $('btnToggleAnswerPath').onclick = () => toggleAnswerPathOverlay(true);
+if ($('btnCloseAnswerPath')) $('btnCloseAnswerPath').onclick = () => toggleAnswerPathOverlay(false);
+if ($('btnConfirmAnswerPaste')) {
+  $('btnConfirmAnswerPaste').onclick = async () => {
+    const raw = ($('inputAnswerPaste')?.value || '').trim();
+    if (!raw) { showAnswerError('请先输入答案文本或本地答案文件路径'); return; }
+    if (looksLikeLocalPath(raw)) {
+      const clean = raw.replace(/^["']|["']$/g, '');
+      flashPathToast('answerPathToast', 'answerPathToastText', 'btnCopyAnswerPathToast', clean, clean);
+      await startAnswerStream({ source_path: clean, filename: clean.split(/[\\/]/).pop() || 'answer' });
+    } else {
+      await startAnswerStream({ text_content: raw, filename: 'pasted_answer.txt' });
+    }
+  };
+}
+if ($('btnCancelAnswerStream')) $('btnCancelAnswerStream').onclick = () => clearStagedAnswer(false);
+if ($('btnClearAnswerStage')) $('btnClearAnswerStage').onclick = () => clearStagedAnswer(true);
+if ($('btnOpenAnswerSource')) {
+  $('btnOpenAnswerSource').onclick = () => {
+    if (STAGED_ANSWER?.source_path) openLocalFileWithOS(STAGED_ANSWER.source_path);
+  };
+}
+function openStagedSchemaDialog() {
+  if (!STAGED_ANSWER?.schema) return;
+  $('stagedSchemaJsonInput').value = JSON.stringify(STAGED_ANSWER.schema, null, 2);
+  $('stagedSchemaErr').textContent = '';
+  $('stagedSchemaDialog')?.showModal();
+}
+if ($('btnPreviewStagedSchema')) $('btnPreviewStagedSchema').onclick = openStagedSchemaDialog;
+if ($('answerCapsuleCard')) $('answerCapsuleCard').onclick = openStagedSchemaDialog;
+if ($('btnCloseStagedSchema')) $('btnCloseStagedSchema').onclick = () => $('stagedSchemaDialog')?.close();
+if ($('btnCancelStagedSchema')) $('btnCancelStagedSchema').onclick = () => $('stagedSchemaDialog')?.close();
+if ($('btnSaveStagedSchema')) {
+  $('btnSaveStagedSchema').onclick = () => {
+    try {
+      const parsed = JSON.parse($('stagedSchemaJsonInput').value);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('根节点必须是 JSON 对象');
+      STAGED_ANSWER.schema = parsed;
+      const cc = Object.keys(parsed.choices || {}).length;
+      const fq = Object.keys(parsed.fills || {}).length;
+      STAGED_ANSWER.summary = { ...(STAGED_ANSWER.summary || {}), choice_count: cc, fill_question_count: fq };
+      renderStagedAnswerReady();
+      $('stagedSchemaDialog')?.close();
+      showBanner('gui', '已更新暂存的标准答案 JSON', 3000);
+    } catch (err) {
+      $('stagedSchemaErr').textContent = 'JSON 格式错误：' + err.message;
+    }
+  };
+}
+
 const _dzAns = $('dropZoneAnswer');
 if (_dzAns) {
   _dzAns.addEventListener('dragover', e => { e.preventDefault(); _dzAns.classList.add('dragover'); });
   _dzAns.addEventListener('dragleave', e => { if (!_dzAns.contains(e.relatedTarget)) _dzAns.classList.remove('dragover'); });
-  _dzAns.addEventListener('drop', e => {
+  _dzAns.addEventListener('drop', async e => {
     e.preventDefault();
     _dzAns.classList.remove('dragover');
+    if (window.__IS_DESKTOP_SHELL__) return;
+    if (isAnswerLocked()) { triggerAnswerLockWarning(); return; }
     const f = e.dataTransfer?.files?.[0];
-    if (f) setAnswerConfirmedFile(f, '拖入答案');
+    if (f) await handleAnswerFileInput(f);
   });
 }
 
-// 全局智能 Ctrl+V（在「贴入试卷与答案」页面直接贴截图或路径，不用先找按钮）
-document.addEventListener('paste', e => {
+// 全局智能 Ctrl+V（在贴入页面直接贴截图或本地路径）
+document.addEventListener('paste', async e => {
   if (CURRENT_VIEW !== 'ingest') return;
   const active = document.activeElement;
-  if (active && (active.id === 'inputAnswerPaste' || active.id === 'aiNoteInput' || active.id === 'inputBatchName')) return;
+  if (active && (active.id === 'inputAnswerPaste' || active.id === 'aiNoteInput' || active.id === 'inputBatchName' || active.id === 'stagedSchemaJsonInput')) return;
   const items = Array.from(e.clipboardData?.items || []);
   const imgItems = items.filter(it => it.type && it.type.startsWith('image/'));
   const inAnswerZone = active && $('dropZoneAnswer')?.contains(active);
   if (imgItems.length) {
     e.preventDefault();
     const files = imgItems.map(it => it.getAsFile()).filter(Boolean);
-    if (inAnswerZone && files[0]) setAnswerConfirmedFile(files[0], '剪贴板答案截图');
-    else if (files.length) setPaperConfirmedFiles(files, '剪贴板测试卷');
+    if (inAnswerZone && files[0]) {
+      await handleAnswerFileInput(files[0]);
+    } else if (files.length) {
+      await stageBrowserFileList(files.map((f, i) => ({ file: f, rel_path: f.name && f.name !== 'image.png' ? f.name : `剪贴板试卷_${i + 1}.png` })), '');
+    }
     return;
   }
   if (active && active.id === 'inputSourceDir') return;
   const txt = (e.clipboardData?.getData('text') || '').trim();
-  if (txt && looksLikeLocalPath(txt) && !inAnswerZone) {
+  if (txt && looksLikeLocalPath(txt)) {
     e.preventDefault();
-    $('inputSourceDir').value = txt;
-    inspectPaperPathInput(true);
+    if (inAnswerZone) {
+      if (isAnswerLocked()) { triggerAnswerLockWarning(); return; }
+      const clean = txt.replace(/^["']|["']$/g, '');
+      flashPathToast('answerPathToast', 'answerPathToastText', 'btnCopyAnswerPathToast', clean, clean);
+      await startAnswerStream({ source_path: clean, filename: clean.split(/[\\/]/).pop() || 'answer' });
+    } else {
+      await addPaperByLocalPath(txt, { forceLongScan: true });
+    }
   }
 });
 
-async function attachStagedAnswerToBatch(batchId, staged) {
-  if (!staged || !batchId) return;
-  try {
-    // 若是标准答案 JSON 文件直接导入生效
-    if (staged.kind === 'file' && /\.json$/i.test(staged.name || '')) {
-      const txt = await staged.file.text();
-      const parsed = JSON.parse(txt);
-      await api('/api/schema', { method: 'POST', body: JSON.stringify({ batch_id: batchId, schema: parsed }) });
-      showBanner('gui', `已直接应用结构化答案 JSON：${staged.name}`, 4500);
-      return;
-    }
-    let res;
-    if (staged.kind === 'file') {
-      const qs = `?batch_id=${encodeURIComponent(batchId)}&filename=${encodeURIComponent(staged.name)}`;
-      const r = await fetch('/api/schema/upload-source' + qs, {
-        method: 'POST',
-        headers: { 'Content-Type': staged.file.type || 'application/octet-stream' },
-        body: staged.file,
-      });
-      res = await r.json().catch(() => ({}));
-      if (!r.ok || !res.ok) throw new Error(res.error || '上传答案失败');
-    } else if (staged.kind === 'path') {
-      res = await api('/api/schema/upload-source', {
-        method: 'POST',
-        body: JSON.stringify({ batch_id: batchId, source_path: staged.path }),
-      });
-    } else if (staged.kind === 'text') {
-      res = await api('/api/schema/upload-source', {
-        method: 'POST',
-        body: JSON.stringify({ batch_id: batchId, filename: 'pasted_answer.txt', text_content: staged.text }),
-      });
-    }
-    if (res && res.ok) {
-      const hasAgent = Boolean(AGENTS_CACHE?.available?.length);
-      if (hasAgent && res.ai_prompt) {
-        openAiHelperDialog(true);
-        $('aiNoteInput').value = res.ai_prompt;
-        $('btnStartAi').click();
-        showBanner('ai', '已把贴入的答案交给 AI 帮手整理为判分标准！', 5500);
-      } else {
-        showBanner('gui', '答案已随批次保存；本机无 CLI Agent，可在「判分规则」中一键走 VLM 直连解析。', 6000);
-      }
-    }
-  } catch (err) {
-    showBanner('gui', '附加答案失败（不影响试卷已入库）：' + err.message, 6000);
-  }
-}
-
-async function doIngest(autoStart = false) {
-  const source_dir = ($('inputSourceDir')?.value || '').trim();
-  const hasFiles = STAGED_PAPER?.kind === 'files' && STAGED_PAPER.files?.length > 0;
-  if (!source_dir && !hasFiles) {
-    showPaperError('请先放入试卷照片文件夹，或拖入 / 粘贴一张测试试卷图');
+/* ==================== 唯一主 CTA：改卷模式（零拷贝引用）vs 迭代模式（按预映射归档） ==================== */
+async function doIngest(autoStart = true) {
+  if (!STAGED_PAPER_ITEMS.length) {
+    showPaperError('请先拖入试卷照片文件夹或单张试卷图');
     $('dropZonePaper')?.focus();
     return;
   }
-  const useIterMeta = WORK_MODE === 'iteration';
-  const subject = useIterMeta ? SELECTED_SUBJECT : '通用';
-  const batch_name = useIterMeta ? ($('inputBatchName')?.value.trim() || '') : '';
-  const stagedAnsCopy = STAGED_ANSWER ? { ...STAGED_ANSWER } : null;
-
-  $('btnDoIngest').disabled = true;
-  $('btnIngestAndRun').disabled = true;
-  $('ingestMsg').textContent = hasFiles ? `正在导入 ${STAGED_PAPER.files.length} 张试卷...` : '正在整理去重...';
-  try {
-    let res;
-    if (hasFiles) {
-      res = await api('/api/ingest/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          files: STAGED_PAPER.files.map(f => ({ name: f.name, data_b64: f.data_b64 })),
-          subject,
-          batch_name,
-        }),
-      });
-    } else {
-      res = await api('/api/ingest', {
-        method: 'POST',
-        body: JSON.stringify({ source_dir, subject, batch_name }),
-      });
+  if (STAGED_ANSWER?.kind === 'streaming') {
+    showBanner('gui', '右侧标准答案仍在流式整理中，请稍候几秒完成（或先取消答案）', 4000);
+    return;
+  }
+  const isIter = WORK_MODE === 'iteration';
+  const batch_name = isIter ? ($('inputBatchName')?.value.trim() || '') : '';
+  const selected_files = STAGED_PAPER_ITEMS.map(x => x.path);
+  const file_subjects = {};
+  if (isIter) {
+    for (const it of STAGED_PAPER_ITEMS) {
+      file_subjects[it.path] = it.subject || SELECTED_SUBJECT || '物理';
     }
+  }
+  const staged_schema = STAGED_ANSWER?.kind === 'ready' ? STAGED_ANSWER.schema : null;
+  const subject = isIter ? (SELECTED_SUBJECT || '物理') : '通用';
+
+  $('btnIngestAndRun').disabled = true;
+  $('ingestMsg').textContent = isIter
+    ? `正在按预映射归档 ${selected_files.length} 张试卷...`
+    : `正在建立轻量改卷索引（${selected_files.length} 张，不复制原图）...`;
+  try {
+    const res = await api('/api/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        source_dir: PAPER_PRIMARY_SOURCE || '',
+        selected_files,
+        file_subjects: isIter ? file_subjects : null,
+        subject,
+        batch_name,
+        work_mode: WORK_MODE,
+        copy_images: isIter,
+        staged_schema,
+      }),
+    });
     $('ingestMsg').textContent = res.message;
     clearStagedPaper(true);
     clearStagedAnswer(true);
-    const newBatchId = res.batch?.batch_id || '';
-    if (stagedAnsCopy && newBatchId) {
-      await attachStagedAnswerToBatch(newBatchId, stagedAnsCopy);
-    }
     await refreshOverview();
     if (autoStart) {
       await triggerRecognize();
     } else {
-      setView('overview', { animate: true, originPt: clickOriginFromEvent(null, $('btnDoIngest')) });
+      setView('overview', { animate: true, originPt: clickOriginFromEvent(null, $('btnIngestAndRun')) });
     }
   } catch (err) {
     $('ingestMsg').textContent = '失败：' + err.message;
     alert(err.message);
   } finally {
-    $('btnDoIngest').disabled = false;
     $('btnIngestAndRun').disabled = false;
   }
 }
 $('btnIngestAndRun').onclick = () => doIngest(true);
-$('btnDoIngest').onclick = () => doIngest(false);
 
+/* ==================== 识别流水线控制 / 批次切换 / 新手引导 / VLM 配置弹窗 ==================== */
 async function triggerRecognize() {
   $('btnStartRecognize').disabled = true;
   try {
@@ -552,7 +1062,7 @@ let TOUR_STEPS = [], TOUR_IDX = 0;
 function buildTourSteps() {
   if (OVERVIEW?.is_host) {
     return [
-      { view: 'overview', el: 'tabIngest', title: '① 导入试卷', desc: '选照片文件夹和学科，一键入库并自动识别。' },
+      { view: 'overview', el: 'tabIngest', title: '① 导入试卷', desc: '直接拖入试卷文件夹或单张图，右侧可贴答案流式整理。' },
       { view: 'overview', el: 'batchCard', title: '② 看实时数据流向', desc: '架构图实时展示每一步进度，数据包沿连线真实流动。' },
       { view: 'overview', el: 'task_review', title: '③ 进去人工复审', desc: '滑过填空框看答案，点框改字，按 E 调框，按 D 翻页。' },
     ];
@@ -739,4 +1249,3 @@ $('btnSaveVlm').onclick = async () => {
     $('vlmStatus').textContent = '保存失败：' + err.message;
   } finally { $('btnSaveVlm').disabled = false; }
 };
-

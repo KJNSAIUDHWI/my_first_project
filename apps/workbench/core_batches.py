@@ -42,6 +42,67 @@ def _clean_path_str(raw: str | Path) -> str:
     return s
 
 
+def list_batch_image_paths(batch: dict | None) -> list[Path]:
+    """统一列出某批次的全部待识别原图路径（兼容零拷贝引用 source_manifest 与复制入库 images_dir）。"""
+    if not isinstance(batch, dict):
+        return []
+    manifest_p = batch.get("source_manifest")
+    if manifest_p:
+        mp = Path(str(manifest_p))
+        if mp.is_file():
+            data = read_json(mp, {})
+            items = data.get("files") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            out = [Path(x) for x in (items or []) if Path(x).is_file()]
+            if out:
+                return out
+    img_dir_s = batch.get("images_dir")
+    if img_dir_s:
+        img_dir = Path(str(img_dir_s))
+        if img_dir.is_dir():
+            return sorted(p for p in img_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    return []
+
+
+def stage_uploaded_file(
+    filename: str,
+    raw_bytes: bytes,
+    *,
+    batches_root: Path = DEFAULT_BATCHES_ROOT,
+    session_id: str = "",
+    rel_path: str = "",
+) -> dict:
+    """将浏览器拖拽/粘贴的文件轻暂存到 batches/_staging/<session_id>/，供系统默认打开与分科预览。"""
+    if not raw_bytes:
+        raise ValueError("文件内容为空")
+    sid = re.sub(r"[^a-zA-Z0-9_-]+", "_", (session_id or "").strip())[:40] or datetime.now().strftime("s_%Y%m%d_%H%M%S")
+    stage_dir = (batches_root / "_staging" / sid).resolve()
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    raw_rel = (rel_path or filename or "upload.png").replace("\\", "/").strip("/")
+    parts = [re.sub(r'[\\/:*?"<>|]+', "_", p) for p in raw_rel.split("/") if p and p not in (".", "..")]
+    if not parts:
+        parts = [f"upload_{int(time.time() * 1000)}.png"]
+    dest = (stage_dir / Path(*parts)).resolve()
+    if not dest.is_relative_to(stage_dir):
+        dest = (stage_dir / parts[-1]).resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # 若同名文件已存在且内容不同则自动防重名
+    if dest.exists():
+        stem, suf = dest.stem, dest.suffix
+        k = 1
+        while dest.exists():
+            dest = dest.with_name(f"{stem}_{k}{suf}")
+            k += 1
+    dest.write_bytes(raw_bytes)
+    return {
+        "ok": True,
+        "session_id": sid,
+        "path": str(dest),
+        "name": dest.name,
+        "rel_path": "/".join(parts),
+        "size_bytes": len(raw_bytes),
+    }
+
+
 def inspect_ingest_path(
     source_path: str | Path,
     batches_root: Path = DEFAULT_BATCHES_ROOT,
@@ -58,6 +119,7 @@ def inspect_ingest_path(
     if src.is_file():
         if src.suffix.lower() not in IMAGE_EXTS:
             return {"ok": False, "error": f"不是支持的试卷图片格式（支持 jpg/png/bmp/webp）：{src.name}"}
+        fsize = src.stat().st_size
         return {
             "ok": True,
             "kind": "file",
@@ -65,7 +127,15 @@ def inspect_ingest_path(
             "name": src.name,
             "image_count": 1,
             "sample_names": [src.name],
-            "size_bytes": src.stat().st_size,
+            "size_bytes": fsize,
+            "files": [
+                {
+                    "path": str(src),
+                    "name": src.name,
+                    "rel_path": src.name,
+                    "size_bytes": fsize,
+                }
+            ],
         }
     if not src.is_dir():
         return {"ok": False, "error": f"找不到该文件夹或图片文件：{src}"}
@@ -78,6 +148,18 @@ def inspect_ingest_path(
     )
     if not imgs:
         return {"ok": False, "error": f"文件夹中没有找到图片文件（支持 jpg/png/bmp/webp）：{src.name}"}
+    file_entries = []
+    for p in imgs:
+        try:
+            sz = p.stat().st_size
+        except OSError:
+            sz = 0
+        file_entries.append({
+            "path": str(p),
+            "name": p.name,
+            "rel_path": str(p.relative_to(src)).replace("\\", "/"),
+            "size_bytes": sz,
+        })
     return {
         "ok": True,
         "kind": "folder",
@@ -85,6 +167,7 @@ def inspect_ingest_path(
         "name": src.name,
         "image_count": len(imgs),
         "sample_names": [p.name for p in imgs[:4]],
+        "files": file_entries,
     }
 
 
@@ -97,24 +180,77 @@ def _auto_batch_id(label: str, batches_root: Path) -> str:
     return cand
 
 
+def _resolve_file_subject(
+    fpath: Path | None,
+    rel_name: str,
+    file_subjects: dict[str, str] | None,
+    default_subj: str,
+) -> str:
+    if not isinstance(file_subjects, dict) or not file_subjects:
+        return default_subj
+    candidates = []
+    if fpath is not None:
+        s_abs = str(fpath)
+        candidates.extend([s_abs, s_abs.replace("\\", "/"), fpath.name])
+    if rel_name:
+        candidates.extend([rel_name, rel_name.replace("\\", "/"), Path(rel_name).name])
+    for key in candidates:
+        val = file_subjects.get(key)
+        if val and str(val).strip():
+            return _sanitize_token(str(val).strip(), default_subj)
+    return default_subj
+
+
 def ingest_batch(
-    source_dir: str | Path,
+    source_dir: str | Path = "",
     subject: str = "通用",
     batches_root: Path = DEFAULT_BATCHES_ROOT,
     batch_name: str | None = None,
     progress_cb=None,
+    selected_files: list[str] | None = None,
+    file_subjects: dict[str, str] | None = None,
+    copy_images: bool = True,
 ) -> dict:
-    """非破坏性导入新一批试卷图片：支持文件夹批量或单张图片文件，SHA256 去重 + manifest.csv。"""
-    cleaned = _clean_path_str(source_dir)
-    src = Path(cleaned).expanduser().resolve()
-    is_single_file = src.is_file()
-    if not is_single_file and not src.is_dir():
-        raise FileNotFoundError(f"找不到源文件夹或图片文件：{src}")
-    if is_single_file and src.suffix.lower() not in IMAGE_EXTS:
-        raise ValueError(f"不支持的图片格式（支持 jpg/png/bmp/webp）：{src.name}")
+    """导入新一批试卷图片：支持整目录/单图/显式清单、逐图学科映射、以及改卷模式零拷贝引用（copy_images=False）。"""
     b_root_resolved = batches_root.resolve()
-    if not is_single_file and (src == b_root_resolved or b_root_resolved.is_relative_to(src)):
-        raise ValueError("不能选择包含 batches/ 目录的项目根目录作为源文件夹，请直接选择存放试卷照片的子文件夹。")
+    explicit_list = [Path(_clean_path_str(x)).expanduser().resolve() for x in (selected_files or []) if _clean_path_str(x)]
+    src: Path | None = None
+    is_single_file = False
+
+    if explicit_list:
+        src_files = [p for p in explicit_list if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+        if not src_files:
+            raise ValueError("待导入的试卷文件清单为空或格式不受支持（支持 jpg/png/bmp/webp）")
+        cleaned = _clean_path_str(source_dir)
+        if cleaned:
+            cand_src = Path(cleaned).expanduser().resolve()
+            if cand_src.exists():
+                src = cand_src
+        if src is None:
+            src = src_files[0] if len(src_files) == 1 else src_files[0].parent
+        is_single_file = len(src_files) == 1
+        src_base = src.parent if src.is_file() else src
+    else:
+        cleaned = _clean_path_str(source_dir)
+        src = Path(cleaned).expanduser().resolve()
+        is_single_file = src.is_file()
+        if not is_single_file and not src.is_dir():
+            raise FileNotFoundError(f"找不到源文件夹或图片文件：{src}")
+        if is_single_file and src.suffix.lower() not in IMAGE_EXTS:
+            raise ValueError(f"不支持的图片格式（支持 jpg/png/bmp/webp）：{src.name}")
+        if not is_single_file and (src == b_root_resolved or b_root_resolved.is_relative_to(src)):
+            raise ValueError("不能选择包含 batches/ 目录的项目根目录作为源文件夹，请直接选择存放试卷照片的子文件夹。")
+        if is_single_file:
+            src_files = [src]
+            src_base = src.parent
+        else:
+            src_files = sorted(
+                p for p in src.rglob("*")
+                if p.is_file() and p.suffix.lower() in IMAGE_EXTS
+            )
+            src_base = src
+        if not src_files:
+            raise ValueError(f"文件夹中没有找到图片文件（支持 jpg/png/bmp/webp）：{src}")
 
     raw_subj = (subject or "").strip()
     subj = _sanitize_token(raw_subj, "通用")
@@ -129,21 +265,10 @@ def ingest_batch(
         batch_id = f"{stamp}_{subj}"
 
     batch_dir = batches_root / batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True)
     images_dir = batch_dir / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-
-    # 收集源图片（支持单文件或文件夹递归）
-    if is_single_file:
-        src_files = [src]
-        src_base = src.parent
-    else:
-        src_files = sorted(
-            p for p in src.rglob("*")
-            if p.is_file() and p.suffix.lower() in IMAGE_EXTS
-        )
-        src_base = src
-    if not src_files:
-        raise ValueError(f"文件夹中没有找到图片文件（支持 jpg/png/bmp/webp）：{src}")
+    if copy_images:
+        images_dir.mkdir(parents=True, exist_ok=True)
 
     # 读取已有批次（如果是追加到同一批次）的去重集合
     manifest_path = batch_dir / "manifest.csv"
@@ -161,6 +286,8 @@ def ingest_batch(
     skipped_dup = 0
     skipped_bad = 0
     new_rows = []
+    ref_paths: list[str] = []
+    subj_counter: Counter = Counter()
     imported_at = now_str()
 
     # 延迟导入 Pillow，仅在需要转格式（png/bmp/webp -> jpg）时使用
@@ -174,41 +301,55 @@ def ingest_batch(
         if digest in seen_hashes:
             skipped_dup += 1
             continue
-        seq += 1
-        new_name = f"{day}_{subj}_{seq:04d}.jpg"
-        dest = images_dir / new_name
         try:
-            if fpath.suffix.lower() in (".jpg", ".jpeg"):
-                shutil.copy2(fpath, dest)
-            else:
-                if pil_image is None:
-                    from PIL import Image
-                    pil_image = Image
-                with pil_image.open(fpath) as im:
-                    im.convert("RGB").save(dest, format="JPEG", quality=95, subsampling=0)
-        except Exception:
-            seq -= 1
-            skipped_bad += 1
-            if dest.exists():
-                try:
-                    dest.unlink()
-                except OSError:
-                    pass
-            continue
+            rel_orig = str(fpath.relative_to(src_base)).replace("\\", "/")
+        except ValueError:
+            rel_orig = fpath.name
+        file_subj = _resolve_file_subject(fpath, rel_orig, file_subjects, subj)
+        seq += 1
+
+        if copy_images:
+            new_name = f"{day}_{file_subj}_{seq:04d}.jpg"
+            dest = images_dir / new_name
+            try:
+                if fpath.suffix.lower() in (".jpg", ".jpeg"):
+                    shutil.copy2(fpath, dest)
+                else:
+                    if pil_image is None:
+                        from PIL import Image
+                        pil_image = Image
+                    with pil_image.open(fpath) as im:
+                        im.convert("RGB").save(dest, format="JPEG", quality=95, subsampling=0)
+            except Exception:
+                seq -= 1
+                skipped_bad += 1
+                if dest.exists():
+                    try:
+                        dest.unlink()
+                    except OSError:
+                        pass
+                continue
+        else:
+            # 改卷模式零拷贝：直接引用原路径，不往项目里复制双份原图
+            new_name = fpath.name
+            ref_paths.append(str(fpath))
+
         seen_hashes.add(digest)
+        subj_counter[file_subj] += 1
         row = {
             "new_name": new_name,
             "batch": batch_id,
-            "subject": subj,
-            "source": str(src),
-            "orig_name": str(fpath.relative_to(src_base)),
+            "subject": file_subj,
+            "source": str(fpath if not copy_images else src),
+            "orig_name": rel_orig,
             "sha256": digest,
             "imported_at": imported_at,
         }
         new_rows.append(row)
         imported += 1
         if progress_cb and (idx % 10 == 0 or idx == len(src_files)):
-            progress_cb(f"整理入库 {idx}/{len(src_files)}（新增 {imported}，跳过重复 {skipped_dup}）")
+            act_lbl = "建立零拷贝索引" if not copy_images else "整理入库"
+            progress_cb(f"{act_lbl} {idx}/{len(src_files)}（新增 {imported}，跳过重复 {skipped_dup}）")
 
     if imported == 0 and not existing_rows and skipped_bad > 0:
         raise ValueError(f"选中的 {skipped_bad} 张图片均已损坏或无法读取，请检查图片文件是否完整。")
@@ -220,15 +361,32 @@ def ingest_batch(
         w.writeheader()
         w.writerows(all_rows)
 
+    source_manifest_path = ""
+    if not copy_images:
+        sm_file = batch_dir / "source_files.json"
+        prev_refs = []
+        if sm_file.is_file():
+            prev_obj = read_json(sm_file, {})
+            if isinstance(prev_obj, dict) and isinstance(prev_obj.get("files"), list):
+                prev_refs = [str(x) for x in prev_obj["files"]]
+        merged_refs = list(dict.fromkeys(prev_refs + ref_paths))
+        write_json(sm_file, {"files": merged_refs, "updated_at": imported_at})
+        source_manifest_path = str(sm_file)
+
+    subj_summary = "/".join(k for k, _ in subj_counter.most_common(3)) if subj_counter else subj
     meta = {
         "batch_id": batch_id,
-        "subject": subj,
+        "batch_dir": str(batch_dir),
+        "subject": subj_summary,
+        "subject_counts": dict(subj_counter),
+        "storage_mode": "copy" if copy_images else "reference",
         "source": str(src),
         "created_at": imported_at,
         "total_images": len(all_rows),
         "last_imported": imported,
         "last_skipped_dup": skipped_dup,
-        "images_dir": str(images_dir),
+        "images_dir": str(images_dir if copy_images else src_base),
+        "source_manifest": source_manifest_path,
         "recognize_dir": str(batch_dir / "recognized"),
     }
     write_json(batch_dir / "batch.json", meta)

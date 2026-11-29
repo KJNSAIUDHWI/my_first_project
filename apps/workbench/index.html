@@ -274,18 +274,18 @@
     </details>
   </section>
 
-  <!-- ==================== 视图 2：双贴入试卷与答案（极简直观 + 确认动效） ==================== -->
+  <!-- ==================== 视图 2：双贴入试卷与答案（极简拖放画布 + 独立胶囊 + 流式答案 + 滑动分科） ==================== -->
   <section id="viewIngest" class="card view-pane hidden">
     <div class="between" style="margin-bottom:14px">
       <div>
         <h2 id="ingestHeading">贴入试卷与答案</h2>
-        <p class="lead" id="ingestLead">左边放试卷（文件夹或单张测图），右边贴答案（可选）；放进去就会弹一下并打绿勾</p>
+        <p class="lead" id="ingestLead">直接拖入整个试卷文件夹或单张照片，右侧拖入答案自动流式整理判分标准</p>
       </div>
       <button class="btn sm ghost" id="btnSkipIngest" type="button">查看已有批次 →</button>
     </div>
 
     <div class="dual-drop-grid">
-      <!-- 左侧：贴入试卷（文件夹路径 / 单张路径 / 拖拽单或多张图片 / Ctrl+V 贴图） -->
+      <!-- 左侧：贴入试卷（默认纯拖放画布，可切出上下左右居中路径输入，拖入显示 2s 地址并落入独立胶囊） -->
       <div id="dropZonePaper" class="drop-card" tabindex="0">
         <div class="celebrate-layer" id="paperCelebrate"></div>
         <div class="drop-head">
@@ -293,40 +293,87 @@
             <div class="drop-icon"><i data-ico="fileText" class="ui-ico-lg"></i></div>
             <div style="min-width:0">
               <div class="drop-title">1. 贴入试卷</div>
-              <div class="drop-sub">支持文件夹批量，或拖/粘单张试卷图快速测试</div>
+              <div class="drop-sub">推荐直接拖入含 JPG / PNG 的整个文件夹，或单张照片</div>
             </div>
           </div>
           <span class="confirm-badge" id="paperConfirmBadge">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path class="chk-path" d="M4.5 10.5 L8.4 14.2 L15.8 6.2"/></svg>
-            <span id="paperConfirmTag">已放入</span>
+            <span id="paperConfirmTag">已就绪</span>
           </span>
         </div>
 
-        <div class="row" style="gap:6px">
-          <input id="inputSourceDir" class="input" style="flex:1;min-width:160px" placeholder="粘贴文件夹路径、单张图片路径，或直接拖图片进来...">
-          <button class="btn sm" id="btnPickFolder" type="button"><i data-ico="folderOpen"></i><span>选文件夹</span></button>
-          <button class="btn sm" id="btnPickPaperFiles" type="button" title="选择单张或多张试卷照片直接测试"><i data-ico="image"></i><span>选图片</span></button>
-          <input id="paperFilesInput" type="file" accept="image/*" multiple class="hidden">
+        <div class="drop-stage" id="paperStageBody">
+          <!-- 状态 A：默认清爽拖放画布 -->
+          <div class="drop-hero" id="paperDropHero">
+            <div class="drop-hero-mark"><i data-ico="folderOpen" class="ui-ico-xl"></i></div>
+            <div class="drop-hero-title">直接拖入试卷文件夹或照片</div>
+            <div class="drop-hero-sub">支持整个文件夹批量扫描，或拖入 / 粘贴单张试卷图</div>
+            <div class="drop-hero-actions">
+              <button class="btn sm" id="btnPickFolder" type="button"><i data-ico="folderOpen"></i><span>选文件夹</span></button>
+              <button class="btn sm" id="btnPickPaperFiles" type="button"><i data-ico="image"></i><span>选图片</span></button>
+              <button class="btn sm path-trigger-card" id="btnTogglePaperPath" type="button"><i data-ico="keyboard"></i><span>输入路径</span></button>
+            </div>
+          </div>
+
+          <!-- 状态 B：点击「输入路径」后弹性切出的上下左右居中路径输入区（仍支持直接拖拽！） -->
+          <div class="drop-center-overlay hidden" id="paperPathOverlay">
+            <div class="drop-center-box">
+              <div class="drop-center-title">输入或粘贴本地文件夹 / 图片路径</div>
+              <div class="drop-center-row">
+                <input id="inputSourceDir" class="input" placeholder="例如：D:\试卷\高三期中物理（当前也可直接拖文件夹进来）">
+                <button class="btn primary sm" id="btnConfirmPaperPath" type="button">确认</button>
+              </div>
+              <div class="drop-center-foot">
+                <span class="muted">按 Enter 确认，或直接把文件夹/照片拖到此卡片上</span>
+                <button class="btn xs ghost" id="btnClosePaperPath" type="button">返回拖放</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 状态 C：拖入整个文件夹时的从容扫光进度动效 -->
+          <div class="drop-scan-overlay hidden" id="paperScanOverlay">
+            <div class="scan-beam"></div>
+            <div class="scan-badge"><i data-ico="sparkles" class="ui-ico"></i><span id="paperScanText">正在扫描文件夹试卷...</span></div>
+            <div class="scan-bar"><i id="paperScanBar" style="width:18%"></i></div>
+          </div>
+
+          <!-- 状态 D：独立每张试卷胶囊区（可滚动、可点击用系统默认软件打开、单个 × 剔除） -->
+          <div class="capsule-tray-wrap hidden" id="paperCapsuleWrap">
+            <div class="capsule-tray-bar">
+              <div class="row" style="gap:6px">
+                <span class="capsule-count-pill" id="paperCapsuleCount">共 0 张</span>
+                <span class="capsule-mode-tag" id="paperCapsuleModeTag">原始文件名</span>
+              </div>
+              <div class="row" style="gap:4px">
+                <button class="btn xs" id="btnAddMoreFolder" type="button" title="继续追加文件夹"><i data-ico="folderOpen" class="ui-ico-xs"></i><span>文件夹</span></button>
+                <button class="btn xs" id="btnAddMoreFiles" type="button" title="继续追加单张图片"><i data-ico="plus" class="ui-ico-xs"></i><span>加图</span></button>
+                <button class="btn xs" id="btnAddMorePath" type="button" title="通过本地路径追加"><i data-ico="keyboard" class="ui-ico-xs"></i><span>路径</span></button>
+                <button class="btn xs ghost" id="btnClearPaper" type="button" title="清空全部试卷"><i data-ico="trash" class="ui-ico-xs"></i><span>清空</span></button>
+              </div>
+            </div>
+            <div class="capsule-scroll-grid" id="paperCapsuleList"></div>
+          </div>
+
+          <!-- 2 秒临时居中路径条（悬停暂停倒计时，支持一键复制） -->
+          <div class="path-flash-pill hidden" id="paperPathToast">
+            <i data-ico="folder" class="ui-ico-xs"></i>
+            <span class="path-flash-text" id="paperPathToastText"></span>
+            <button class="path-flash-copy" id="btnCopyPaperPathToast" type="button" title="复制文件夹路径">复制</button>
+          </div>
         </div>
 
-        <div id="paperSummaryBox" class="drop-summary-box hidden">
-          <img id="paperThumbImg" class="drop-summary-thumb hidden" alt="预览">
-          <div class="drop-summary-info">
-            <div class="drop-summary-title" id="paperSummaryTitle"></div>
-            <div class="drop-summary-meta" id="paperSummaryMeta"></div>
-          </div>
-          <button class="btn xs ghost" id="btnClearPaper" type="button" title="清空重选"><i data-ico="x" class="ui-ico-xs"></i></button>
-        </div>
+        <input id="paperFilesInput" type="file" accept="image/*" multiple class="hidden">
+        <input id="paperFolderInput" type="file" webkitdirectory directory multiple class="hidden">
 
         <div id="paperErrorTip" class="hidden" style="font-size:12px;color:var(--err);background:var(--err-soft);padding:6px 10px;border-radius:9px"></div>
 
         <div class="drop-hint-row">
-          <span>可直接拖入照片，或点击此处按 <span class="kbd-chip">Ctrl+V</span> 粘贴单张截图</span>
-          <span>非破坏性复制 · 自动去重</span>
+          <span>支持拖文件夹 / 单图，或 <span class="kbd-chip">Ctrl+V</span> 贴截图 · 点击胶囊默认应用看图</span>
+          <span id="paperModeFootNote">改卷模式：零拷贝读原图 · 内存暂存</span>
         </div>
       </div>
 
-      <!-- 右侧：贴入答案（可选：拖入 PDF/图片、Ctrl+V 贴答案文字或截图、粘贴路径） -->
+      <!-- 右侧：贴入答案（对称纯拖放画布 + 流式生成 JSON 显示 tok/s + 庆祝动效 + 单份防误覆锁） -->
       <div id="dropZoneAnswer" class="drop-card" tabindex="0">
         <div class="celebrate-layer" id="answerCelebrate"></div>
         <div class="drop-head">
@@ -334,55 +381,137 @@
             <div class="drop-icon"><i data-ico="bookCheck" class="ui-ico-lg"></i></div>
             <div style="min-width:0">
               <div class="drop-title">2. 贴入答案 <span class="muted" style="font-weight:500;font-size:12px">（可选）</span></div>
-              <div class="drop-sub">拖入答案 PDF / 照片，或直接粘贴文字 / 截图</div>
+              <div class="drop-sub">放入即自动流式整理标准答案 JSON，可留空直接改</div>
             </div>
           </div>
           <span class="confirm-badge" id="answerConfirmBadge">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path class="chk-path" d="M4.5 10.5 L8.4 14.2 L15.8 6.2"/></svg>
-            <span id="answerConfirmTag">已放入</span>
+            <span id="answerConfirmTag">答案就绪</span>
           </span>
         </div>
 
-        <textarea id="inputAnswerPaste" class="drop-paste-area" placeholder="直接 Ctrl+V 粘贴标准答案文字、答案截图，或粘贴答案 PDF 路径；也可直接把 PDF 拖到这个框里..."></textarea>
-
-        <div id="answerSummaryBox" class="drop-summary-box hidden">
-          <img id="answerThumbImg" class="drop-summary-thumb hidden" alt="答案预览">
-          <div class="drop-summary-info">
-            <div class="drop-summary-title" id="answerSummaryTitle"></div>
-            <div class="drop-summary-meta" id="answerSummaryMeta"></div>
+        <div class="drop-stage" id="answerStageBody">
+          <!-- 状态 A：默认拖放画布 -->
+          <div class="drop-hero" id="answerDropHero">
+            <div class="drop-hero-mark"><i data-ico="bookCheck" class="ui-ico-xl"></i></div>
+            <div class="drop-hero-title">拖入答案 PDF / 照片 / JSON</div>
+            <div class="drop-hero-sub">放手立刻流式生成判分标准并实时展示 tok/s，也可 Ctrl+V 贴图/文本</div>
+            <div class="drop-hero-actions">
+              <button class="btn sm" id="btnPickAnswerFile" type="button"><i data-ico="upload"></i><span>选答案文件</span></button>
+              <button class="btn sm path-trigger-card" id="btnToggleAnswerPath" type="button"><i data-ico="keyboard"></i><span>粘贴文字 / 路径</span></button>
+            </div>
           </div>
-          <button class="btn xs ghost" id="btnClearAnswerStage" type="button" title="清空答案"><i data-ico="x" class="ui-ico-xs"></i></button>
+
+          <!-- 状态 B：居中粘贴文字 / 本地路径切换态 -->
+          <div class="drop-center-overlay hidden" id="answerPathOverlay">
+            <div class="drop-center-box">
+              <div class="drop-center-title">粘贴标准答案文本或本地 PDF / 图片路径</div>
+              <textarea id="inputAnswerPaste" class="drop-paste-area" placeholder="粘贴标准答案文字、或粘贴答案 PDF/图片本地路径（当前仍可直接拖入文件）..."></textarea>
+              <div class="drop-center-foot">
+                <button class="btn xs ghost" id="btnCloseAnswerPath" type="button">返回拖放</button>
+                <button class="btn primary sm" id="btnConfirmAnswerPaste" type="button"><i data-ico="sparkles" class="ui-ico-xs"></i><span>开始流式整理</span></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 状态 C：流式生成 JSON 过程动效 + 实时 tok/s -->
+          <div class="answer-stream-box hidden" id="answerStreamBox">
+            <div class="ans-stream-head">
+              <div class="row" style="gap:7px">
+                <span class="stream-pulse-dot"></span>
+                <strong id="ansStreamStatus">正在流式生成标准答案 JSON...</strong>
+              </div>
+              <button class="btn xs ghost" id="btnCancelAnswerStream" type="button" title="中止并清除"><i data-ico="x" class="ui-ico-xs"></i><span>取消</span></button>
+            </div>
+            <div class="ans-metrics-row">
+              <div class="ans-metric-card is-speed">
+                <span class="ans-metric-label">实时速度</span>
+                <span class="ans-metric-val"><b id="ansTokSpeed">0.0</b> <small>tok/s</small></span>
+              </div>
+              <div class="ans-metric-card">
+                <span class="ans-metric-label">已生成</span>
+                <span class="ans-metric-val"><b id="ansTokCount">0</b> <small>tokens</small></span>
+              </div>
+              <div class="ans-metric-card">
+                <span class="ans-metric-label">耗时</span>
+                <span class="ans-metric-val"><b id="ansTokElapsed">0.0</b> <small>s</small></span>
+              </div>
+            </div>
+            <div class="ans-stream-bar"><i id="ansStreamBar"></i></div>
+            <div class="ans-stream-tail" id="ansStreamTail">等待视觉大模型首字输出...</div>
+          </div>
+
+          <!-- 状态 D：已生成/就绪的标准答案胶囊（单份锁定态：需先点 × 移除再放下一份） -->
+          <div class="answer-ready-box hidden" id="answerSummaryBox">
+            <div class="answer-capsule-card" id="answerCapsuleCard" title="点击查看已生成的标准答案 JSON 详情">
+              <img id="answerThumbImg" class="drop-summary-thumb hidden" alt="答案预览">
+              <div class="drop-summary-info">
+                <div class="drop-summary-title" id="answerSummaryTitle">标准答案已就绪</div>
+                <div class="drop-summary-meta" id="answerSummaryMeta"></div>
+              </div>
+              <span class="ans-done-speed hidden" id="ansDoneSpeedTag"></span>
+            </div>
+            <div class="answer-lock-bar">
+              <span class="muted" style="font-size:11.5px"><i data-ico="lock" class="ui-ico-xs" style="vertical-align:-2px;margin-right:3px"></i>已锁定当前答案（防误覆盖），更换请先移除</span>
+              <div class="row" style="gap:6px">
+                <button class="btn xs" id="btnOpenAnswerSource" type="button" title="用系统默认程序打开原答案文件"><i data-ico="eye" class="ui-ico-xs"></i><span>打开原件</span></button>
+                <button class="btn xs" id="btnPreviewStagedSchema" type="button" title="查看或编辑生成的 JSON"><i data-ico="sliders" class="ui-ico-xs"></i><span>看 JSON</span></button>
+                <button class="btn xs danger" id="btnClearAnswerStage" type="button" title="移除当前答案以输入新答案"><i data-ico="x" class="ui-ico-xs"></i><span>移除答案</span></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 答案 2 秒路径闪现条 -->
+          <div class="path-flash-pill hidden" id="answerPathToast">
+            <i data-ico="fileText" class="ui-ico-xs"></i>
+            <span class="path-flash-text" id="answerPathToastText"></span>
+            <button class="path-flash-copy" id="btnCopyAnswerPathToast" type="button" title="复制答案路径">复制</button>
+          </div>
         </div>
 
+        <input id="answerStageFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.bmp,.webp,.txt,.json" class="hidden">
+
+        <div id="answerErrorTip" class="hidden" style="font-size:12px;color:var(--err);background:var(--err-soft);padding:6px 10px;border-radius:9px"></div>
+
         <div class="drop-hint-row">
-          <div class="row" style="gap:6px">
-            <button class="btn xs" id="btnPickAnswerFile" type="button"><i data-ico="upload" class="ui-ico-xs"></i><span>选答案 PDF / 图片</span></button>
-            <input id="answerStageFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.json" class="hidden">
-          </div>
-          <span>留空也能直接改 · 贴入后自动交 AI 整理判分</span>
+          <span>留空也能直接改 · 放入新答案前需先移除当前份</span>
+          <span>流式 JSON · 实时 tok/s</span>
         </div>
       </div>
     </div>
 
-    <!-- 学科与自定义批次名仅在「模型迭代模式」展示，改试卷模式彻底免打扰 -->
-    <div id="iterIngestMeta" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--line)">
-      <div class="field" style="margin-bottom:11px">
-        <label>学科标注 <span class="muted" style="font-weight:400">（模型迭代模式用于归档训练集）</span></label>
-        <div id="subjectPills" class="subject-pills"></div>
+    <!-- 学科归类（默认仅保留单一入口默认全物理；点击展开学科，再点即弹出涂黑集风格滑动分科画刷器）+ 可选批次名 -->
+    <div id="iterIngestMeta" class="iter-meta-bar hidden">
+      <div class="iter-subject-wrap">
+        <button type="button" class="subject-entry-pill" id="btnSubjectEntry" aria-expanded="false">
+          <i data-ico="layers" class="ui-ico-xs"></i>
+          <span id="subjectEntryLabel">学科归类：默认全部物理</span>
+          <span class="subject-entry-counts hidden" id="subjectEntryCounts"></span>
+          <i data-ico="chevronDown" class="ui-ico-xs subj-chev"></i>
+        </button>
+        <div id="subjectExpandTray" class="subject-expand-tray hidden">
+          <div id="subjectPills" class="subject-pills"></div>
+          <span class="muted" id="subjectExpandHint" style="font-size:11.5px">点击任意学科弹出滑动分科器，按 Space 开关画刷</span>
+        </div>
       </div>
-      <div class="field" style="margin-bottom:4px">
-        <label>批次名 <span class="muted" style="font-weight:400">（可选，留空自动命名）</span></label>
-        <input id="inputBatchName" class="input" style="max-width:360px" placeholder="例如：高三期中物理">
+      <div class="iter-batch-name-wrap">
+        <label for="inputBatchName" style="font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap">批次名</label>
+        <input id="inputBatchName" class="input" style="width:210px;padding:6px 10px;font-size:13px" placeholder="可选，留空自动命名">
       </div>
     </div>
 
     <div class="ingest-cta-bar">
       <div class="ingest-cta-actions">
-        <button class="btn primary btn-cta-hero" id="btnIngestAndRun" type="button"><i data-ico="play" class="ui-ico"></i><span>开始改试卷</span></button>
-        <button class="btn sm ghost hidden" id="btnDoIngest" type="button" title="仅导入批次并建立目录，暂不跑识别（模型迭代标框用）">仅入库（用于标注）</button>
+        <div class="cta-hover-wrap" id="ctaHoverWrap">
+          <div class="cta-hover-card" id="ctaHoverCard" role="tooltip">
+            <div class="cta-hover-title" id="ctaHoverTitle">轻量改卷 · 内存暂存模式</div>
+            <div class="cta-hover-desc" id="ctaHoverDesc">直接按路径读取所选试卷并开始批改，不往项目目录复制双份原图；识别裁剪小图全程放内存（RAM）用完即释放；仅保留轻量成绩与审阅记录，支持导出成绩单与同学局域网协作。</div>
+          </div>
+          <button class="btn primary btn-cta-hero" id="btnIngestAndRun" type="button"><i data-ico="play" class="ui-ico"></i><span>开始改试卷</span></button>
+        </div>
       </div>
       <div class="ingest-cta-meta">
-        <span id="ingestReadyHint">放入试卷后即可一键开改</span>
+        <span id="ingestReadyHint">拖入试卷文件夹或照片后即可一键开始</span>
         <span id="ingestMsg"></span>
       </div>
     </div>
@@ -1037,6 +1166,44 @@
   </div>
 </dialog>
 
+<!-- 涂黑集风格：试卷学科画刷分类器弹窗 -->
+<dialog id="subjectBrushDialog" class="brush-dialog">
+  <div class="brush-dlg-head">
+    <div class="row" style="gap:10px">
+      <h3 style="margin:0;font-size:16px">试卷分科画刷器</h3>
+      <span class="brush-counts-bar" id="brushCountsBar"></span>
+    </div>
+    <div class="row" style="gap:8px">
+      <button type="button" class="brush-state-pill" id="btnBrushToggle">
+        <i data-ico="pen" class="ui-ico-xs"></i>
+        <span id="brushStateText">画刷待命 · 按 Space 开启滑动标记</span>
+      </button>
+      <button type="button" class="btn sm" id="btnBrushApplyAll">全部设为当前学科</button>
+      <button type="button" class="btn primary sm" id="btnBrushDone">完成</button>
+    </div>
+  </div>
+  <div class="brush-palette-bar" id="brushPaletteBar"></div>
+  <div class="brush-tip-strip">
+    <span>按 <span class="kbd-chip">Space</span> 或 <span class="kbd-chip">W</span> 切换鼠标画刷工作态；工作态下<strong>直接滑过试卷即可打标</strong>，按 <span class="kbd-chip">1</span>–<span class="kbd-chip">9</span> 秒切学科；待命态下点击任意试卷可用系统默认软件看大图</span>
+  </div>
+  <div class="brush-grid" id="brushPaperGrid"></div>
+</dialog>
+
+<!-- 暂存标准答案 JSON 预览/微调弹窗 -->
+<dialog id="stagedSchemaDialog" style="width:min(760px,92vw)">
+  <div class="between" style="margin-bottom:10px">
+    <h3 style="margin:0">标准答案 JSON 预览与微调</h3>
+    <button class="btn xs ghost" id="btnCloseStagedSchema" type="button"><i data-ico="x" class="ui-ico-xs"></i></button>
+  </div>
+  <p class="muted" style="margin:0 0 10px;font-size:12.5px">确认无误后点击保存，导入试卷时将自动绑定此判分标准。</p>
+  <textarea id="stagedSchemaJsonInput" class="drop-paste-area" style="min-height:320px;font-family:Consolas,monospace;font-size:12.5px"></textarea>
+  <div id="stagedSchemaErr" style="color:var(--err);font-size:12px;min-height:16px;margin-top:6px"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:10px">
+    <button class="btn sm" id="btnCancelStagedSchema" type="button">取消</button>
+    <button class="btn primary sm" id="btnSaveStagedSchema" type="button">应用修改</button>
+  </div>
+</dialog>
+
 <script src="/shared/icons.js"></script>
 <script src="/shared/draggable_drawer.js"></script>
 <script src="/static/state.js"></script>
@@ -1044,6 +1211,7 @@
 <script src="/static/check_env.js"></script>
 <script src="/static/overview.js"></script>
 <script src="/static/ai_drawer.js"></script>
+<script src="/static/subject_brush.js"></script>
 <script src="/static/ingest_drop.js"></script>
 <script src="/static/train.js"></script>
 <script src="/static/modes_schema.js"></script>

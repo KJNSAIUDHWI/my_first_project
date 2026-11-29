@@ -43,6 +43,7 @@ from engine.schema_parse import (
     build_subbox_prompt,
     extract_answer_source,
     parse_schema_via_vlm,
+    stream_parse_schema_via_vlm,
 )
 
 __all__ = [

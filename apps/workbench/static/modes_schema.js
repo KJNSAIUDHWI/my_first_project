@@ -56,15 +56,26 @@ function applyWorkModeDOM(m, animateStepper = false, opts = null) {
   if ($('tabOverviewTitle')) $('tabOverviewTitle').textContent = isGrading ? '改卷与导分' : '识别与审阅';
   if ($('tabOverviewDesc')) $('tabOverviewDesc').textContent = isGrading ? '进度 / 复审 / 成绩单' : '实时流向与协作';
   if ($('iterIngestMeta')) $('iterIngestMeta').classList.toggle('hidden', isGrading);
-  if ($('btnDoIngest')) $('btnDoIngest').classList.toggle('hidden', isGrading);
   if ($('btnIngestAndRun')) {
     const wantHtml = isGrading
       ? `${uiIcon('play', 'ui-ico')}<span>开始改试卷</span>`
-      : `${uiIcon('play', 'ui-ico')}<span>导入并开始识别</span>`;
+      : `${uiIcon('play', 'ui-ico')}<span>导入</span>`;
     if ($('btnIngestAndRun').dataset.mode !== m) {
       $('btnIngestAndRun').dataset.mode = m;
       $('btnIngestAndRun').innerHTML = wantHtml;
     }
+  }
+  if ($('ctaHoverTitle') && $('ctaHoverDesc')) {
+    if (isGrading) {
+      $('ctaHoverTitle').textContent = '轻量改卷 · 内存暂存模式';
+      $('ctaHoverDesc').textContent = '直接按路径读取所选试卷并开始批改，不往项目目录复制双份原图；识别裁剪小图全程放内存（RAM）用完即释放；仅保留轻量成绩与审阅记录，支持导出成绩单与同学局域网协作。';
+    } else {
+      $('ctaHoverTitle').textContent = '归档导入 · 模型迭代模式';
+      $('ctaHoverDesc').textContent = '按预映射文件名与各科标签归档到项目 batches/ 目录并自动启动预识别，保留中间数据供人工纠偏、8900 标框与回流 data/ 训练库；同样支持同学协作审阅。';
+    }
+  }
+  if (typeof renderPaperCapsules === 'function') {
+    renderPaperCapsules({ animateNew: false });
   }
   if ($('btnEnvPill')) $('btnEnvPill').classList.toggle('hidden', !OVERVIEW?.is_host || !isGrading);
   if ($('btnOpenMemDialog') && OVERVIEW?.active_batch && modeChanged) {
