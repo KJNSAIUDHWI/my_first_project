@@ -497,9 +497,9 @@
   }
   .margin-ans .blank-pill.pending { background: #fffbeb; border: 1px solid #fcd34d; color: #b45309; font-weight: 600; }
   .margin-ans .blank-pill.failed { background: #fef2f2; border: 1px solid #fca5a5; color: #b91c1c; font-weight: 600; }
-  /* 阅卷判分胶囊染色 */
-  .margin-ans .blank-pill.grade-correct { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
-  .margin-ans .blank-pill.grade-wrong { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+  /* 阅卷判分胶囊染色（纯颜色 + 分值，无需文字赘述） */
+  .margin-ans .blank-pill.grade-correct { background: #f0fdf4; border-color: #4ade80; color: #065f46; }
+  .margin-ans .blank-pill.grade-wrong { background: #fff5f5; border-color: #f87171; color: #991b1b; }
   .margin-ans .blank-pill.grade-partial { background: #fefce8; border-color: #eab308; color: #854d0e; }
   .margin-ans .blank-pill.grade-pending { background: #f0f9ff; border-color: #7dd3fc; color: #075985; }
   .margin-ans .blank-pill.multi-sel {
@@ -512,6 +512,7 @@
   }
   .blank-judge-btn {
     display: inline-flex; align-items: center; justify-content: center;
+    min-width: 30px; font-variant-numeric: tabular-nums;
     font-size: 13px; font-weight: 800; line-height: 1; padding: 3px 8px; border-radius: 99px;
     border: none; cursor: pointer; margin-left: 3px;
   }
@@ -688,10 +689,76 @@
     box-shadow: 0 14px 34px var(--accent-shadow), 0 0 0 3px var(--accent-ring);
     z-index: 52;
   }
-  .fill-hover-pop.edited { border-color: #16a34a; background: #f8fefb; }
-  .fill-hover-pop.edited.pinned {
+  .fill-hover-pop.edited:not(.grade-correct):not(.grade-wrong):not(.grade-mixed):not(.grade-pending):not(.grade-unkeyed) {
+    border-color: #16a34a; background: #f8fefb;
+  }
+  .fill-hover-pop.edited.pinned:not(.grade-correct):not(.grade-wrong):not(.grade-mixed):not(.grade-pending):not(.grade-unkeyed) {
     border-color: #15803d;
     box-shadow: 0 14px 34px rgba(21, 128, 61, 0.2), 0 0 0 3px rgba(22, 163, 74, 0.18);
+  }
+  /* 判分开启时：悬浮卡片整体底色/边框/题号徽章跟随本题整题状态（全对绿、半对黄、全错红、未配灰虚线） */
+  .fill-hover-pop.grade-correct {
+    background: #ecfdf5; border-color: #16a34a;
+  }
+  .fill-hover-pop.grade-correct.pinned {
+    border-color: #15803d;
+    box-shadow: 0 14px 34px rgba(22, 163, 74, 0.22), 0 0 0 3px rgba(22, 163, 74, 0.18);
+  }
+  .fill-hover-pop.grade-correct .margin-qno {
+    background: #16a34a; box-shadow: 0 0 0 2.5px rgba(22, 163, 74, 0.22), 0 2px 8px rgba(22, 163, 74, 0.22);
+  }
+  .fill-hover-pop.grade-correct .fill-hover-pop-head { border-bottom-color: rgba(22, 163, 74, 0.24); }
+  .fill-hover-pop.grade-correct .fill-hover-pop-hint { color: #166534; }
+
+  .fill-hover-pop.grade-mixed {
+    background: #fef3c7; border-color: var(--grade-partial);
+  }
+  .fill-hover-pop.grade-mixed.pinned {
+    border-color: var(--grade-partial-hover);
+    box-shadow: 0 14px 34px rgba(194, 134, 8, 0.24), 0 0 0 3px rgba(194, 134, 8, 0.22);
+  }
+  .fill-hover-pop.grade-mixed .margin-qno {
+    background: var(--grade-partial);
+    text-shadow: 0 1px 1px rgba(113, 63, 18, 0.28);
+    box-shadow: 0 0 0 2.5px rgba(194, 134, 8, 0.24), 0 2px 8px rgba(158, 106, 4, 0.22);
+  }
+  .fill-hover-pop.grade-mixed .fill-hover-pop-head { border-bottom-color: rgba(194, 134, 8, 0.28); }
+  .fill-hover-pop.grade-mixed .fill-hover-pop-hint { color: #78350f; }
+
+  .fill-hover-pop.grade-wrong {
+    background: #fee2e2; border-color: #dc2626;
+  }
+  .fill-hover-pop.grade-wrong.pinned {
+    border-color: #b91c1c;
+    box-shadow: 0 14px 34px rgba(220, 38, 38, 0.22), 0 0 0 3px rgba(220, 38, 38, 0.18);
+  }
+  .fill-hover-pop.grade-wrong .margin-qno {
+    background: #dc2626; box-shadow: 0 0 0 2.5px rgba(220, 38, 38, 0.22), 0 2px 8px rgba(220, 38, 38, 0.22);
+  }
+  .fill-hover-pop.grade-wrong .fill-hover-pop-head { border-bottom-color: rgba(220, 38, 38, 0.24); }
+  .fill-hover-pop.grade-wrong .fill-hover-pop-hint { color: #991b1b; }
+
+  .fill-hover-pop.grade-pending {
+    background: #e0f2fe; border-color: #0284c7;
+  }
+  .fill-hover-pop.grade-pending .margin-qno {
+    background: #0284c7; box-shadow: 0 0 0 2.5px rgba(2, 132, 199, 0.22), 0 2px 8px rgba(2, 132, 199, 0.22);
+  }
+  .fill-hover-pop.grade-pending .fill-hover-pop-head { border-bottom-color: rgba(2, 132, 199, 0.24); }
+  .fill-hover-pop.grade-pending .fill-hover-pop-hint { color: #075985; }
+
+  .fill-hover-pop.grade-unkeyed {
+    background: #f1f5f9; border-style: dashed; border-color: var(--grade-unkeyed);
+  }
+  .fill-hover-pop.grade-unkeyed .margin-qno {
+    background: var(--grade-unkeyed); box-shadow: 0 0 0 2.5px rgba(100, 116, 139, 0.22);
+  }
+  .fill-hover-pop.grade-unkeyed .fill-hover-pop-head { border-bottom-color: rgba(100, 116, 139, 0.26); }
+
+  /* 整卡已有统一判分底色时，行容器透明化让整卡底色连贯，仅保留左侧色条与右侧行得分比 */
+  .fill-hover-pop[class*="grade-"] .margin-ans .ans-row,
+  .ov-card[class*="grade-"] .margin-ans .ans-row {
+    background: transparent;
   }
   .fill-hover-pop-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -952,7 +1019,19 @@
   .ov-list.has-focus .ov-card:not(.hovered):not(.active) {
     opacity: 0.48;
   }
-  .ov-card.edited { border-color: #bbf7d0; background: #fafefc; }
+  .ov-card.edited:not(.grade-correct):not(.grade-wrong):not(.grade-mixed):not(.grade-pending):not(.grade-unkeyed) {
+    border-color: #bbf7d0; background: #fafefc;
+  }
+  .ov-card.grade-correct { border-color: #86efac; background: #ecfdf5; }
+  .ov-card.grade-correct .margin-qno { background: #16a34a; }
+  .ov-card.grade-mixed { border-color: #eab308; background: #fef3c7; }
+  .ov-card.grade-mixed .margin-qno { background: var(--grade-partial); }
+  .ov-card.grade-wrong { border-color: #fca5a5; background: #fee2e2; }
+  .ov-card.grade-wrong .margin-qno { background: #dc2626; }
+  .ov-card.grade-pending { border-color: #7dd3fc; background: #e0f2fe; }
+  .ov-card.grade-pending .margin-qno { background: #0284c7; }
+  .ov-card.grade-unkeyed { border-style: dashed; border-color: #94a3b8; background: #f1f5f9; }
+  .ov-card.grade-unkeyed .margin-qno { background: var(--grade-unkeyed); }
   .ov-card.hovered {
     opacity: 1 !important;
     border-color: var(--accent-bright); background: var(--accent-soft);
@@ -962,6 +1041,15 @@
     opacity: 1 !important;
     border-color: var(--accent-strong); background: var(--accent-soft);
     box-shadow: 0 6px 18px var(--accent-shadow), 0 0 0 2px var(--accent-ring);
+  }
+  .ov-card.grade-correct.hovered, .ov-card.grade-correct.active {
+    border-color: #16a34a; background: #dcfce7; box-shadow: 0 4px 14px rgba(22, 163, 74, 0.18), 0 0 0 1.5px rgba(22, 163, 74, 0.22);
+  }
+  .ov-card.grade-mixed.hovered, .ov-card.grade-mixed.active {
+    border-color: var(--grade-partial); background: #fde68a; box-shadow: 0 4px 14px rgba(194, 134, 8, 0.20), 0 0 0 1.5px rgba(194, 134, 8, 0.24);
+  }
+  .ov-card.grade-wrong.hovered, .ov-card.grade-wrong.active {
+    border-color: #dc2626; background: #fecaca; box-shadow: 0 4px 14px rgba(220, 38, 38, 0.18), 0 0 0 1.5px rgba(220, 38, 38, 0.22);
   }
   .ov-card-head {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;

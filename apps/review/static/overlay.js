@@ -335,11 +335,18 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   const edited = Boolean(state.itemEdits[it.id] || ((state.feedback.items || {})[it.id] || {}).correction);
   const qno = (it.transcription && it.transcription.question_number) || it.number || "?";
   const isPinned = Boolean(getLockedFillItemId() === it.id);
+  const pgG = getPageGrading();
+  const gradingOn = isGradingColorsActive(pgG);
+  const fSum = gradingOn ? summarizeFillGrade(it, pgG) : null;
+  const popGradeCls = gradingOn
+    ? (fSum && fSum.total > 0 ? ` grade-${fSum.state}` : " grade-unkeyed")
+    : "";
 
   const isReuse = Boolean(reuseEl);
   const pop = reuseEl || document.createElement("div");
   pop.innerHTML = "";
   pop.className = "fill-hover-pop"
+    + popGradeCls
     + (edited ? " edited" : "")
     + (isPinned ? " pinned" : "")
     + (!animate ? " no-anim" : "")
@@ -362,10 +369,11 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   headRight.style.cssText = "display:inline-flex;align-items:center;gap:6px;";
   const hint = document.createElement("span");
   hint.className = "fill-hover-pop-hint";
-  const pgG = getPageGrading();
-  const itG = (isGradingColorsActive(pgG) && pgG && pgG.items) ? pgG.items[it.id] : null;
+  const itG = (gradingOn && pgG && pgG.items) ? pgG.items[it.id] : null;
   if (itG) {
     hint.textContent = `${fmtScoreNum(itG.earned)}/${fmtScoreNum(itG.possible)}分 · 单击改字`;
+  } else if (gradingOn) {
+    hint.textContent = "未配参考答案 · 单击改字";
   } else if (isPinned) {
     hint.textContent = edited ? "已订正 · 单击改字" : "单击改字 · 双击重识";
   } else {

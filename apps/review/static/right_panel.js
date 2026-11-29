@@ -466,9 +466,14 @@ function renderRightPanel() {
       const edited = isEditedFill(it);
       const qno = (it.transcription && it.transcription.question_number) || it.number || "?";
       const itG = pgGrade && pgGrade.items ? pgGrade.items[it.id] : null;
+      const fSum = gradingOn ? summarizeFillGrade(it, pgGrade) : null;
+      const cardGradeCls = gradingOn
+        ? (fSum && fSum.total > 0 ? ` grade-${fSum.state}` : " grade-unkeyed")
+        : "";
       const card = document.createElement("div");
       card.dataset.itemId = it.id;
       card.className = "ov-card"
+        + cardGradeCls
         + (edited ? " edited" : "")
         + ((state.selectedItemId === it.id || state.pinnedItemId === it.id) ? " active" : "")
         + (state.hoverItemId === it.id ? " hovered" : "");

@@ -307,9 +307,9 @@ function renderFillMarginInto(el, it, containerSource = "pop") {
           jb.type = "button";
           jb.className = "blank-judge-btn " + bgStatus;
           jb.textContent = bgStatus === "correct"
-            ? `对 +${fmtScoreNum(bg.earned)}`
-            : (bgStatus === "pending" ? "待核" : "错");
-          jb.title = (bg.standard ? `参考答案：${bg.standard} · ` : "") + "点击切换人工判分（对 / 错 / 恢复自动）";
+            ? `+${fmtScoreNum(bg.earned)}`
+            : (bgStatus === "pending" ? "?" : "+0");
+          jb.title = (bg.standard ? `参考答案：${bg.standard} · ` : "") + "点击切换人工判分（得分 / 0分 / 恢复自动）";
           jb.onmousedown = (e) => e.stopPropagation();
           jb.onclick = (e) => { e.stopPropagation(); clearTimeout(_pillClickTimer); cycleBlankJudge(it, slotKey, bgStatus); };
           jb.ondblclick = (e) => e.stopPropagation();
