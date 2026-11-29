@@ -506,7 +506,6 @@ function renderOverview(data) {
   }
 
   $('hostStepper').classList.toggle('hidden', !isHost);
-  if (isHost && typeof syncStepperIndicator === 'function') requestAnimationFrame(() => syncStepperIndicator(true));
   if ($('btnLanShare')) $('btnLanShare').classList.toggle('hidden', !isHost);
   if ($('btnOpenMemDialog')) $('btnOpenMemDialog').classList.toggle('hidden', !isHost);
   $('hostBatchActions').classList.toggle('hidden', !isHost);

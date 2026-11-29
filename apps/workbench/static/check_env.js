@@ -49,6 +49,11 @@ const ENV_DEP_LABELS = {
   pkg_requests: 'Requests',
 };
 
+const ENV_DEP_COMPAT_MAP = {
+  pkg_cv2: 'compat_opencv',
+  pkg_numpy: 'compat_numpy',
+};
+
 let ENV_DEP_STATUS_MAP = {};
 
 function clearEnvLinkage() {
@@ -58,8 +63,9 @@ function clearEnvLinkage() {
   stage.querySelectorAll('.is-linked').forEach(el => el.classList.remove('is-linked'));
   const hint = $('envLinkHint');
   if (hint) {
-    hint.classList.remove('active');
+    hint.classList.remove('active', 'is-warn', 'is-err');
     hint.textContent = '悬停上方模块或下方依赖，高亮查看调用关系';
+    hint.title = '';
   }
 }
 
@@ -78,8 +84,11 @@ function highlightEnvByNode(nodeKey) {
   const hint = $('envLinkHint');
   if (hint) {
     const names = meta.deps.map(d => ENV_DEP_LABELS[d] || d);
+    const text = `${meta.label} 共调用 ${names.length} 项基座：${names.join(' · ')}`;
+    hint.classList.remove('is-warn', 'is-err');
     hint.classList.add('active');
-    hint.textContent = `${meta.label} 共调用 ${names.length} 项基座：${names.join(' · ')}`;
+    hint.textContent = text;
+    hint.title = text;
   }
 }
 
@@ -102,8 +111,39 @@ function highlightEnvByDep(depId) {
   if (hint) {
     const st = ENV_DEP_STATUS_MAP[depId];
     const extra = st && st.note ? `（${st.note}）` : '';
+    const text = `${ENV_DEP_LABELS[depId] || depId} 被 ${users.join('、')} 共用${extra}`;
+    hint.classList.remove('is-warn', 'is-err');
     hint.classList.add('active');
-    hint.textContent = `${ENV_DEP_LABELS[depId] || depId} 被 ${users.join('、')} 共用${extra}`;
+    if (st && st.status === 'warn') hint.classList.add('is-warn');
+    else if (st && st.status === 'err') hint.classList.add('is-err');
+    hint.textContent = text;
+    hint.title = text;
+  }
+}
+
+function focusCheckDetailItem(depId) {
+  const d = $('drawerCheckDetails');
+  const grid = $('checkGrid');
+  if (!d || !grid) return;
+  d.open = true;
+  const st = ENV_DEP_STATUS_MAP[depId];
+  const compatId = ENV_DEP_COMPAT_MAP[depId];
+  const candidateIds = (st && (st.status === 'warn' || st.status === 'dismissed') && compatId)
+    ? [compatId, depId]
+    : [depId, compatId].filter(Boolean);
+  let target = null;
+  for (const id of candidateIds) {
+    const el = grid.querySelector(`.check-item[data-check-id="${id}"]`);
+    if (el) { target = el; break; }
+  }
+  grid.querySelectorAll('.check-item.is-focused').forEach(el => el.classList.remove('is-focused'));
+  if (target) {
+    target.classList.add('is-focused');
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    clearTimeout(target._ft);
+    target._ft = setTimeout(() => target.classList.remove('is-focused'), 2600);
+  } else {
+    d.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 }
 
@@ -352,9 +392,7 @@ function renderCheck(rep) {
         } else if (depId === 'paddle_ocr' && rep.missing_weights?.length && rep.has_encrypted_weights) {
           $('btnUnpackWeights').click();
         } else {
-          const d = $('drawerCheckDetails');
-          d.open = true;
-          d.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          focusCheckDetailItem(depId);
         }
       });
     });
@@ -389,7 +427,7 @@ function renderCheck(rep) {
           ? `<button type="button" class="btn xs" data-dismiss-warn="${esc(it.id)}" style="margin-top:6px">忽略此提醒</button>`
           : '');
     return `
-      <div class="check-item ${sevCls}">
+      <div class="check-item ${sevCls}" data-check-id="${esc(it.id)}">
         <span class="badge ${badgeCls}">${badgeTxt}</span>
         <div style="flex:1;min-width:0">
           <div class="check-name">${esc(it.name)}</div>

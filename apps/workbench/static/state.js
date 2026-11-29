@@ -82,8 +82,8 @@ function playFallbackWave(tone, originPt) {
  */
 function runCircularTransition({
   originPt = null,
-  durationMs = 420,
-  easing = 'cubic-bezier(0.35, 0.05, 0.2, 1)',
+  durationMs = 360,
+  easing = 'cubic-bezier(0.16, 1, 0.3, 1)',
   waveTone = 'warm',
   mutateDOM,
   onReady = null,
@@ -119,16 +119,16 @@ function runCircularTransition({
     vt.ready.then(() => {
       if (ACTIVE_VT !== vt) return;
       document.documentElement.animate(
-        { clipPath: [`circle(0px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`, `circle(${maxR.toFixed(0)}px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`] },
+        { clipPath: [`circle(24px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`, `circle(${maxR.toFixed(0)}px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`] },
         { duration: durationMs, easing, pseudoElement: '::view-transition-new(root)' }
       );
       if (typeof onReady === 'function') onReady();
-    }).catch(() => {
-      if (typeof onFinish === 'function') onFinish();
-    });
+    }).catch(() => {});
     return vt.finished.catch(() => {}).finally(() => {
-      if (ACTIVE_VT === vt) ACTIVE_VT = null;
-      if (typeof onFinish === 'function') onFinish();
+      if (ACTIVE_VT === vt) {
+        ACTIVE_VT = null;
+        if (typeof onFinish === 'function') onFinish();
+      }
     });
   }
 
@@ -175,25 +175,6 @@ function syncBackgroundTheme(mode, view, opts = null) {
   _activeBgSlot = _activeBgSlot === 0 ? 1 : 0;
 }
 
-function syncStepperIndicator(instant = false) {
-  const stepper = $('hostStepper');
-  const ind = $('stepperIndicator');
-  if (!stepper || !ind || stepper.classList.contains('hidden')) return;
-  const activeTab = stepper.querySelector('.step-tab.active');
-  if (!activeTab || activeTab.offsetWidth < 20) {
-    ind.style.opacity = '0';
-    return;
-  }
-  const inset = Math.min(18, Math.max(10, Math.round(activeTab.offsetWidth * 0.08)));
-  const x = activeTab.offsetLeft + inset;
-  const w = Math.max(24, activeTab.offsetWidth - inset * 2);
-  if (instant) stepper.classList.add('no-anim');
-  ind.style.transform = `translate3d(${x.toFixed(1)}px, 0, 0)`;
-  ind.style.width = `${w.toFixed(1)}px`;
-  ind.style.opacity = '1';
-  if (instant) requestAnimationFrame(() => stepper.classList.remove('no-anim'));
-}
-
 function scheduleViewSvgLayout(view) {
   if (_svgLayoutRaf) cancelAnimationFrame(_svgLayoutRaf);
   _svgLayoutRaf = requestAnimationFrame(() => {
@@ -225,7 +206,6 @@ function applyViewDOM(view, opts = null) {
   });
   const instantBg = Boolean(opts && opts.instantBg) || prevView === view;
   syncBackgroundTheme(typeof WORK_MODE === 'string' ? WORK_MODE : 'grading', view, { instant: instantBg });
-  syncStepperIndicator(Boolean(opts && opts.instantIndicator));
   if (opts && opts.syncSvg) {
     if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(false);
     if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
@@ -267,7 +247,6 @@ function setView(view, opts = null) {
   const animate = Boolean(opts && opts.animate && changed);
   applyViewDOM(view, {
     instantBg: !animate,
-    instantIndicator: !animate,
     syncSvg: false,
   });
   if (animate) {

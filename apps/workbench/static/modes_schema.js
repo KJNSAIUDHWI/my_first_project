@@ -79,10 +79,9 @@ function applyWorkModeDOM(m, animateStepper = false, opts = null) {
     secWrap.classList.toggle('hidden', !OVERVIEW.is_host || isGrading || !hasSec);
   }
   if (isGrading && (CURRENT_VIEW === 'train' || CURRENT_VIEW === 'check')) {
-    applyViewDOM(OVERVIEW?.active_batch ? 'overview' : 'ingest', { instantBg: true, instantIndicator: !animateStepper, syncSvg: true });
+    applyViewDOM(OVERVIEW?.active_batch ? 'overview' : 'ingest', { instantBg: true, syncSvg: false });
   } else {
     syncBackgroundTheme(m, CURRENT_VIEW, { instant: true });
-    if (!deferMotion) syncStepperIndicator(!animateStepper);
   }
   if ($('btnBackFromCheck')) {
     $('btnBackFromCheck').classList.toggle('hidden', !(CURRENT_VIEW === 'check' && isGrading));
@@ -90,9 +89,8 @@ function applyWorkModeDOM(m, animateStepper = false, opts = null) {
   if ($('topSub') && OVERVIEW?.is_host) {
     $('topSub').textContent = isGrading ? '改试卷模式 · 暖色轻量批改' : '模型迭代模式 · 冷色训练调优';
   }
-  if (modeChanged) {
-    if (CURRENT_VIEW === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(true);
-    if (CURRENT_VIEW === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout(true);
+  if (modeChanged && !deferMotion) {
+    scheduleViewSvgLayout(CURRENT_VIEW);
   }
 }
 
@@ -129,33 +127,30 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
     }
   };
 
-  // 水波揭屏 + 胶囊滑块滑动 + 双翼步骤条（2 步 ⇄ 4 步）同步协调演绎：
-  // 1) 快照内保持胶囊滑块与双翼的出发态（零强排 offsetWidth），主题色与文案切为目标态
-  // 2) 水波从点击圆心荡开的瞬间，下一帧同步触发胶囊滑块 GPU 位移 + 双翼步骤条平滑滑展/收拢
+  // 跟手水波揭屏 + 顶层胶囊滑块 + 双翼步骤条（2 步 ⇄ 4 步）即时协同：
+  // 1) 快照内保持胶囊滑块与双翼出发态（零阻塞重排 / 零同步 SVG 构图）
+  // 2) vt.ready 首帧立即无延迟起飞：水波从指尖高速涌出，胶囊浮于顶层跟手滑行，双翼丝滑展收
   return runCircularTransition({
     originPt: pt,
-    durationMs: 540,
-    easing: 'cubic-bezier(0.35, 0.05, 0.2, 1)',
+    durationMs: 360,
+    easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
     waveTone: m === 'iteration' ? 'cool' : 'warm',
     mutateDOM: () => applyWorkModeDOM(m, !hasVT, { deferMotion: hasVT }),
     onReady: () => {
-      requestAnimationFrame(() => {
-        if (WORK_MODE !== m) return;
-        if (pill) {
-          pill.classList.remove('no-anim');
-          pill.dataset.mode = m;
-        }
-        if (stepper) {
-          stepper.classList.remove('no-anim');
-          stepper.classList.toggle('mode-grading', isGrading);
-        }
-        syncStepperIndicator(false);
-      });
+      if (WORK_MODE !== m) return;
+      if (pill) {
+        pill.classList.remove('no-anim');
+        pill.dataset.mode = m;
+      }
+      if (stepper) {
+        stepper.classList.remove('no-anim');
+        stepper.classList.toggle('mode-grading', isGrading);
+      }
     },
     onFinish: () => {
       syncFinalMotionState();
-      syncStepperIndicator(false);
-      setTimeout(() => syncStepperIndicator(false), 120);
+      if (CURRENT_VIEW === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(true);
+      if (CURRENT_VIEW === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout(true);
       scheduleReportUiState();
     },
   });
@@ -191,15 +186,6 @@ document.querySelectorAll('#workModePill .mode-cap-btn').forEach(btn => {
     }
   };
 });
-
-const _hostStepperEl = $('hostStepper');
-if (_hostStepperEl) {
-  _hostStepperEl.addEventListener('transitionend', e => {
-    if (e.propertyName === 'flex-grow' || e.propertyName === 'max-width') {
-      if (typeof syncStepperIndicator === 'function') syncStepperIndicator(false);
-    }
-  });
-}
 
 function renderSchemaStrip(data) {
   const ab = data.active_batch;

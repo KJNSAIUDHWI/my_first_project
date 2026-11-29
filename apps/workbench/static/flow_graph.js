@@ -356,7 +356,6 @@ window.addEventListener('resize', () => {
   if (_resizeRaf) cancelAnimationFrame(_resizeRaf);
   _resizeRaf = requestAnimationFrame(() => {
     _resizeRaf = 0;
-    if (typeof syncStepperIndicator === 'function') syncStepperIndicator(true);
     if (CURRENT_VIEW === 'check') drawEnvArchConnectors(true);
     if (CURRENT_VIEW === 'overview') PipeFlow.relayout(true);
   });
