@@ -22,7 +22,9 @@ DATA = os.path.join(ROOT, "data")
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 from training import box_log as events
-from engine.lan_collab import ClaimManager, resolve_host, print_access_urls
+from engine.lan_collab import ClaimManager, resolve_host, print_access_urls, resolve_default_user_name
+
+SHARED_DIR = os.path.abspath(os.path.join(os.path.dirname(TOOL_DIR), "shared"))
 
 STATE = {"data": os.path.join(DATA, "m1")}
 PROG_LOCK = threading.RLock()
@@ -190,6 +192,25 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path.startswith("/shared/"):
+            rel = unquote(u.path[len("/shared/"):]).lstrip("/")
+            if not rel or ".." in rel.split("/"):
+                self.send_error(404)
+                return
+            p = os.path.abspath(os.path.join(SHARED_DIR, rel))
+            if not p.startswith(SHARED_DIR + os.sep) or not os.path.isfile(p):
+                self.send_error(404)
+                return
+            ctype = "application/javascript; charset=utf-8" if p.endswith(".js") else "text/css; charset=utf-8"
+            with open(p, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/datasets":
             out = []
             for d in sorted(os.listdir(DATA)):
@@ -200,7 +221,11 @@ class Handler(SimpleHTTPRequestHandler):
                 if os.path.isdir(img) and any(f.lower().endswith(".jpg") for f in os.listdir(img)):
                     out.append({"name": d,
                                 "current": os.path.abspath(p) == os.path.abspath(STATE["data"])})
-            return self._json({"datasets": out, "current": os.path.basename(STATE["data"])})
+            return self._json({
+                "datasets": out,
+                "current": os.path.basename(STATE["data"]),
+                "default_user_name": resolve_default_user_name((self.client_address or ("", 0))[0]),
+            })
         if u.path == "/api/list":
             return self._json(api_list())
         if u.path == "/api/stats":

@@ -14,11 +14,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from engine.lan_collab import ClaimManager, resolve_host
+from engine.lan_collab import ClaimManager, GuestNameAllocator, is_local_client_ip, resolve_host
 from engine.vlm_client import save_json
 
 
 class LanCollabTests(unittest.TestCase):
+    def test_guest_name_allocator(self):
+        alloc = GuestNameAllocator()
+        self.assertTrue(is_local_client_ip("127.0.0.1"))
+        self.assertTrue(is_local_client_ip("::1"))
+        self.assertTrue(is_local_client_ip("::ffff:127.0.0.1"))
+        self.assertFalse(is_local_client_ip("192.168.1.25"))
+        self.assertEqual(alloc.name_for_ip("127.0.0.1"), "主机")
+        self.assertEqual(alloc.name_for_ip("::1"), "主机")
+        self.assertEqual(alloc.name_for_ip("192.168.1.21"), "客机1")
+        self.assertEqual(alloc.name_for_ip("192.168.1.22"), "客机2")
+        self.assertEqual(alloc.name_for_ip("::ffff:192.168.1.21"), "客机1")
+        self.assertEqual(alloc.name_for_ip("192.168.1.23"), "客机3")
+
     def test_resolve_host(self):
         self.assertEqual(resolve_host(None, False), "127.0.0.1")
         self.assertEqual(resolve_host(None, True), "0.0.0.0")

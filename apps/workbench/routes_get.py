@@ -336,6 +336,7 @@ def handle_get(self, state, path: str, parsed) -> bool:
             hw_snap = state._hw_cache
         data.update({
             "is_host": self._is_host(),
+            "default_user_name": __import__("engine.lan_collab", fromlist=["resolve_default_user_name"]).resolve_default_user_name((self.client_address or ("", 0))[0]),
             "lan_ip": lan_ip,
             "lan_url": lan_url,
             "port": state.port,

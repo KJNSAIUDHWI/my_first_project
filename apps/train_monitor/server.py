@@ -391,6 +391,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             with open(os.path.join(ROOT, "index.html"), "rb") as fh:
                 self._send(200, fh.read(), "text/html; charset=utf-8")
+        elif self.path.startswith("/shared/"):
+            shared_dir = os.path.abspath(os.path.join(PROJ, "apps", "shared"))
+            rel = self.path.split("?", 1)[0][len("/shared/"):].lstrip("/")
+            if not rel or ".." in rel.split("/"):
+                self._send(404, b"not found", "text/plain; charset=utf-8")
+                return
+            p = os.path.abspath(os.path.join(shared_dir, rel))
+            if not p.startswith(shared_dir + os.sep) or not os.path.isfile(p):
+                self._send(404, b"not found", "text/plain; charset=utf-8")
+                return
+            ctype = "application/javascript; charset=utf-8" if p.endswith(".js") else "text/css; charset=utf-8"
+            with open(p, "rb") as fh:
+                self._send(200, fh.read(), ctype)
         elif self.path.startswith("/api/state"):
             try:
                 body = json.dumps(state(), ensure_ascii=False).encode("utf-8")

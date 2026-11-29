@@ -50,131 +50,60 @@ $("btnResetKb").onclick = () => {
   toast("已恢复默认键位");
 };
 
-/* ==================== 交互式同步聚光灯新手引导 ==================== */
+/* ==================== 统一交互式聚光灯新手引导（纯手动触发） ==================== */
 const TOUR_STEPS = [
   {
     selector: "#sidebarLeft",
-    title: "试卷列表与进度",
-    desc: "这里显示整批试卷的审阅进度。多人一起审时，会自动标出谁正在看哪一张；橙色的 <b>低置</b> 是<b>「低置信度」</b>的简称（程序识别把握不高的题或框），点一下可直接跳过去核对。",
+    title: "试卷列表与审阅进度",
+    desc: "左侧展示整批试卷的审阅进度。多人协同审阅时会自动标出谁正在看哪一张；左下角小按钮可按需开关置信度显示（默认隐藏以保持卷面清爽）。",
     onEnter: () => { $("sidebarLeft").classList.remove("collapsed"); setTimeout(resizeCanvas, 210); },
+    delay: 240,
   },
   {
     selector: "#canvasHost",
-    title: "核对原卷与修改答案",
-    desc: "滑过任意题框自动压暗周边并高亮显示当前框与答案气泡，<b>点击题框可固定气泡</b>再从容改字；顶栏「侧栏总览」可按需展开或收起右侧全页清单；单击胶囊改字、双击单空重识，按住 <b>Alt</b> 透视原图。",
+    title: "核对原卷与快捷改字",
+    desc: "滑过任意题框自动聚焦当前框与答案气泡，<b>点击题框可固定气泡</b>再从容改字；单击选择题胶囊直接改选项，双击单空重识，按住 <kbd>Alt</kbd> 透视原图。",
     onEnter: () => { if (state.mode !== "view") setMode("view"); },
   },
   {
-    selector: "#btnLowConf",
-    fallbackSelector: "#topPageTitle",
-    title: "一键定位低置信度 (L)",
-    desc: "<b>「低置」即低置信度</b>，表示模型对题号、涂卡或标框的识别把握较低。点这里（或按 <b>L</b>）会自动放大跳到对应框并标明原因；核对无误点绿色的 <b>信任无误</b> 即可消掉橙色提醒。",
-    tryLabel: "试着定位一题",
-    onTry: () => { jumpNextLowConf(); },
+    selector: "#btnModeEdit",
+    title: "原地调框与补框 (E)",
+    desc: "题框画偏或漏框时，点这里（或按 <kbd>E</kbd>）进入调框：<b>左键长按拖动</b>画新框，<b>左键单击</b>选中框后可拖边缩放/移动，<b>右键单击</b>删框，画完按 <kbd>R</kbd> 调 API 重识（<kbd>Ctrl+Z</kbd> 撤销）。",
+    tryLabel: "切到调框看看",
+    onTry: () => { setMode(state.mode === "edit" ? "view" : "edit"); },
   },
   {
-    selector: "#btnModeEdit",
-    title: "调整标框 (E)",
-    desc: "如果题框画偏了或漏框，点这里（或按 <b>E</b>）进入调框：<b>左键长按拖动</b>直接画新框（大框里面也能直接划），<b>左键单击</b>选中框后可拖边缩放/框内移动，<b>右键单击</b>删框，画完按 <b>R</b> 直接调用 API 识别（Ctrl+Z 撤销）。",
-    tryLabel: "切到调框看看",
-    onTry: () => { setMode(state.mode === "edit" ? "view" : "edit"); setTimeout(positionTour, 240); },
+    selector: "#btnFillDisplayMode",
+    fallbackSelector: "#topPageTitle",
+    title: "右侧答案总览栏（按需展开）",
+    desc: "默认聚焦原卷卷面；点这里可随时展开或收起右侧全页答案清单，方便集中核对选择题和所有填空大题。",
+    onEnter: () => { if (state.mode !== "view") setMode("view"); },
+    tryLabel: "切换右侧总览看看",
+    onTry: () => { $("btnFillDisplayMode").click(); },
   },
   {
     selector: "#btnMoreMenu",
     fallbackSelector: "#topPageTitle",
-    title: "显示选项与自定义快捷键",
-    desc: "点「更多」可开关置信度显示、隐藏答案叠加、自定义所有主/副快捷键或再次打开本教程。",
-    onEnter: () => { if (state.mode !== "view") setMode("view"); },
+    title: "更多选项与自定义快捷键",
+    desc: "点「更多」可按需开启置信度提醒、隐藏叠加层、自定义所有主/副快捷键，或随时重播本引导。",
     tryLabel: "打开键位设置",
     onTry: () => { $("btnKeybinds").click(); },
   },
   {
     selector: "#btnSubmitNext",
-    title: "保存并看下一张 (D)",
-    desc: "这一页核对完没问题，点这里（或按 <b>D</b>）保存改动，系统会自动切到下一张还没人审的试卷。",
+    title: "保存并切下一张 (D)",
+    desc: "本页核对无误后，点这里（或按 <kbd>D</kbd>）保存改动，系统会自动切到下一张尚未被他人占用的未审试卷。",
   },
 ];
 
-let tourIdx = -1;
-function positionTour() {
-  if (tourIdx < 0 || tourIdx >= TOUR_STEPS.length) return;
-  const step = TOUR_STEPS[tourIdx];
-  let el = document.querySelector(step.selector);
-  if (!el || el.offsetWidth === 0 || el.offsetHeight === 0 || getComputedStyle(el).display === "none") {
-    el = step.fallbackSelector ? document.querySelector(step.fallbackSelector) : null;
-  }
-  const spot = $("tourSpot");
-  const pop = $("tourPop");
-  if (!el) return;
-  const r = el.getBoundingClientRect();
-  const pad = 5;
-  const sl = Math.max(4, r.left - pad);
-  const st = Math.max(4, r.top - pad);
-  const sw = Math.min(window.innerWidth - sl - 4, r.width + pad * 2);
-  const sh = Math.min(window.innerHeight - st - 4, r.height + pad * 2);
-  spot.style.display = "block";
-  spot.style.left = sl + "px";
-  spot.style.top = st + "px";
-  spot.style.width = sw + "px";
-  spot.style.height = sh + "px";
-
-  pop.style.display = "block";
-  const pw = pop.offsetWidth || 345;
-  const ph = pop.offsetHeight || 190;
-  let pl, pt;
-  if (st + sh + 12 + ph <= window.innerHeight - 10) {
-    pt = st + sh + 12;
-    pl = Math.max(12, Math.min(window.innerWidth - pw - 12, sl + sw / 2 - pw / 2));
-  } else if (sl + sw + 14 + pw <= window.innerWidth - 10) {
-    pl = sl + sw + 14;
-    pt = Math.max(12, Math.min(window.innerHeight - ph - 12, st + 24));
-  } else if (sl - 14 - pw >= 10) {
-    pl = sl - 14 - pw;
-    pt = Math.max(12, Math.min(window.innerHeight - ph - 12, st + 24));
-  } else {
-    pl = Math.max(12, Math.min(window.innerWidth - pw - 12, (window.innerWidth - pw) / 2));
-    pt = Math.max(12, Math.min(window.innerHeight - ph - 12, st - ph - 12 > 10 ? st - ph - 12 : 70));
-  }
-  pop.style.left = Math.round(pl) + "px";
-  pop.style.top = Math.round(pt) + "px";
+function startTour() {
+  if (!window.AppTour) return;
+  const accent = state.workMode === "iteration" ? "#2563EB" : "#0F766E";
+  window.AppTour.start(TOUR_STEPS, { theme: "light", accent });
 }
-
-function showTourStep(idx) {
-  if (idx < 0 || idx >= TOUR_STEPS.length) { endTour(); return; }
-  tourIdx = idx;
-  const step = TOUR_STEPS[tourIdx];
-  if (step.onEnter) step.onEnter();
-  $("tourStepBadge").textContent = `步骤 ${tourIdx + 1} / ${TOUR_STEPS.length}`;
-  $("tourTitle").textContent = step.title;
-  $("tourDesc").innerHTML = step.desc;
-  const tryRow = $("tourTryRow");
-  tryRow.innerHTML = "";
-  if (step.tryLabel && step.onTry) {
-    tryRow.style.display = "flex";
-    const b = document.createElement("button");
-    b.className = "tour-try-btn";
-    b.textContent = step.tryLabel;
-    b.onclick = () => step.onTry();
-    tryRow.appendChild(b);
-  } else {
-    tryRow.style.display = "none";
-  }
-  $("tourPrev").disabled = tourIdx === 0;
-  $("tourNext").textContent = tourIdx === TOUR_STEPS.length - 1 ? "完成引导" : "下一步";
-  setTimeout(positionTour, 30);
-}
-
-function startTour() { showTourStep(0); }
 function endTour() {
-  tourIdx = -1;
-  $("tourSpot").style.display = "none";
-  $("tourPop").style.display = "none";
+  if (window.AppTour) window.AppTour.stop();
 }
-
-$("tourClose").onclick = endTour;
-$("tourPrev").onclick = () => showTourStep(tourIdx - 1);
-$("tourNext").onclick = () => showTourStep(tourIdx + 1);
-window.addEventListener("resize", () => { if (tourIdx >= 0) positionTour(); });
 
 /* ==================== 控件与全局键盘绑定 ==================== */
 $("btnMoreMenu").onclick = (e) => {

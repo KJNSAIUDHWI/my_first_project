@@ -252,11 +252,11 @@ dialog::backdrop{background:rgba(28,25,23,.48);backdrop-filter:blur(3px)}
     <div class="spacer"></div>
     <div class="coop-bar" title="多人同时审核时，点绿色按钮自动领一张没人占用的未审图">
       <span>我是</span>
-      <input id="reviewerName" type="text" maxlength="16" placeholder="妈妈/爸爸" list="reviewerPresets">
-      <datalist id="reviewerPresets"><option value="妈妈"></option><option value="爸爸"></option></datalist>
+      <input id="reviewerName" type="text" maxlength="16" placeholder="主机 / 客机1">
       <button class="btn success" id="claimBtn" style="padding:5px 11px">▶ 领下一张未审</button>
       <label><input type="checkbox" id="coopAuto">保存后自动领下一张</label>
     </div>
+    <button class="btn" id="btnAnnotTour" type="button" title="打开操作引导">引导</button>
   </div>
 </div>
 
@@ -466,6 +466,10 @@ function escapeHtml(s) {
 }
 async function loadDatasets() {
   const d = await (await fetch('/api/datasets')).json();
+  const nameEl = document.getElementById('reviewerName');
+  if (nameEl && !nameEl.value.trim() && d.default_user_name) {
+    nameEl.value = String(d.default_user_name).trim();
+  }
   const sel = document.getElementById('dsSelect');
   sel.innerHTML = '';
   for (const x of d.datasets) {
@@ -1140,6 +1144,36 @@ document.querySelectorAll('.lf').forEach(el => {
 });
 resize();
 loadDatasets().then(loadList);
+
+function startAnnotatorTour() {
+  if (!window.AppTour) return;
+  window.AppTour.start([
+    {
+      selector: '#dsSelect',
+      title: '切换数据集与显示类别',
+      desc: '在这里切换 M1 / M2 / M3 训练集，右侧可按状态筛选（正确 / 已改 / 特殊 / 未审）并查看实时进度条。',
+    },
+    {
+      selector: '.coop-bar',
+      title: '自动称呼与多人协作领图',
+      desc: '本机默认填入 <b>主机</b>，局域网设备自动编为 <b>客机1 / 客机2…</b>（可随时手动改名）。点「领下一张未审」即可自动锁定未被他人占用的图。',
+    },
+    {
+      selector: '.subbar',
+      title: '类别胶囊与翻页控制',
+      desc: '点击类别胶囊或按数字键 <kbd>1</kbd>~<kbd>9</kbd> 快速切换标框类别；<kbd>A</kbd> / <kbd>D</kbd> 保存并切换上/下一张，遇到拍糊或裁错图点「特殊」跳过。',
+    },
+    {
+      selector: '.cw',
+      fallbackSelector: '#cv',
+      title: '画布标框与调整',
+      desc: '<b>左键拖动</b>直接画新框，<b>单击</b>选中后拖 8 个锚点缩放或拖框内移动，<b>右键单击</b>删框，<b>右键拖动</b>平移、<b>滚轮</b>缩放（<kbd>Z</kbd> 撤销）。',
+    },
+  ], { theme: 'light', accent: '#0F6E56' });
+}
+const _btnAnnotTour = document.getElementById('btnAnnotTour');
+if (_btnAnnotTour) _btnAnnotTour.onclick = startAnnotatorTour;
 </script>
+<script src="/shared/tour.js"></script>
 </body>
 </html>

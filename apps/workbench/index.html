@@ -1032,82 +1032,17 @@
   </div>
 </dialog>
 
-<!-- 新手引导弹窗 -->
-<dialog id="guideDialog" class="guide-dlg">
-  <div class="between" style="margin-bottom:6px">
-    <h3 style="margin:0;font-size:16px">30 秒看懂操作流程</h3>
-    <button class="btn sm" id="btnCloseGuide" type="button">关闭</button>
-  </div>
-  <div class="muted">移到右侧任意一项，左侧示意卷亮起对应区域。</div>
-  <div class="anatomy-grid">
-    <svg class="paper-svg" viewBox="0 0 320 420" aria-label="示意答题卡">
-      <rect x="12" y="12" width="296" height="396" rx="10" fill="#fff" stroke="#d6d0c4" stroke-width="1.5"/>
-      <g id="zoneReview" class="paper-zone">
-        <rect x="20" y="20" width="280" height="380" rx="8" fill="#ecfdf5" fill-opacity=".35" stroke="#1f7a53" stroke-width="2" stroke-dasharray="6 4"/>
-        <text x="32" y="42" font-size="12" font-weight="700" fill="#1f7a53">整页人工复审</text>
-      </g>
-      <rect x="30" y="54" width="260" height="34" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
-      <text x="42" y="75" font-size="11.5" fill="#92400e">姓名：张三　学号：20260108</text>
-      <g id="zoneChoice" class="paper-zone">
-        <rect x="30" y="102" width="260" height="106" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
-        <text x="40" y="120" font-size="11.5" font-weight="700" fill="#1d4ed8">选择题填涂区（纯本地 CNN）</text>
-        <g font-size="11" fill="#1e3a8a">
-          <text x="42" y="144">1.</text><rect x="60" y="133" width="22" height="13" rx="2" fill="#1e3a8a"/><text x="67" y="143" fill="#fff">A</text><rect x="88" y="133" width="22" height="13" rx="2" fill="#fff" stroke="#93c5fd"/><text x="95" y="143">B</text>
-          <text x="42" y="168">2.</text><rect x="60" y="157" width="22" height="13" rx="2" fill="#fff" stroke="#93c5fd"/><text x="67" y="167">A</text><rect x="88" y="157" width="22" height="13" rx="2" fill="#1e3a8a"/><text x="95" y="167" fill="#fff">B</text>
-        </g>
-      </g>
-      <g id="zoneBox" class="paper-zone">
-        <rect x="30" y="222" width="260" height="164" rx="6" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"/>
-        <text x="40" y="241" font-size="11.5" font-weight="700" fill="#6d28d9">手写大题区（大模型转录）</text>
-        <rect x="42" y="254" width="236" height="50" rx="4" fill="#fff" stroke="#a78bfa" stroke-dasharray="4 3"/>
-        <text x="52" y="276" font-size="11" fill="#4c1d95">第 14 题：(1) 2.5 m/s²　(2) 向下</text>
-        <rect x="42" y="314" width="236" height="54" rx="4" fill="#fff" stroke="#a78bfa" stroke-dasharray="4 3"/>
-        <text x="52" y="336" font-size="11" fill="#4c1d95">第 15 题：F = ma ...</text>
-      </g>
-    </svg>
-
-    <div>
-      <div class="guide-item active" data-zone="review">
-        <strong>① 人工复审（日常主入口）</strong>
-        <span>鼠标滑到填空题框即弹出答案，未填空位标「未作答」，点框改字；按 <b>L</b> 跳低置信度项，按 <b>D</b> 保存翻下一页。</span>
-      </div>
-      <div class="guide-item" data-zone="box">
-        <strong>② 原地调框（按 E 切换）</strong>
-        <span>发现框歪或漏框，在复审页按 <b>E</b> 直接拖边缩放、画新框、右键单击删框。</span>
-      </div>
-      <div class="guide-item" data-zone="choice">
-        <strong>③ 涂卡批量审核</strong>
-        <span>集中核对选择题填涂，鼠标划过确认，认错点一下修改。</span>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <button class="btn primary sm" id="btnStartTour" type="button"><i data-ico="play" class="ui-ico-xs"></i><span>分步高亮引导</span></button>
-      </div>
-    </div>
-  </div>
-</dialog>
-
-<div id="tourMask" class="tour-mask hidden">
-  <div id="tourBox" class="tour-box"></div>
-  <div id="tourPop" class="tour-pop" style="pointer-events:auto">
-    <h4 id="tourTitle">引导</h4>
-    <p id="tourDesc"></p>
-    <div class="between">
-      <span id="tourStep" class="muted" style="font-size:12px"></span>
-      <div class="row">
-        <button class="btn xs" id="tourSkip" type="button">结束</button>
-        <button class="btn primary xs" id="tourNext" type="button">下一步 →</button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- 称呼弹窗 -->
+<!-- 称呼弹窗（仅在点击顶栏称呼按钮手动修改时打开，绝不自动弹出） -->
 <dialog id="nameDialog">
-  <h3 style="margin:0 0 6px">你的称呼</h3>
-  <p class="muted" style="margin:0 0 12px">用于区分多人协同审阅记录。</p>
+  <h3 style="margin:0 0 6px">修改你的称呼</h3>
+  <p class="muted" id="nameDialogHint" style="margin:0 0 12px">默认本机为「主机」、局域网设备自动编为「客机1 / 客机2…」，如需区分多人审阅可在此手动改名。</p>
   <input id="nameInput" class="input" placeholder="输入姓名或昵称" maxlength="20">
-  <div class="row" style="justify-content:flex-end;margin-top:14px">
-    <button class="btn primary sm" id="btnSaveName" type="button">确定</button>
+  <div class="row" style="justify-content:space-between;margin-top:14px">
+    <button class="btn ghost sm" id="btnResetName" type="button">恢复默认</button>
+    <div class="row" style="gap:6px">
+      <button class="btn sm" id="btnCancelName" type="button">取消</button>
+      <button class="btn primary sm" id="btnSaveName" type="button">确定</button>
+    </div>
   </div>
 </dialog>
 
@@ -1205,6 +1140,7 @@
 </dialog>
 
 <script src="/shared/icons.js"></script>
+<script src="/shared/tour.js"></script>
 <script src="/shared/draggable_drawer.js"></script>
 <script src="/static/state.js"></script>
 <script src="/static/flow_graph.js"></script>

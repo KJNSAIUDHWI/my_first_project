@@ -1040,67 +1040,106 @@ $('btnCopyLan').onclick = async () => {
   catch (_) { prompt('请复制局域网网址：', txt); }
 };
 
-// 新手引导
-function focusAnatomy(zone) {
-  document.querySelectorAll('.guide-item').forEach(el => el.classList.toggle('active', el.dataset.zone === zone));
-  const map = { review: 'zoneReview', choice: 'zoneChoice', box: 'zoneBox' };
-  Object.entries(map).forEach(([k, id]) => {
-    const g = $(id);
-    if (!g) return;
-    g.classList.toggle('lit', k === zone);
-    g.classList.toggle('dim', k !== zone);
-  });
-}
-document.querySelectorAll('.guide-item').forEach(el => {
-  el.addEventListener('mouseenter', () => focusAnatomy(el.dataset.zone));
-  el.addEventListener('click', () => focusAnatomy(el.dataset.zone));
-});
-$('btnOpenGuide').onclick = () => { focusAnatomy('review'); $('guideDialog').showModal(); };
-$('btnCloseGuide').onclick = () => { $('guideDialog').close(); localStorage.setItem('wbGuideSeen', '1'); };
-
-let TOUR_STEPS = [], TOUR_IDX = 0;
-function buildTourSteps() {
-  if (OVERVIEW?.is_host) {
+// 统一交互式聚光灯引导（纯手动触发，点顶栏「引导」按钮才启动，绝不自动弹出）
+function buildWorkbenchTourSteps() {
+  if (!OVERVIEW?.is_host) {
     return [
-      { view: 'overview', el: 'tabIngest', title: '① 导入试卷', desc: '直接拖入试卷文件夹或单张图，右侧可贴答案流式整理。' },
-      { view: 'overview', el: 'batchCard', title: '② 看实时数据流向', desc: '架构图实时展示每一步进度，数据包沿连线真实流动。' },
-      { view: 'overview', el: 'task_review', title: '③ 进去人工复审', desc: '滑过填空框看答案，点框改字，按 E 调框，按 D 翻页。' },
+      {
+        selector: '#btnUser',
+        title: '自动称呼与手动改名',
+        desc: `网络访问已自动分配默认称呼（当前为 <b>${esc(getUserName())}</b>），用于区分多人审阅记录；点这里可随时改成自己的名字。`,
+      },
+      {
+        selector: '#task_review',
+        fallbackSelector: '#batchCard',
+        title: '进入人工审阅',
+        desc: '点击审阅任务即可自动领取下一张未被他人占用的试卷，审完按 <kbd>D</kbd> 自动保存并切下一张。',
+        onEnter: () => setView('overview'),
+      },
+      {
+        selector: '#btnOpenGuide',
+        title: '随时重看操作引导',
+        desc: '引导永远不会自动弹出打扰你；任何时候想回顾操作流程，点这里即可重新打开。',
+      },
     ];
   }
+
   return [
-    { view: 'overview', el: 'btnUser', title: '① 填写称呼', desc: '用来统计每个人的审阅进度。' },
-    { view: 'overview', el: 'task_review', title: '② 点击进去审', desc: '自动领取无人占用的下一张试卷。' },
+    {
+      selector: '#workModePill',
+      title: '切换「改试卷」与「模型迭代」',
+      desc: '<b>改试卷（暖色）</b>：零拷贝读原图、不改训练集，适合日常快速批改导分。<br><b>模型迭代（冷色）</b>：自动归档到训练集并开放环境体检、学科归类与模型训练页。',
+      tryLabel: '切换模式看看',
+      onTry: () => {
+        const next = WORK_MODE === 'iteration' ? 'grading' : 'iteration';
+        const btn = document.querySelector(`#workModePill [data-work-mode="${next}"]`);
+        if (btn) btn.click();
+      },
+    },
+    {
+      selector: '#dropZonePaper',
+      title: '拖入试卷文件夹或单张照片',
+      desc: '直接把整包试卷文件夹拖进来（也可点选或贴路径）：每张照片会生成独立胶囊，<b>点击胶囊可用系统默认软件看原图</b>；改卷模式保持原名，迭代模式自动预映射归档名。',
+      onEnter: () => setView('ingest'),
+      delay: 140,
+    },
+    {
+      selector: '#btnSubjectEntry',
+      fallbackSelector: '#iterIngestMeta',
+      when: () => WORK_MODE === 'iteration',
+      title: '学科归类与滑动分科器（迭代专属）',
+      desc: '默认全部归为物理，零负担；点开这里选择任意学科，会弹出类似涂黑集的<b>滑动分科器</b>，按 <kbd>Space</kbd> 开关画刷、滑过试卷即可批量打上学科标签。',
+      onEnter: () => setView('ingest'),
+      tryLabel: '展开学科看看',
+      onTry: () => { $('btnSubjectEntry')?.click(); },
+      delay: 140,
+    },
+    {
+      selector: '#dropZoneAnswer',
+      title: '标准答案流式整理 & 防误覆盖锁',
+      desc: '拖入答案图片/PDF 或直接贴文本，系统会实时流式生成标准答案 JSON 并显示 <b>tok/s</b>。录入后会自动上锁防误覆盖，更换新卷前点「移除答案」即可。',
+      onEnter: () => setView('ingest'),
+      delay: 100,
+    },
+    {
+      selector: '#batchCard',
+      fallbackSelector: '#tabOverview',
+      title: '实时流水线总览与一键跑批',
+      desc: '导入后自动进入总览页：可视化展示纠偏 → 版面 → 本地选择题 → 大题转录实时进度，点启动即可全自动跑批。',
+      onEnter: () => setView('overview'),
+      delay: 140,
+    },
+    {
+      selector: '#task_review',
+      fallbackSelector: '#overviewTasks',
+      title: '进入人工复审与成绩导出',
+      desc: '识别完成后点这里进入审阅页（支持局域网多人同步审阅），核对完一键导出成绩单 CSV。',
+      onEnter: () => setView('overview'),
+      delay: 100,
+    },
+    {
+      selector: '#btnLanShare',
+      fallbackSelector: '#btnUser',
+      title: '协作、AI 帮手、API 与称呼',
+      desc: '顶栏可一键复制局域网协作链接（来访设备自动编为 <b>客机1/2/3</b>，本机默认 <b>主机</b>），也可随时呼出 AI 帮手或调整大模型 API。',
+    },
   ];
 }
-function showTourStep(idx) {
-  TOUR_IDX = idx;
-  const st = TOUR_STEPS[idx];
-  if (!st) { endTour(); return; }
-  if (st.view) setView(st.view);
-  const target = $(st.el);
-  if (!target) { showTourStep(idx + 1); return; }
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  setTimeout(() => {
-    const r = target.getBoundingClientRect(), pad = 6;
-    const box = $('tourBox');
-    box.style.left = (r.left - pad) + 'px';
-    box.style.top = (r.top - pad) + 'px';
-    box.style.width = (r.width + pad * 2) + 'px';
-    box.style.height = (r.height + pad * 2) + 'px';
-    const pop = $('tourPop');
-    const popTop = r.bottom + 14 + 150 < window.innerHeight ? (r.bottom + 14) : Math.max(14, r.top - 165);
-    pop.style.top = popTop + 'px';
-    pop.style.left = Math.max(14, Math.min(window.innerWidth - 336, r.left)) + 'px';
-    $('tourTitle').textContent = st.title;
-    $('tourDesc').textContent = st.desc;
-    $('tourStep').textContent = `${idx + 1} / ${TOUR_STEPS.length}`;
-    $('tourNext').textContent = idx === TOUR_STEPS.length - 1 ? '完成' : '下一步 →';
-  }, 140);
+
+function startWorkbenchTour() {
+  if (!window.AppTour) return;
+  const originView = CURRENT_VIEW;
+  const accent = WORK_MODE === 'iteration' ? '#2563EB' : '#D97706';
+  window.AppTour.start(buildWorkbenchTourSteps(), {
+    theme: 'light',
+    accent,
+    onFinish: () => {
+      if (originView && originView !== CURRENT_VIEW) setView(originView);
+    },
+  });
 }
-function endTour() { $('tourMask').classList.add('hidden'); localStorage.setItem('wbGuideSeen', '1'); }
-$('btnStartTour').onclick = () => { $('guideDialog').close(); TOUR_STEPS = buildTourSteps(); $('tourMask').classList.remove('hidden'); showTourStep(0); };
-$('tourNext').onclick = () => showTourStep(TOUR_IDX + 1);
-$('tourSkip').onclick = endTour;
+
+$('btnOpenGuide').onclick = () => startWorkbenchTour();
 
 // 大模型 API 配置弹窗
 let VLM_PRESETS_MAP = {};

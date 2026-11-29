@@ -37,6 +37,9 @@ async function hotReloadResults(showToast = false) {
 /* ==================== 页面加载与切换 ==================== */
 async function loadAll() {
   const data = await api("/api/state");
+  if (!REVIEWER && data && data.default_user_name) {
+    REVIEWER = String(data.default_user_name).trim();
+  }
   state.result = data.result;
   state.resultsMtime = data.results_mtime || 0;
   state.feedback = data.feedback || { revision: 0, items: {} };

@@ -20,11 +20,20 @@ let OVERVIEW_INFLIGHT = false;
 let OVERVIEW_TIMER = null;
 let OVERVIEW_TIMER_MS = 0;
 
-function getUserName() { return (localStorage.getItem('reviewUserName') || '').trim(); }
+let DEFAULT_USER_NAME = '主机';
+function getDefaultUserName() {
+  return DEFAULT_USER_NAME || (OVERVIEW && OVERVIEW.is_host === false ? '客机1' : '主机');
+}
+function getUserName() {
+  const saved = (localStorage.getItem('reviewUserName') || '').trim();
+  return saved || getDefaultUserName();
+}
 function setUserName(name) {
-  localStorage.setItem('reviewUserName', name.trim());
+  const clean = String(name || '').trim();
+  if (clean) localStorage.setItem('reviewUserName', clean);
+  else localStorage.removeItem('reviewUserName');
   const lbl = $('btnUserLabel');
-  if (lbl) lbl.textContent = name.trim() || '填写称呼';
+  if (lbl) lbl.textContent = getUserName();
   pingPresence('总览');
 }
 
@@ -279,7 +288,6 @@ function collectWbUiState() {
   else if ($('lanDialog')?.open) openDlg = 'lan';
   else if ($('schemaRuleDialog')?.open) openDlg = 'schema';
   else if ($('memPreflightDialog')?.open) openDlg = 'mem';
-  else if ($('guideDialog')?.open) openDlg = 'guide';
   return {
     client_id: CLIENT_ID,
     view: CURRENT_VIEW,
@@ -351,9 +359,6 @@ async function applyMirrorUiStateIfNeeded() {
       $('schemaRuleDialog')?.showModal();
     } else if (targetDlg === 'mem') {
       $('memPreflightDialog')?.showModal();
-    } else if (targetDlg === 'guide') {
-      if (typeof focusAnatomy === 'function') focusAnatomy('review');
-      $('guideDialog')?.showModal();
     }
 
     if (!qView && st.scroll_y) window.scrollTo(0, Number(st.scroll_y) || 0);

@@ -214,3 +214,44 @@ class ClaimManager:
                     del self._claims[k]
                 released = len(to_del)
             return {"ok": True, "released": released}
+
+
+def is_local_client_ip(client_ip):
+    """判断请求来源 IP 是否为本机（含 IPv4/IPv6 loopback）。"""
+    ip = str(client_ip or "").strip().lower()
+    if ip.startswith("::ffff:"):
+        ip = ip[7:]
+    return ip in ("127.0.0.1", "::1", "localhost", "")
+
+
+class GuestNameAllocator:
+    """本机默认返回「主机」，网络进入的设备按 IP 依次分配「客机1 / 客机2 / 客机3」。"""
+
+    def __init__(self, host_label="主机", guest_prefix="客机"):
+        self._lock = threading.Lock()
+        self._host_label = host_label
+        self._guest_prefix = guest_prefix
+        self._by_ip = {}
+
+    def name_for_ip(self, client_ip):
+        ip = str(client_ip or "").strip().lower()
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        if is_local_client_ip(ip):
+            return self._host_label
+        with self._lock:
+            existing = self._by_ip.get(ip)
+            if existing:
+                return existing
+            idx = len(self._by_ip) + 1
+            label = f"{self._guest_prefix}{idx}"
+            self._by_ip[ip] = label
+            return label
+
+
+DEFAULT_GUEST_NAMES = GuestNameAllocator()
+
+
+def resolve_default_user_name(client_ip):
+    """全局默认称呼解析：本机返回「主机」，网络访问按来访 IP 稳定分配「客机1/2/3」。"""
+    return DEFAULT_GUEST_NAMES.name_for_ip(client_ip)

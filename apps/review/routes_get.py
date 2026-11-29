@@ -158,6 +158,7 @@ def handle_get(self, ctx):
                 row_layouts_now = build_batch_row_layouts(result, store.folder, allow_cv_fallback=True)
             except Exception:
                 row_layouts_now = result.get('row_layouts') if isinstance(result.get('row_layouts'), dict) else {}
+            from engine.lan_collab import resolve_default_user_name
             return self.reply({
                 'result': result,
                 'feedback': fb_now,
@@ -168,6 +169,7 @@ def handle_get(self, ctx):
                 'schema': sc_now,
                 'grading': grading_now,
                 'row_layouts': row_layouts_now,
+                'default_user_name': resolve_default_user_name((self.client_address or ('', 0))[0]),
             })
         except (OSError, ValueError) as exc:
             return self.reply({'error': str(exc)}, 409)

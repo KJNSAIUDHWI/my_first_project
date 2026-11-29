@@ -470,6 +470,8 @@ function updateEnvStatusPill(rep) {
 function renderOverview(data) {
   OVERVIEW = data;
   const isHost = !!data.is_host;
+  DEFAULT_USER_NAME = String(data.default_user_name || (isHost ? '主机' : '客机1')).trim() || (isHost ? '主机' : '客机1');
+  if ($('btnUserLabel')) $('btnUserLabel').textContent = getUserName();
   const serverMode = data.work_mode === 'iteration' ? 'iteration' : 'grading';
   const modeLocked = Boolean(
     (typeof WORK_MODE_PENDING === 'string' && WORK_MODE_PENDING)
@@ -627,10 +629,9 @@ function renderOverview(data) {
       if (data.last_check) renderCheck(data.last_check);
       setView(ab ? 'overview' : 'ingest');
     }
-    if (!getUserName() && !IS_MIRROR_MODE) {
-      $('nameInput').value = isHost ? '主机' : '';
-      $('nameDialog').showModal();
-    }
+    // 本机默认「主机」、网络访问默认「客机1/2/3」，不再首次强弹称呼弹窗；用户可随时点顶栏按钮手动修改
+    if ($('btnUserLabel')) $('btnUserLabel').textContent = getUserName();
+    pingPresence('总览');
   }
 }
 
@@ -749,9 +750,22 @@ window.addEventListener('beforeunload', () => {
 });
 
 /* ==================== 事件绑定 ==================== */
-if ($('btnUserLabel')) $('btnUserLabel').textContent = getUserName() || '主机';
-$('btnUser').onclick = () => { $('nameInput').value = getUserName(); $('nameDialog').showModal(); };
-$('btnSaveName').onclick = () => { const v = $('nameInput').value.trim(); if (!v) return; setUserName(v); $('nameDialog').close(); };
+if ($('btnUserLabel')) $('btnUserLabel').textContent = getUserName();
+$('btnUser').onclick = () => {
+  $('nameInput').value = getUserName();
+  if ($('nameDialogHint')) {
+    $('nameDialogHint').textContent = `当前默认称呼为「${getDefaultUserName()}」，可直接输入新称呼或点「恢复默认」。`;
+  }
+  $('nameDialog').showModal();
+};
+$('btnSaveName').onclick = () => {
+  const v = $('nameInput').value.trim();
+  if (!v) return;
+  setUserName(v === getDefaultUserName() ? '' : v);
+  $('nameDialog').close();
+};
+if ($('btnCancelName')) $('btnCancelName').onclick = () => $('nameDialog').close();
+if ($('btnResetName')) $('btnResetName').onclick = () => { setUserName(''); $('nameDialog').close(); };
 $('nameInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSaveName').click(); });
 
 if ($('btnEnvPill')) {
