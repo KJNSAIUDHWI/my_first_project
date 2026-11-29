@@ -1,0 +1,275 @@
+# -*- coding: utf-8 -*-
+"""动态防幻觉 VLM 提示词生成、答案 PDF/图片提取与 VLM 结构解析。"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import shutil
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from engine.schema_io import _clean_qno, _now_str, _sub_sort_key, normalize_schema
+
+def build_dynamic_prompt_hint(grid_items: list[dict], schema: dict | None) -> str:
+    """为当前拼图生成动态结构约束提示词。
+
+    【安全红线】：只输出大题号、小题号、空位数量、含图舍弃标记，绝不包含任何标准答案文本！
+    """
+    if not schema:
+        return ''
+    fills = (schema.get('fills') or {}) if isinstance(schema, dict) else {}
+    if not fills:
+        return ''
+    lines = []
+    for item in grid_items:
+        if item.get('kind') != 'fill':
+            continue
+        qno = _clean_qno(item.get('number'))
+        if not qno or qno not in fills:
+            continue
+        spec = fills[qno]
+        sub_qs = spec.get('sub_questions') or {}
+        if not sub_qs:
+            continue
+        parts = []
+        for sk in sorted(sub_qs.keys(), key=_sub_sort_key):
+            sq = sub_qs[sk]
+            lbl = '无小题号' if sk == '无小题号' else f'小题"{sk}"'
+            if sq.get('discard_if_figure'):
+                parts.append(f'{lbl}含图需固定输出{{"舍弃":"舍弃"}}')
+            else:
+                bn = int(sq.get('blanks') or 1)
+                parts.append(f'{lbl}共{bn}空')
+        if parts:
+            lines.append(f'- 图块 {item["id"]}（推测大题号 {qno}）：预期卷面结构为 {"，".join(parts)}。')
+    if not lines:
+        return ''
+    return (
+        '\n【试卷结构先验约束（仅提供空位布局参考，不含任何参考答案；若图块卷面与结构不符请以图块真实印刷与笔迹为准）】\n'
+        + '\n'.join(lines)
+        + '\n请严格按实际卷面手写内容忠实转录，不要凭结构提示编造未作答内容；空白处必须输出空字符串""。'
+    )
+
+
+def build_subbox_prompt(question_number: str, targets: list[dict]) -> str:
+    """生成大框真子集小框的精准局部重识别提示词（支持单空与几何连续多空，绝不传入标准答案）。"""
+    q_label = f'第 {question_number} 题' if question_number else '当前填空题'
+    if len(targets) <= 1:
+        t = targets[0] if targets else {'sub': '无小题号', 'blank': '1'}
+        sub_desc = '' if t.get('sub') in ('', '无小题号', None) else f'第({t["sub"]})小题 '
+        blank_desc = f'第 {t.get("blank") or "1"} 空'
+        return (
+            f'你是答题卡高精度局部转录工具，不解题、不纠错、不评分。\n'
+            f'这张裁剪图来自{q_label}的局部手写区域，只对应唯一的 1 个空位（{sub_desc}{blank_desc}）。\n'
+            '请严格遵守以下规则：\n'
+            '1. 只转录这一处最终有效的学生手写答案；明确划掉/涂黑删除的旧字不要进入结果，不要与新字拼接。\n'
+            '2. 忠实保留学生的错别字、错误数字、正负号和单位，不按常识改正；未写完不续写。\n'
+            '3. 公式用合法 LaTeX 并以单个美元符号包围（如 $...$），JSON 字符串内每个反斜杠必须双写（例如 \\\\frac{1}{2}）。\n'
+            '4. 若确认空白或仅划掉未重写，返回 ""；若笔迹确实无法辨认，返回 "看不清"。\n'
+            '只返回一个合法 JSON 对象：{"text": "最终手写答案"}，不要输出任何额外解释。'
+        )
+
+    slot_lines = []
+    example_map = {}
+    for idx, t in enumerate(targets, 1):
+        sub = str(t.get('sub') or '无小题号')
+        blank = str(t.get('blank') or '1')
+        key = f'{sub}:{blank}'
+        sub_txt = '无小题号' if sub == '无小题号' else f'({sub})'
+        slot_lines.append(f'{idx}. 键 "{key}" -> {sub_txt} 第 {blank} 空')
+        example_map[key] = '...'
+    return (
+        f'你是答题卡高精度局部转录工具，不解题、不纠错、不评分。\n'
+        f'这张局部裁剪图来自{q_label}，按从上到下、从左到右的几何连续顺序，恰好包含以下 {len(targets)} 个已知空位（图内已包含对应印刷小题号）：\n'
+        + '\n'.join(slot_lines)
+        + '\n请严格遵守以下规则：\n'
+        '1. 严格按上述给定键名逐一对应转录每个空位的最终有效手写答案，绝不合并空位、不漏空、不错位，也不新增或遗漏任何键。\n'
+        '2. 明确划掉/涂黑删除的旧字不进入结果；忠实保留学生的错别字、错误数字、正负号与单位，绝不按常识纠错。\n'
+        '3. 公式用合法 LaTeX 并以单个美元符号包围（如 $...$），JSON 字符串中反斜杠必须双写（如 \\\\frac{a}{b}）。\n'
+        '4. 真正空白输出 ""；无法辨认输出 "看不清"；印刷小题号和题干不作为学生答案。\n'
+        '只返回一个合法 JSON 对象，格式严格为：'
+        + json.dumps({'values': example_map}, ensure_ascii=False)
+        + '，不要输出任何额外说明。'
+    )
+
+
+def extract_answer_source(source_path: Path, out_dir: Path, max_pages: int = 16, dpi: int = 170) -> dict:
+    """将答案 PDF / 图片 / 文本文件规范化提取到批次 answer_source/ 目录，供 AI 帮手或 VLM 解析。"""
+    src = Path(source_path)
+    if not src.is_file():
+        raise FileNotFoundError(f'答案源文件不存在：{src}')
+    dest = Path(out_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    ext = src.suffix.lower()
+    copied = dest / ('source' + ext)
+    if src.resolve() != copied.resolve():
+        shutil.copy2(src, copied)
+
+    images: list[str] = []
+    text_parts: list[str] = []
+    page_count = 0
+
+    if ext == '.pdf':
+        import fitz  # PyMuPDF
+        doc = fitz.open(str(copied))
+        try:
+            page_count = len(doc)
+            zoom = dpi / 72.0
+            mat = fitz.Matrix(zoom, zoom)
+            for idx in range(min(page_count, max_pages)):
+                page = doc.load_page(idx)
+                txt = (page.get_text('text') or '').strip()
+                if txt:
+                    text_parts.append(f'--- 第 {idx + 1} 页文本 ---\n{txt}')
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                im = Image.frombytes('RGB', [pix.width, pix.height], pix.samples)
+                if max(im.width, im.height) > 1800:
+                    im.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+                img_path = dest / f'page_{idx + 1:02d}.png'
+                im.save(img_path, format='PNG', optimize=True)
+                im.close()
+                images.append(str(img_path))
+        finally:
+            doc.close()
+    elif ext in ('.png', '.jpg', '.jpeg', '.bmp', '.webp'):
+        im = Image.open(copied).convert('RGB')
+        if max(im.width, im.height) > 2000:
+            im.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
+        img_path = dest / 'page_01.png'
+        im.save(img_path, format='PNG', optimize=True)
+        im.close()
+        images.append(str(img_path))
+        page_count = 1
+    elif ext in ('.txt', '.md', '.json', '.csv'):
+        txt = copied.read_text(encoding='utf-8-sig', errors='ignore').strip()
+        if txt:
+            text_parts.append(txt)
+        page_count = 1
+    else:
+        raise ValueError(f'暂不支持该答案文件类型：{ext}（支持 PDF / 图片 / TXT / JSON）')
+
+    full_text = '\n\n'.join(text_parts)
+    if full_text:
+        (dest / 'extracted_text.txt').write_text(full_text, encoding='utf-8')
+    manifest = {
+        'source_name': src.name,
+        'source_copy': str(copied),
+        'ext': ext,
+        'page_count': page_count,
+        'rendered_images': images,
+        'text_length': len(full_text),
+        'text_preview': full_text[:1200],
+        'extracted_text_file': str(dest / 'extracted_text.txt') if full_text else '',
+        'created_at': _now_str(),
+    }
+    (dest / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    return manifest
+
+
+def parse_schema_via_vlm(
+    manifest: dict,
+    *,
+    root: Path | None = None,
+    subject: str = '',
+    title: str = '',
+    transport=None,
+    timeout: float = 120.0,
+) -> dict:
+    """无本地 CLI Agent 时的兜底方案：直接调用当前配置的视觉大模型将答案 PDF 页图/文本解析为 exam_schema.json。"""
+    from engine.vlm_client import load_vlm_config, _strip_json_fences
+
+    cfg = load_vlm_config(root)
+    if not cfg.get('api_key') and transport is None:
+        raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先配置 VLM Key 或改用本地 AI 帮手）')
+
+    prompt = (
+        '你是高精度的试卷标准答案与结构化解析助手。请根据提供的参考答案页面（图片与提取文本），整理输出严格合法的 JSON 对象 exam_schema。\n'
+        '返回格式必须严格遵守：\n'
+        '{\n'
+        '  "title": "试卷标题（没有可留空）",\n'
+        '  "subject": "学科名",\n'
+        '  "scoring": {"default_choice_single_score": 4, "default_choice_multi_score": 6, "multi_choice_partial_ratio": 0.5, "default_fill_blank_score": 2},\n'
+        '  "choices": {\n'
+        '    "1": {"answer": "A", "type": "single", "score": 4},\n'
+        '    "9": {"answer": "BD", "type": "multi", "score": 6, "partial_score": 3}\n'
+        '  },\n'
+        '  "fills": {\n'
+        '    "13": {\n'
+        '      "score_per_blank": 2,\n'
+        '      "sub_questions": {\n'
+        '        "1": {"blanks": 2, "answers": ["2.5 | 5/2", "变大"], "scores": [2, 2], "discard_if_figure": false}\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+        '规则：\n'
+        '1. 选择题按卷面题号（纯数字字符串）存入 choices；多个正确字母自动标 type="multi"，partial_score 默认为 score 的一半（若原卷明确写出漏选得分则按原卷）。\n'
+        '2. 填空题/实验题按大题号存入 fills；小题号用 "1"、"2"、"4.1" 等（无小题号用 "无小题号"）；同一空若有多个等价答案用 " | " 分隔；公式用 LaTeX `$...$` 且反斜杠双写。\n'
+        '3. 如果某小题明显是画图/连线/作图题，设置 "discard_if_figure": true。\n'
+        '4. 只返回纯 JSON 对象，不要输出解释文字。'
+    )
+    if subject or title:
+        prompt += f'\n补充上下文：学科={subject or "未知"}，标题={title or "未知"}。'
+    txt_file = manifest.get('extracted_text_file')
+    if txt_file and Path(txt_file).is_file():
+        extracted = Path(txt_file).read_text(encoding='utf-8', errors='ignore')[:12000]
+        if extracted.strip():
+            prompt += f'\n\n【PDF 提取文本参考】\n{extracted}'
+
+    content_parts: list[dict] = [{'type': 'text', 'text': prompt}]
+    for img_path in (manifest.get('rendered_images') or [])[:8]:
+        p = Path(img_path)
+        if not p.is_file():
+            continue
+        b64 = base64.b64encode(p.read_bytes()).decode('ascii')
+        img_obj: dict[str, Any] = {'url': f'data:image/png;base64,{b64}'}
+        if cfg.get('provider') == 'doubao' or 'volces.com' in (cfg.get('endpoint') or ''):
+            img_obj['detail'] = 'high'
+        content_parts.append({'type': 'image_url', 'image_url': img_obj})
+
+    payload: dict[str, Any] = {
+        'model': cfg['model'],
+        'stream': False,
+        'messages': [{'role': 'user', 'content': content_parts}],
+        'response_format': {'type': 'json_object'},
+    }
+    if cfg.get('provider') == 'doubao' or 'volces.com' in (cfg.get('endpoint') or ''):
+        payload['thinking'] = {'type': 'disabled'}
+        payload['max_completion_tokens'] = 8192
+    else:
+        payload['max_tokens'] = 8192
+
+    if transport is not None:
+        resp_data = transport(payload)
+    else:
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        req = urllib.request.Request(
+            cfg['endpoint'],
+            body,
+            {
+                'Authorization': 'Bearer ' + cfg['api_key'],
+                'Content-Type': 'application/json',
+                'User-Agent': 'AutoGradeWorkbench/2.0',
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp_data = json.loads(resp.read().decode('utf-8', errors='replace'))
+
+    raw_text = str((((resp_data.get('choices') or [{}])[0].get('message') or {}).get('content')) or '').strip()
+    if not raw_text:
+        raise ValueError('视觉大模型未返回有效答案 JSON')
+    parsed = json.loads(_strip_json_fences(raw_text))
+    if not isinstance(parsed, dict):
+        raise ValueError('视觉大模型返回的答案格式不是 JSON 对象')
+    if title and not parsed.get('title'):
+        parsed['title'] = title
+    if subject and not parsed.get('subject'):
+        parsed['subject'] = subject
+    parsed['source_file'] = manifest.get('source_name') or ''
+    return normalize_schema(parsed)
