@@ -52,19 +52,164 @@ async function loadAll() {
     : ((data.result && data.result.row_layouts && typeof data.result.row_layouts === "object") ? data.result.row_layouts : {});
   state.pages = (data.result && data.result.pages) || [];
   if ($("chkConf")) $("chkConf").checked = state.showConf;
+  if ($("sfChkConf")) $("sfChkConf").checked = state.showConf;
+  if ($("chkGradingColors")) $("chkGradingColors").checked = state.showGradingColors;
+  if ($("sfChkGradingColors")) $("sfChkGradingColors").checked = state.showGradingColors;
   document.body.classList.toggle("show-conf", state.showConf);
   updateLiveRunBanner();
 
-  // 优先找第一张「未审且未被他人锁定」的试卷，避免多人进入时撞车
-  let startIdx = state.pages.findIndex(p => {
+  const visIdxs = getVisiblePageIndices();
+  const pool = visIdxs.length ? visIdxs : state.pages.map((_, i) => i);
+  const nonEmptyPool = pool.filter(i => !isPageEmpty(state.pages[i]));
+  const pickPool = nonEmptyPool.length ? nonEmptyPool : pool;
+  // 优先找第一张「有答题区、未审且未被他人锁定」的可见试卷，避免一进来落到背面空页或与他人撞车
+  let startIdx = pickPool.find(i => {
+    const p = state.pages[i];
     const lk = state.locks[p.id];
     const lockedOther = lk && lk.client_id !== CLIENT_ID;
     return !isPageDone(p) && !lockedOther;
   });
-  if (startIdx < 0) startIdx = state.pages.findIndex(p => !isPageDone(p));
-  if (startIdx < 0) startIdx = 0;
+  if (startIdx === undefined) startIdx = pickPool.find(i => !isPageDone(state.pages[i]));
+  if (startIdx === undefined) startIdx = pickPool.length ? pickPool[0] : 0;
   syncRightSidebarVisibility(true);
   await openPage(startIdx, true, true);
+}
+
+function isPageEmpty(p) {
+  if (!p) return true;
+  return getPageItems(p).length === 0;
+}
+
+function isPageManuallyEdited(p) {
+  if (!p) return false;
+  const fbItems = state.feedback.items || {};
+  const pRec = fbItems[p.id];
+  if (pRec && Array.isArray(pRec.boxes) && pRec.boxes.length > 0 && pRec.boxes_modified) return true;
+  const items = getPageItems(p);
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (p === currentPage() && state.itemEdits[it.id]) return true;
+    const rec = fbItems[it.id];
+    if (rec && (rec.label === "已订正" || rec.correction || rec.answer !== undefined || (rec.answers_override && Object.keys(rec.answers_override).length > 0))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getVisiblePageIndices() {
+  const mode = state.pageFilter || "all";
+  const out = [];
+  state.pages.forEach((p, idx) => {
+    const empty = isPageEmpty(p);
+    const done = isPageDone(p);
+    if (mode === "non_empty" && empty) return;
+    if (mode === "empty" && !empty) return;
+    if (mode === "todo" && done) return;
+    out.push(idx);
+  });
+  return out;
+}
+
+function findAdjacentVisiblePageIdx(dir) {
+  const vis = getVisiblePageIndices();
+  if (!vis.length) return -1;
+  const pos = vis.indexOf(state.pageIdx);
+  if (pos >= 0) {
+    const nxt = pos + (dir > 0 ? 1 : -1);
+    return (nxt >= 0 && nxt < vis.length) ? vis[nxt] : -1;
+  }
+  // 当前页不在筛选集内时，找指定方向上最近的可见页
+  if (dir > 0) {
+    const found = vis.find(i => i > state.pageIdx);
+    return found !== undefined ? found : -1;
+  }
+  for (let k = vis.length - 1; k >= 0; k--) {
+    if (vis[k] < state.pageIdx) return vis[k];
+  }
+  return -1;
+}
+
+async function openAdjacentVisiblePage(dir) {
+  const targetIdx = findAdjacentVisiblePageIdx(dir);
+  if (targetIdx < 0) {
+    toast(dir > 0 ? "已是当前列表最后一张" : "已是当前列表第一张", 1400);
+    return;
+  }
+  await openPage(targetIdx);
+}
+
+function setPageFilter(mode, showTip = false) {
+  const valid = ["all", "non_empty", "empty", "todo"];
+  state.pageFilter = valid.includes(mode) ? mode : "all";
+  try { localStorage.setItem("reviewPageFilter", state.pageFilter); } catch {}
+  updateTopbar();
+  renderLeftList();
+  const vis = getVisiblePageIndices();
+  if (vis.length > 0 && !vis.includes(state.pageIdx)) {
+    const dirty = state.boxesModified || state.itemsModified || Object.keys(state.itemEdits).length > 0;
+    if (!dirty) openPage(vis[0], true, false);
+  }
+  if (showTip) {
+    const labelMap = {
+      all: "显示全部页面",
+      non_empty: "已隐藏无答题区页（背面）",
+      empty: "仅显示无答题区页",
+      todo: "仅显示未审页面",
+    };
+    toast(labelMap[state.pageFilter] || "已更新筛选", 1500);
+  }
+}
+
+function setShowGradingColors(on, showTip = false) {
+  state.showGradingColors = Boolean(on);
+  try { localStorage.setItem("reviewShowGradingColors", state.showGradingColors ? "1" : "0"); } catch {}
+  if ($("chkGradingColors")) $("chkGradingColors").checked = state.showGradingColors;
+  if ($("sfChkGradingColors")) $("sfChkGradingColors").checked = state.showGradingColors;
+  updateTopbar();
+  renderLeftList();
+  renderRightPanel();
+  draw();
+  if (showTip) {
+    toast(state.showGradingColors ? "已开启判分对错颜色（绿对 / 红错 / 橙多选半对）" : "已关闭判分颜色（恢复纯核对模式柔和色）", 1800);
+  }
+}
+
+async function markAllEmptyPagesDone() {
+  const targets = state.pages.filter(p => isPageEmpty(p) && !isPageDone(p));
+  if (!targets.length) {
+    toast("没有待审的无答题区页", 1500);
+    return;
+  }
+  const btn = $("btnMarkEmptyDone");
+  if (btn) btn.disabled = true;
+  let okCnt = 0;
+  try {
+    for (const pg of targets) {
+      const res = await api("/api/submit-page", {
+        page_id: pg.id,
+        reviewer: REVIEWER || "成员",
+        client_id: CLIENT_ID,
+        page_status: "已确认",
+        boxes: getPageBoxes(pg),
+        boxes_modified: false,
+        items: getRawPageItems(pg),
+        items_modified: false,
+        sync_log: false,
+        item_edits: {},
+      });
+      if (res.feedback) state.feedback = res.feedback;
+      if (res.locks) state.locks = res.locks;
+      okCnt += 1;
+    }
+    updateTopbar();
+    renderLeftList();
+    toast(`已将 ${okCnt} 张无答题区页批量标为已审`, 2100);
+  } catch (err) {
+    toast("批量标已审失败：" + err.message, 3000);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function openPage(idx, skipDirtyWarn = false, skipLockWarn = false) {
@@ -116,6 +261,7 @@ async function openPage(idx, skipDirtyWarn = false, skipLockWarn = false) {
   state.subboxTarget = null;
   state.lowConfCursor = -1;
   state.focusedLowConf = null;
+  state.lowConfDiag = null;
   updateSubboxHudUI();
 
   if (!isMirror) {
@@ -146,35 +292,57 @@ function loadPageImage(p) {
 
 function updateTopbar() {
   const p = currentPage();
-  $("topPageTitle").textContent = p ? `${state.pageIdx + 1}/${state.pages.length} · ${p.name}` : "无试卷";
-  $("leftSummary").textContent = `${state.pages.filter(isPageDone).length}/${state.pages.length}`;
-  $("btnPrev").disabled = state.pageIdx <= 0;
-  $("btnPrev").innerHTML = `${uiIcon("arrowLeft")}<span>上一张 (${escHtml(primaryKeyLabel("prevPage"))})</span>`;
-  const isIter = state.workMode === "iteration";
+  const visIdxs = getVisiblePageIndices();
+  const visDone = visIdxs.filter(i => isPageDone(state.pages[i])).length;
+  const totalCnt = state.pages.length;
+  const emptyCnt = state.pages.filter(isPageEmpty).length;
+  const nonEmptyCnt = totalCnt - emptyCnt;
+  const todoCnt = state.pages.filter(pg => !isPageDone(pg)).length;
+  const emptyTodoCnt = state.pages.filter(pg => isPageEmpty(pg) && !isPageDone(pg)).length;
+
+  $("topPageTitle").textContent = p ? `${state.pageIdx + 1}/${totalCnt} · ${p.name}` : "无试卷";
+  const sumEl = $("leftSummary");
+  if (sumEl) {
+    sumEl.textContent = `${visDone}/${visIdxs.length}`;
+    sumEl.title = state.pageFilter !== "all"
+      ? `当前筛选范围已审 ${visDone}/${visIdxs.length}（整批共 ${totalCnt} 页，含 ${emptyCnt} 页无答题区）`
+      : `整批已审 ${visDone}/${totalCnt} 页（含 ${emptyCnt} 页无答题区）`;
+  }
+  const hasPrevVis = findAdjacentVisiblePageIdx(-1) >= 0;
+  const hasNextVis = findAdjacentVisiblePageIdx(1) >= 0;
+  const prevOnlyKey = primaryKeyLabel("prevPageOnly");
+  const prevSubKey = primaryKeyLabel("prevSubmit");
+  const nextOnlyKey = primaryKeyLabel("nextPageOnly");
   const nextKey = primaryKeyLabel("nextSubmit");
+
+  $("btnPrev").disabled = !hasPrevVis;
+  $("btnPrev").innerHTML = `${uiIcon("arrowLeft")}<span>上一张 (${escHtml(prevOnlyKey)})</span>`;
+  $("btnPrev").title = `仅切到上一张不保存（${prevOnlyKey}）；按 ${prevSubKey} 保存并切上一张`;
+
+  const isIter = state.workMode === "iteration";
   const submitBtn = $("btnSubmitNext");
   submitBtn.innerHTML = isIter
     ? `${uiIcon("layers")}<span>确认并回流训练 (${escHtml(nextKey)})</span>`
-    : (state.pageIdx < state.pages.length - 1
+    : (hasNextVis
         ? `${uiIcon("check")}<span>确认并下一张 (${escHtml(nextKey)})</span>`
         : `${uiIcon("check")}<span>确认并保存 (${escHtml(nextKey)})</span>`);
   if (typeof bindRevHoverTip === "function") {
     bindRevHoverTip(submitBtn, () => (state.workMode === "iteration"
       ? {
           title: "确认并回流训练库",
-          badge: "非临时生效",
+          badge: `${nextKey}/${prevSubKey} 保存切页`,
           color: "#2563eb",
           dot: true,
           placement: "below",
-          body: "修改的框不再只是临时生效：会保存本页结果，并自动创建/写入 data/m1、data/m2、data/m3 训练文件夹（含整页图、区域裁图与标注日志），随后自动跳至下一张。",
+          body: `修改的框会写入 data/m1、data/m2、data/m3 训练库并跳至下一张。按 ${prevSubKey} 保存并切上一张，按 ${prevOnlyKey}/${nextOnlyKey} 仅切页不保存。`,
         }
       : {
           title: "确认并保存本页",
-          badge: "仅本批生效",
-          color: "#15803d",
+          badge: `${nextKey}/${prevSubKey} 保存切页`,
+          color: "#9c723b",
           dot: true,
           placement: "below",
-          body: "保存本页判分、改字与临时调框结果并跳至下一张，不会写入训练库或新建训练目录。",
+          body: `保存本页判分、改字与临时调框并跳至下一张（不会写训练库）。按 ${prevSubKey} 保存并切上一张，按 ${prevOnlyKey}/${nextOnlyKey} 仅浏览不保存。`,
         }));
   }
   $("btnModeEdit").innerHTML = `${uiIcon("crop")}<span>调框 (${escHtml(primaryKeyLabel("toggleMode"))})</span>`;
@@ -208,6 +376,7 @@ function updateTopbar() {
     swLbl.textContent = isIter ? "切回改卷模式（关闭回流）" : "切换到模型迭代模式";
   }
   document.body.dataset.work = isIter ? "iteration" : "grading";
+  const hasSchema = Boolean(state.grading && state.grading.has_schema);
   const sp = $("topScorePill");
   if (sp) {
     if (pgGrade && pgGrade.has_schema) {
@@ -220,7 +389,52 @@ function updateTopbar() {
     }
   }
   const csvBtn = $("btnExportCsv");
-  if (csvBtn) csvBtn.style.display = (state.grading && state.grading.has_schema) ? "" : "none";
+  if (csvBtn) csvBtn.style.display = hasSchema ? "" : "none";
+
+  // 同步判分颜色开关（无答案时置灰说明）
+  const rowMoreGc = $("rowChkGradingColors");
+  if (rowMoreGc) rowMoreGc.style.display = hasSchema ? "" : "none";
+  if ($("chkGradingColors")) $("chkGradingColors").checked = state.showGradingColors;
+  const sfRowGc = $("sfRowGradingColors");
+  if (sfRowGc) sfRowGc.classList.toggle("disabled", !hasSchema);
+  if ($("sfChkGradingColors")) $("sfChkGradingColors").checked = state.showGradingColors;
+  if ($("sfChkConf")) $("sfChkConf").checked = state.showConf;
+
+  // 同步漏斗筛选器状态与计数
+  if ($("sfCntAll")) $("sfCntAll").textContent = String(totalCnt);
+  if ($("sfCntNonEmpty")) $("sfCntNonEmpty").textContent = String(nonEmptyCnt);
+  if ($("sfCntEmpty")) $("sfCntEmpty").textContent = String(emptyCnt);
+  if ($("sfCntTodo")) $("sfCntTodo").textContent = String(todoCnt);
+  const scopeNames = { all: "全部", non_empty: "已隐藏背面", empty: "仅空页", todo: "仅未审" };
+  if ($("sfScopeHint")) $("sfScopeHint").textContent = scopeNames[state.pageFilter] || "全部";
+  const radioList = $("sfRadioList");
+  if (radioList) {
+    radioList.querySelectorAll(".sf-opt").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.filter === state.pageFilter);
+    });
+  }
+  const filterBtn = $("btnLeftFilter");
+  if (filterBtn) {
+    const anyActive = state.pageFilter !== "all" || state.showConf || (hasSchema && !state.showGradingColors);
+    filterBtn.classList.toggle("active", anyActive);
+  }
+  const chip = $("sideFilterChip");
+  const chipTxt = $("sideFilterChipText");
+  if (chip && chipTxt) {
+    const showChip = state.pageFilter !== "all";
+    chip.classList.toggle("show", showChip);
+    if (showChip) {
+      chipTxt.textContent = `${scopeNames[state.pageFilter]}（${visIdxs.length}/${totalCnt}页）`;
+    }
+  }
+  const markBtn = $("btnMarkEmptyDone");
+  const markSep = $("sfEmptyActionSep");
+  if (markBtn && markSep) {
+    const showMark = emptyTodoCnt > 0;
+    markBtn.style.display = showMark ? "" : "none";
+    markSep.style.display = showMark ? "" : "none";
+    if (showMark) markBtn.textContent = `将全部无答题区页标为已审 (${emptyTodoCnt}页)`;
+  }
 
   // 未匹配大题号 M3 填空框：改卷看分默认隐藏并给轻提示；迭代模式默认显示并支持一键清理
   const umBtn = $("btnUnmatchedFills");
@@ -255,22 +469,9 @@ function updateTopbar() {
   }
   $("canvasHint").textContent = state.mode === "edit"
     ? `左键长按拖画新框 · 单击选中后缩放/移动 · 右键删框 · ${primaryKeyLabel("recognizeBox")} 识别选中框 · Ctrl+Z 撤销`
-    : `滑过框预览 · 点框固定改字 · 单击胶囊编辑 · 双击单空重识 · Alt 透视 · ${primaryKeyLabel("toggleMode")} 调框`;
-  const confBtnLeft = $("btnToggleConfLeft");
-  if (confBtnLeft) {
-    confBtnLeft.classList.toggle("active", Boolean(state.showConf));
-    confBtnLeft.setAttribute("aria-pressed", state.showConf ? "true" : "false");
-    if (typeof bindRevHoverTip === "function") {
-      bindRevHoverTip(confBtnLeft, () => ({
-        title: state.showConf ? "置信度与低置提醒 · 已开启" : "置信度与低置提醒 · 已隐藏",
-        badge: state.showConf ? "点击关闭" : "点击开启",
-        color: state.showConf ? "#d97706" : "#64748b",
-        dot: true,
-        placement: "below",
-        body: "改卷与迭代模式下默认隐藏：关闭时屏蔽所有低置信度橙色框、左侧待审页低置徽标、顶栏低置按钮及框上百分比，保持卷面清爽；需要排查时再点击开启。",
-      }));
-    }
-  }
+    : (state.showConf
+        ? `滑过预览 · 点框固定 · 右键低置框看环节并信任 · ${prevSubKey}/${nextKey} 保存切页 · ${prevOnlyKey}/${nextOnlyKey} 仅切页`
+        : `滑过预览 · 点框固定 · 单击改字 · 双击重识 · ${prevSubKey}/${nextKey} 保存切页 · ${prevOnlyKey}/${nextOnlyKey} 仅切页`);
   updateWorkloadBar();
   updateLowConfButton();
   updateLiveRunBanner();
@@ -283,9 +484,11 @@ function setShowConf(on, showTipToast = false) {
     try { localStorage.setItem("reviewShowConf", state.showConf ? "1" : "0"); } catch {}
   }
   if ($("chkConf")) $("chkConf").checked = state.showConf;
+  if ($("sfChkConf")) $("sfChkConf").checked = state.showConf;
   document.body.classList.toggle("show-conf", state.showConf);
   if (!state.showConf) {
     state.focusedLowConf = null;
+    state.lowConfDiag = null;
     state.lowConfCursor = -1;
   }
   updateTopbar();
@@ -483,25 +686,48 @@ function escHtml(s) {
 function renderLeftList() {
   const list = $("pageList");
   list.innerHTML = "";
-  state.pages.forEach((p, idx) => {
+  const visIdxs = getVisiblePageIndices();
+  if (!visIdxs.length) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "ov-empty";
+    emptyEl.style.margin = "8px 4px";
+    emptyEl.innerHTML = `<div>当前筛选下暂无试卷</div><button type="button" id="btnEmptyShowAll" style="margin-top:8px;">显示全部页面</button>`;
+    emptyEl.querySelector("#btnEmptyShowAll").onclick = () => setPageFilter("all", false);
+    list.appendChild(emptyEl);
+    return;
+  }
+  visIdxs.forEach(idx => {
+    const p = state.pages[idx];
     const done = isPageDone(p);
+    const empty = isPageEmpty(p);
+    const edited = isPageManuallyEdited(p);
     const doneRec = (state.feedback.items || {})[p.id] || null;
     const lowCnt = countPageLowConf(p);
     const itemsCnt = getPageItems(p).length;
     const lk = state.locks[p.id];
     const lockedOther = lk && lk.client_id !== CLIENT_ID;
     const lockedMine = lk && lk.client_id === CLIENT_ID;
+    const pgGrade = getPageGrading(p);
 
     const row = document.createElement("div");
-    row.className = "page-row" + (idx === state.pageIdx ? " active" : "");
+    row.className = "page-row" + (idx === state.pageIdx ? " active" : "") + (empty ? " empty-page" : "");
+    row.dataset.pageIdx = String(idx);
     row.onclick = () => openPage(idx);
 
     const shortName = p.name.length > 15 ? p.name.slice(-13) : p.name;
-    let badgeHtml = done
-      ? `<span class="badge badge-done">${uiIcon("check", "ui-ico-xs")}<span>已审</span></span>`
-      : `<span class="badge badge-todo">待审</span>`;
-    if (lockedOther) badgeHtml = `<span class="badge badge-lock" title="${escHtml(lk.user)} 正在审阅此页">${uiIcon("lock", "ui-ico-xs")}<span>${escHtml(lk.user)}</span></span>`;
-    else if (lockedMine && idx === state.pageIdx && !done) badgeHtml = `<span class="badge badge-active">${uiIcon("pen", "ui-ico-xs")}<span>审阅中</span></span>`;
+    // 严格互斥的右侧单状态标签：他人锁定 > 审阅中 > 已审 > 空页 > 待审
+    let badgeHtml;
+    if (lockedOther) {
+      badgeHtml = `<span class="badge badge-lock" title="${escHtml(lk.user)} 正在审阅此页">${uiIcon("lock", "ui-ico-xs")}<span>${escHtml(lk.user)}</span></span>`;
+    } else if (lockedMine && idx === state.pageIdx && !done) {
+      badgeHtml = `<span class="badge badge-active">${uiIcon("pen", "ui-ico-xs")}<span>审阅中</span></span>`;
+    } else if (done) {
+      badgeHtml = `<span class="badge badge-done">${uiIcon("check", "ui-ico-xs")}<span>已审</span></span>`;
+    } else if (empty) {
+      badgeHtml = `<span class="badge badge-empty" title="未检测到答题区（如试卷背面或空白页）">空页</span>`;
+    } else {
+      badgeHtml = `<span class="badge badge-todo">待审</span>`;
+    }
 
     const subParts = [itemsCnt > 0 ? `${itemsCnt}题` : "无答题区"];
     if (done && doneRec && doneRec.reviewer) subParts.push(`${doneRec.reviewer}审`);
@@ -513,8 +739,22 @@ function renderLeftList() {
       </div>
       ${badgeHtml}
     `;
+    const subEl = row.querySelector(".page-row-sub");
+    if (!empty && pgGrade && pgGrade.has_schema && pgGrade.summary && pgGrade.summary.total_possible > 0) {
+      const scEl = document.createElement("span");
+      scEl.className = "page-score-tag";
+      scEl.textContent = `${fmtScoreNum(pgGrade.summary.total_earned)}/${fmtScoreNum(pgGrade.summary.total_possible)}`;
+      scEl.title = `当前页得分 ${scEl.textContent} 分`;
+      subEl.appendChild(scEl);
+    }
+    if (edited) {
+      const edEl = document.createElement("span");
+      edEl.className = "page-edited-tag";
+      edEl.textContent = "已改";
+      edEl.title = "本页包含人工订正记录";
+      subEl.appendChild(edEl);
+    }
     if (state.showConf && !done && lowCnt > 0) {
-      const subEl = row.querySelector(".page-row-sub");
       const pill = document.createElement("span");
       pill.className = "lowconf-pill-btn";
       pill.innerHTML = `${uiIcon("alert", "ui-ico-xs")}<span>${lowCnt}低置</span>`;

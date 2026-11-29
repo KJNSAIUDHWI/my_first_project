@@ -54,15 +54,15 @@ $("btnResetKb").onclick = () => {
 const TOUR_STEPS = [
   {
     selector: "#sidebarLeft",
-    title: "试卷列表与审阅进度",
-    desc: "左侧展示整批试卷的审阅进度。多人协同审阅时会自动标出谁正在看哪一张；左下角小按钮可按需开关置信度显示（默认隐藏以保持卷面清爽）。",
+    title: "试卷列表、漏斗筛选与进度",
+    desc: "左侧展示整批试卷的审核状态与分数。点顶部<b>漏斗图标</b>可隐藏无答题区背面页、只看未审页、一键批量标空页已审，或按需开启低置信度提醒与判分对错配色。",
     onEnter: () => { $("sidebarLeft").classList.remove("collapsed"); setTimeout(resizeCanvas, 210); },
     delay: 240,
   },
   {
     selector: "#canvasHost",
-    title: "核对原卷与快捷改字",
-    desc: "滑过任意题框自动聚焦当前框与答案气泡，<b>点击题框可固定气泡</b>再从容改字；单击选择题胶囊直接改选项，双击单空重识，按住 <kbd>Alt</kbd> 透视原图。",
+    title: "核对原卷、改字与低置诊断",
+    desc: "滑过题框自动提饱和聚焦并弹出气泡，<b>点框固定</b>后再按行按空改字或 0/1 改判；开启低置信度后<b>右键低置框</b>可直查出错环节并一键信任，按住 <kbd>Alt</kbd> 透视原图。",
     onEnter: () => { if (state.mode !== "view") setMode("view"); },
   },
   {
@@ -76,7 +76,7 @@ const TOUR_STEPS = [
     selector: "#btnFillDisplayMode",
     fallbackSelector: "#topPageTitle",
     title: "右侧答案总览栏（按需展开）",
-    desc: "默认聚焦原卷卷面；点这里可随时展开或收起右侧全页答案清单，方便集中核对选择题和所有填空大题。",
+    desc: "默认聚焦原卷卷面；点这里可随时展开或收起右侧全页答案清单，方便集中核对选择题和所有按行排列的填空大题。",
     onEnter: () => { if (state.mode !== "view") setMode("view"); },
     tryLabel: "切换右侧总览看看",
     onTry: () => { $("btnFillDisplayMode").click(); },
@@ -85,20 +85,20 @@ const TOUR_STEPS = [
     selector: "#btnMoreMenu",
     fallbackSelector: "#topPageTitle",
     title: "更多选项与自定义快捷键",
-    desc: "点「更多」可按需开启置信度提醒、隐藏叠加层、自定义所有主/副快捷键，或随时重播本引导。",
+    desc: "点「更多」可切换判分对错颜色、低置信度提醒、改卷/迭代模式、自定义所有主/副快捷键，或随时重播本引导。",
     tryLabel: "打开键位设置",
     onTry: () => { $("btnKeybinds").click(); },
   },
   {
     selector: "#btnSubmitNext",
-    title: "保存并切下一张 (D)",
-    desc: "本页核对无误后，点这里（或按 <kbd>D</kbd>）保存改动，系统会自动切到下一张尚未被他人占用的未审试卷。",
+    title: "保存切页 (A/D) 与仅浏览 (←/→)",
+    desc: "按 <kbd>D</kbd> 保存并切下一张，按 <kbd>A</kbd> 保存并切上一张；按 <kbd>←</kbd> / <kbd>→</kbd> 仅切页浏览而不保存，且均自动遵循左侧漏斗筛选结果跳过背面空页。",
   },
 ];
 
 function startTour() {
   if (!window.AppTour) return;
-  const accent = state.workMode === "iteration" ? "#2563EB" : "#0F766E";
+  const accent = state.workMode === "iteration" ? "#2563EB" : "#9C723B";
   window.AppTour.start(TOUR_STEPS, { theme: "light", accent });
 }
 function endTour() {
@@ -108,12 +108,64 @@ function endTour() {
 /* ==================== 控件与全局键盘绑定 ==================== */
 $("btnMoreMenu").onclick = (e) => {
   e.stopPropagation();
+  const lm = $("leftFilterMenu");
+  if (lm) lm.classList.remove("open");
   $("moreMenu").classList.toggle("open");
 };
+if ($("btnLeftFilter")) {
+  $("btnLeftFilter").onclick = (e) => {
+    e.stopPropagation();
+    const mm = $("moreMenu");
+    if (mm) mm.classList.remove("open");
+    const lm = $("leftFilterMenu");
+    if (lm) {
+      const next = !lm.classList.contains("open");
+      lm.classList.toggle("open", next);
+      $("btnLeftFilter").setAttribute("aria-expanded", next ? "true" : "false");
+    }
+  };
+}
+if ($("leftFilterMenu")) {
+  $("leftFilterMenu").onclick = (e) => e.stopPropagation();
+}
+if ($("sfRadioList")) {
+  $("sfRadioList").querySelectorAll(".sf-opt").forEach(btn => {
+    btn.onclick = () => {
+      setPageFilter(btn.dataset.filter || "all", true);
+      const lm = $("leftFilterMenu");
+      if (lm) lm.classList.remove("open");
+      if ($("btnLeftFilter")) $("btnLeftFilter").setAttribute("aria-expanded", "false");
+    };
+  });
+}
+if ($("btnResetLeftFilter")) {
+  $("btnResetLeftFilter").onclick = () => setPageFilter("all", false);
+}
+if ($("sfChkConf")) {
+  $("sfChkConf").onchange = (ev) => setShowConf(ev.target.checked, true);
+}
+if ($("chkGradingColors")) {
+  $("chkGradingColors").onchange = (ev) => setShowGradingColors(ev.target.checked, true);
+}
+if ($("sfChkGradingColors")) {
+  $("sfChkGradingColors").onchange = (ev) => setShowGradingColors(ev.target.checked, true);
+}
+if ($("btnMarkEmptyDone")) {
+  $("btnMarkEmptyDone").onclick = () => {
+    const lm = $("leftFilterMenu");
+    if (lm) lm.classList.remove("open");
+    markAllEmptyPagesDone();
+  };
+}
 document.addEventListener("click", (e) => {
   const m = $("moreMenu");
   if (m && m.classList.contains("open") && !e.target.closest(".more-wrap")) {
     m.classList.remove("open");
+  }
+  const lm = $("leftFilterMenu");
+  if (lm && lm.classList.contains("open") && !e.target.closest(".side-filter-wrap")) {
+    lm.classList.remove("open");
+    if ($("btnLeftFilter")) $("btnLeftFilter").setAttribute("aria-expanded", "false");
   }
 });
 $("btnLowConf").onclick = () => jumpNextLowConf();
@@ -128,13 +180,12 @@ $("btnKeybinds").onclick = () => {
 };
 $("btnModeView").onclick = () => setMode("view");
 $("btnModeEdit").onclick = () => setMode("edit");
-$("btnPrev").onclick = () => openPage(state.pageIdx - 1);
-$("btnSubmitNext").onclick = () => submitCurrentPage(true);
+$("btnPrev").onclick = () => openAdjacentVisiblePage(-1);
+$("btnSubmitNext").onclick = () => submitCurrentPage(1);
 $("btnFit").onclick = () => { fitCanvas(); draw(); };
 $("btnZoomIn").onclick = () => { state.scale = Math.min(8, state.scale * 1.2); $("zoomLabel").textContent = Math.round(state.scale * 100) + "%"; draw(); };
 $("btnZoomOut").onclick = () => { state.scale = Math.max(0.08, state.scale / 1.2); $("zoomLabel").textContent = Math.round(state.scale * 100) + "%"; draw(); };
 $("chkConf").onchange = (ev) => setShowConf(ev.target.checked, true);
-if ($("btnToggleConfLeft")) $("btnToggleConfLeft").onclick = () => setShowConf(!state.showConf, true);
 $("chkOverlay").onchange = (ev) => { state.showOverlay = ev.target.checked; fitCanvas(); draw(); };
 $("btnFillDisplayMode").onclick = () => {
   state.fillDisplayMode = state.fillDisplayMode === "hover" ? "margin" : "hover";
@@ -189,7 +240,9 @@ window.addEventListener("keydown", (ev) => {
   }
 
   const tag = (ev.target && ev.target.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  const inpType = (ev.target && ev.target.type || "").toLowerCase();
+  const isTextInput = tag === "textarea" || tag === "select" || (tag === "input" && inpType !== "checkbox" && inpType !== "radio" && inpType !== "button");
+  if (isTextInput) return;
 
   // 按住 Alt 临时透视隐藏答案浮层
   if (ev.key === "Alt") {
@@ -206,6 +259,13 @@ window.addEventListener("keydown", (ev) => {
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
 
   if (ev.key === "Escape") {
+    const lm = $("leftFilterMenu");
+    if (lm && lm.classList.contains("open")) {
+      lm.classList.remove("open");
+      if ($("btnLeftFilter")) $("btnLeftFilter").setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (state.lowConfDiag) { state.lowConfDiag = null; draw(); return; }
     if (state.subboxTarget) { cancelSubboxReOcr(); return; }
     if (state.multiSelect) { state.multiSelect = null; updateMultiBlankBarUI(); refreshOverviewPanel(); draw(); return; }
     if (state.inlineBlankEdit || state.inlineChipEdit) {
@@ -215,7 +275,7 @@ window.addEventListener("keydown", (ev) => {
       draw();
       return;
     }
-    if (tourIdx >= 0) { endTour(); return; }
+    if (window.AppTour && window.AppTour.isActive()) { endTour(); return; }
     if (state.mode === "edit" && state.selectedBoxIdx >= 0) {
       state.selectedBoxIdx = -1;
       renderRightPanel();
@@ -244,8 +304,10 @@ window.addEventListener("keydown", (ev) => {
     if (it) enterSubboxReOcr(it, state.multiSelect.slots);
     return;
   }
-  if (matchActionKey("nextSubmit", k)) { ev.preventDefault(); submitCurrentPage(true); }
-  else if (matchActionKey("prevPage", k)) { ev.preventDefault(); openPage(state.pageIdx - 1); }
+  if (matchActionKey("nextSubmit", k)) { ev.preventDefault(); submitCurrentPage(1); }
+  else if (matchActionKey("prevSubmit", k)) { ev.preventDefault(); submitCurrentPage(-1); }
+  else if (matchActionKey("nextPageOnly", k)) { ev.preventDefault(); openAdjacentVisiblePage(1); }
+  else if (matchActionKey("prevPageOnly", k)) { ev.preventDefault(); openAdjacentVisiblePage(-1); }
   else if (matchActionKey("toggleMode", k)) { ev.preventDefault(); setMode(state.mode === "edit" ? "view" : "edit"); }
   else if (matchActionKey("fitCanvas", k)) { ev.preventDefault(); state.focusedLowConf = null; fitCanvas(); draw(); }
   else if (matchActionKey("toggleAns", k)) {
@@ -312,9 +374,8 @@ async function pollLive() {
       await hotReloadResults(false);
     } else if (locksChanged || nextRev !== prevRev) {
       renderLeftList();
-      updateWorkloadBar();
+      updateTopbar();
       if (nextRev !== prevRev) refreshOverviewPanel();
-      $("leftSummary").textContent = `${state.pages.filter(isPageDone).length}/${state.pages.length}`;
     }
   } catch {}
 }

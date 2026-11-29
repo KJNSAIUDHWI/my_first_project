@@ -290,6 +290,8 @@ class ReviewCrudMixin:
                 st = str(status or 'auto').strip().lower()
                 if st not in ('correct', 'partial', 'wrong', 'auto'):
                     raise ValueError(f'无效判分状态：{st}')
+                if item.get('kind') == 'fill' and st == 'partial':
+                    raise ValueError('填空题单空仅支持对/错（0/1），半对仅适用于多选题')
                 state = self.read()
                 prev = dict(state['items'].get(item_id) or {}) if isinstance(state['items'].get(item_id), dict) else {}
                 mj = dict(prev.get('manual_judges') or {}) if isinstance(prev.get('manual_judges'), dict) else {}

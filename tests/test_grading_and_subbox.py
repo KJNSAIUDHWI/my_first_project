@@ -186,6 +186,11 @@ class TestExamSchemaAndGrading(unittest.TestCase):
         self.assertIn("张三", csv_txt)
         self.assertIn("11", csv_txt)
 
+        # 多级小题号与无小题号混合排序回归（防止 str/int TypeError）
+        from engine.schema_io import _sub_sort_key
+        mixed_subs = sorted(["无小题号", "2", "1.2", "1", "1.1", "甲"], key=_sub_sort_key)
+        self.assertEqual(mixed_subs, ["1", "1.1", "1.2", "2", "甲", "无小题号"])
+
     def test_answer_pdf_extract_and_vlm_fallback_parser(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -399,12 +404,17 @@ class TestReviewSubboxAndUnmatchedAPI(unittest.TestCase):
                 # 全页此时 1(4分)+9(3分)+14三空(6分) = 13 分
                 self.assertEqual(r_m["grading"]["pages"][0]["summary"]["total_earned"], 13.0)
 
-                # 6) 人工改判单个空位
+                # 6) 人工改判单个空位（填空严格 0/1，拒绝 partial）
                 st_j, r_j = _http_json(f"{base}/api/review/judge-blank", "POST", {
                     "page_id": "p000", "item_id": "p000_002", "slot": "1:2", "status": "wrong",
                 }, headers=cli_hdr)
                 self.assertEqual(st_j, 200)
                 self.assertEqual(r_j["grading"]["pages"][0]["summary"]["total_earned"], 11.0)
+                st_jp, r_jp = _http_json(f"{base}/api/review/judge-blank", "POST", {
+                    "page_id": "p000", "item_id": "p000_002", "slot": "1:2", "status": "partial",
+                }, headers=cli_hdr)
+                self.assertEqual(st_jp, 400)
+                self.assertIn("仅支持", r_jp.get("error", ""))
 
                 # 7) 一键清理未匹配大题号 M3 填空框（含备份且不误删正常框）
                 st_p, r_p = _http_json(f"{base}/api/review/purge-unmatched-fills", "POST", {

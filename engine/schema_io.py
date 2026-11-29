@@ -286,9 +286,10 @@ def summarize_schema(schema: dict | None) -> dict:
 
 
 def _sub_sort_key(sub: str) -> tuple:
-    if sub == '无小题号':
-        return (9999, 0, sub)
-    parts = re.findall(r'\d+', str(sub))
+    s = str(sub or '')
+    if s == '无小题号':
+        return (9999, (), s)
+    parts = re.findall(r'\d+', s)
     if parts:
-        return (0, *[int(x) for x in parts[:3]], str(sub))
-    return (1, 0, str(sub))
+        return (0, tuple(int(x) for x in parts[:4]), s)
+    return (1, (), s)

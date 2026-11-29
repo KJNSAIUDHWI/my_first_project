@@ -370,6 +370,7 @@ function renderRightPanel() {
 
   // 看答案模式：右侧停靠「整页答案总览栏」（按题号升序整齐排列，零几何 if/else、双向联动定位）
   const pgGrade = getPageGrading(p);
+  const gradingOn = isGradingColorsActive(pgGrade);
   const allFills = getPageItems(p)
     .filter(it => {
       if (it.kind !== "fill" || !shouldShowFillInView(it)) return false;
@@ -384,7 +385,7 @@ function renderRightPanel() {
   const hasWrongOrPending = (it) => {
     const itG = pgGrade && pgGrade.items ? pgGrade.items[it.id] : null;
     if (!itG || !itG.blanks) return false;
-    return Object.values(itG.blanks).some(bg => bg && ["wrong", "partial", "pending"].includes(bg.status));
+    return Object.values(itG.blanks).some(bg => bg && ["wrong", "pending"].includes(normalizeFillBlankStatus(bg.status)));
   };
 
   const cntAll = allFills.length;
@@ -482,11 +483,10 @@ function renderRightPanel() {
       qBadge.className = "margin-qno";
       qBadge.textContent = `第 ${qno} 题`;
       leftInfo.appendChild(qBadge);
-      if (itG) {
+      if (gradingOn && itG) {
         const sc = document.createElement("span");
-        const full = Number(itG.earned) >= Number(itG.possible) && Number(itG.possible) > 0;
-        const zero = Number(itG.earned) <= 0;
-        sc.className = "ov-score-tag " + (full ? "full" : (zero ? "zero" : "part"));
+        const fSum = summarizeFillGrade(it, pgGrade);
+        sc.className = "ov-score-tag " + (fSum.state === "correct" ? "full" : (fSum.state === "wrong" ? "zero" : "mixed"));
         sc.textContent = `${fmtScoreNum(itG.earned)}/${fmtScoreNum(itG.possible)}`;
         leftInfo.appendChild(sc);
       } else if (edited) {
@@ -556,10 +556,13 @@ function renderRightPanel() {
         (state.itemEdits[it.id] && state.itemEdits[it.id].answer !== undefined) ||
         (((state.feedback.items || {})[it.id] || {}).answer !== undefined)
       );
-      chip.className = "choice-chip" + ((state.showConf && isLowConfChoice(it)) ? " low-conf" : "") + (edited ? " edited" : "");
+      const cg = (gradingOn && pgGrade && pgGrade.items) ? pgGrade.items[it.id] : null;
+      const gCls = (cg && cg.status) ? ` grade-${cg.status}` : "";
+      chip.className = "choice-chip" + gCls + ((state.showConf && !gCls && isLowConfChoice(it)) ? " low-conf" : "") + (edited ? " edited" : "");
+      const stdTxt = cg ? `标:${cg.standard}` : (choiceConfText(it) || "—");
       chip.innerHTML = `
         <div class="choice-top"><span class="choice-no">${escHtml(it.number || "?")}</span><span class="choice-ans">${escHtml(getChoiceDisplayAnswer(it))}</span></div>
-        <div class="choice-conf">${escHtml(choiceConfText(it) || "—")}</div>
+        <div class="choice-conf" style="${cg ? "display:block;" : ""}">${escHtml(stdTxt)}</div>
       `;
       chip.onclick = () => {
         panToBoxOnCanvas(it.box);

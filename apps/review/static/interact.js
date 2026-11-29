@@ -23,6 +23,11 @@ host.addEventListener("mousedown", (ev) => {
   const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
   const [ix, iy] = screenToImg(sx, sy);
 
+  // 点击画布任意处关闭低置信度诊断弹窗
+  if (state.lowConfDiag && ev.button === 0 && !spaceDown) {
+    state.lowConfDiag = null;
+    draw();
+  }
   // 点击画布空白处关闭原地文字编辑器并取消高亮选中框
   if (state.editingPopItemId && ev.button === 0 && !spaceDown) {
     state.editingPopItemId = null;
@@ -42,12 +47,14 @@ host.addEventListener("mousedown", (ev) => {
   // 右键（全模式兼容）：
   // - 拖动 >= 5px：平移画布（兼容右键拖图习惯）
   // - 调框模式下短按单击（< 5px）落在框上：删除最内层命中的框；落在空白：取消选中
+  // - 看答案模式开启低置信度显示时，短按单击低置框：弹出具体出错环节诊断并支持一键信任
   if (ev.button === 2) {
     ev.preventDefault();
     const hit = state.mode === "edit" ? hitTestAnyBox(ix, iy) : null;
     state.drag = {
       type: "right_pending",
       sx, sy,
+      rawIx: ix, rawIy: iy,
       tx0: state.tx, ty0: state.ty,
       hitIdx: hit ? hit.idx : -1,
     };
@@ -326,7 +333,9 @@ window.addEventListener("mouseup", () => {
       }
     }
   } else if (d.type === "right_pending") {
-    // 右键短按（未拖动 >= 5px）在调框模式：命中框 -> 删框；点空白 -> 取消选中
+    // 右键短按（未拖动 >= 5px）：
+    // - 调框模式：命中框 -> 删框；点空白 -> 取消选中
+    // - 看答案模式且开启低置信度：命中低置信度框 -> 弹出环节诊断与信任选项
     if (state.mode === "edit") {
       if (d.hitIdx >= 0) {
         deleteBoxAt(d.hitIdx);
@@ -335,6 +344,8 @@ window.addEventListener("mouseup", () => {
         renderRightPanel();
         draw();
       }
+    } else if (state.mode === "view" && state.showConf && typeof openLowConfDiagAt === "function") {
+      openLowConfDiagAt(d.sx, d.sy, d.rawIx, d.rawIy);
     }
   } else if (d.type === "draw_pending") {
     // 左键短按（未拖动 >= 5px）：选中命中的最小框（重叠框可再次单击循环切换；点空白取消选中）
@@ -419,9 +430,10 @@ host.addEventListener("mouseleave", (ev) => {
 host.addEventListener("dblclick", () => { if (!state.subboxTarget) { fitCanvas(); draw(); } });
 host.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
-/* ==================== 整页提交 ==================== */
-async function submitCurrentPage(goNext = true) {
+/* ==================== 整页提交（dir=1 保存并下一张，dir=-1 保存并上一张，dir=0 仅保存） ==================== */
+async function submitCurrentPage(navDir = 1) {
   if (state.saving || state.recognizingBusy) return;
+  const dir = navDir === true ? 1 : (navDir === false ? 0 : Number(navDir || 0));
   const p = currentPage();
   if (!p) return;
   const pendingItems = getPageItems(p).filter(it => !it.transcription && (it.status === "等待视觉转录" || it.status === "等待豆包"));
@@ -458,6 +470,7 @@ async function submitCurrentPage(goNext = true) {
     state.itemsModified = false;
     state.itemEdits = {};
     state.focusedLowConf = null;
+    state.lowConfDiag = null;
     updateDirtyBadge();
     renderLeftList();
     updateTopbar();
@@ -472,30 +485,48 @@ async function submitCurrentPage(goNext = true) {
     } else if (hadBoxChange && state.workMode === "grading") {
       syncMsg = "（调框仅本批临时生效，未写入训练库）";
     }
-    if (goNext) {
-      // 多人协作优先通过 /api/claim 自动领取下一张「无人锁定且未审」的试卷，避免撞车
+    if (dir > 0) {
+      // 多人协作优先通过 /api/claim 自动领取下一张「可见且无人锁定且未审」的试卷，避免撞车和踩到已隐藏的背面空页
+      const visSet = new Set(getVisiblePageIndices());
+      const hiddenIds = state.pages.filter((_, i) => !visSet.has(i)).map(x => x.id);
+      const excludeIds = [...new Set([p.id, ...hiddenIds])];
       let nextIdx = -1;
       try {
         const claimRes = await api("/api/claim", {
           client_id: CLIENT_ID,
           user: REVIEWER || "成员",
-          exclude: [p.id],
+          exclude: excludeIds,
         });
         if (claimRes.locks) state.locks = claimRes.locks;
         const claimedPid = claimRes.page_id || claimRes.key;
         if (claimedPid) {
-          nextIdx = state.pages.findIndex(x => x.id === claimedPid);
+          const found = state.pages.findIndex(x => x.id === claimedPid);
+          if (found >= 0 && visSet.has(found)) nextIdx = found;
         }
       } catch {}
+      if (nextIdx < 0) {
+        const adj = findAdjacentVisiblePageIdx(1);
+        if (adj >= 0) {
+          const adjPg = state.pages[adj];
+          const lk = adjPg && state.locks[adjPg.id];
+          if (!lk || lk.client_id === CLIENT_ID) nextIdx = adj;
+        }
+      }
       if (nextIdx >= 0) {
         toast(`已保存 ${p.name}${syncMsg}`, 1700);
         await openPage(nextIdx, true, true);
-      } else if (state.pageIdx < state.pages.length - 1) {
-        toast(`已保存 ${p.name}${syncMsg} · 其余待审页已被他人锁定或已全部审完`, 2400);
+      } else {
+        toast(`已保存 ${p.name}${syncMsg} · 当前筛选范围内已全部审完`, 2400);
         renderRightPanel();
         draw();
+      }
+    } else if (dir < 0) {
+      const prevIdx = findAdjacentVisiblePageIdx(-1);
+      if (prevIdx >= 0) {
+        toast(`已保存 ${p.name}${syncMsg}`, 1700);
+        await openPage(prevIdx, true, false);
       } else {
-        toast(`已保存 ${p.name}${syncMsg} · 本批试卷已全部审完`, 2400);
+        toast(`已保存 ${p.name}${syncMsg} · 已是当前列表第一张`, 2000);
         renderRightPanel();
         draw();
       }
@@ -517,6 +548,7 @@ function setMode(m) {
   state.mode = m;
   state.hoverBoxIdx = -1;
   state.editingPopItemId = null;
+  state.lowConfDiag = null;
   if (m === "edit") {
     state.pinnedItemId = null;
     state.hoverItemId = null;

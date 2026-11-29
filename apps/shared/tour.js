@@ -77,26 +77,30 @@
       .app-tour-root[data-theme="dark"] .app-tour-foot{border-top-color:rgba(148,163,184,.16)}
       .app-tour-hint{font-size:11px;color:#94A3B8}
       .app-tour-actions{display:flex;gap:6px;align-items:center}
-      .app-tour-btn{
+      .app-tour-root button.app-tour-btn{
         cursor:pointer;font:600 12px/1 inherit;padding:6px 11px;border-radius:8px;
         border:1px solid rgba(15,23,42,.16);background:#FFFFFF;color:#334155;
-        transition:background .15s ease,border-color .15s ease,opacity .15s ease;
+        transition:background .15s ease,border-color .15s ease,opacity .15s ease,filter .15s ease;
       }
-      .app-tour-btn:hover:not(:disabled){background:#F8FAFC;border-color:rgba(15,23,42,.3)}
-      .app-tour-btn:disabled{opacity:.38;cursor:default}
-      .app-tour-btn.primary{
+      .app-tour-root button.app-tour-btn:hover:not(:disabled){background:#F8FAFC;border-color:rgba(15,23,42,.3);color:#0F172A}
+      .app-tour-root button.app-tour-btn:disabled{opacity:.38;cursor:default}
+      .app-tour-root button.app-tour-btn.primary{
         background:var(--tour-accent,#2563EB);border-color:var(--tour-accent,#2563EB);color:#FFFFFF;
       }
-      .app-tour-btn.primary:hover:not(:disabled){filter:brightness(1.06)}
-      .app-tour-btn.ghost{border-color:transparent;background:transparent;color:#64748B;padding:4px 8px}
-      .app-tour-btn.ghost:hover{background:rgba(100,116,139,.12);color:#1E293B}
-      .app-tour-root[data-theme="dark"] .app-tour-btn{
+      .app-tour-root button.app-tour-btn.primary:hover:not(:disabled){
+        background:var(--tour-accent,#2563EB);border-color:var(--tour-accent,#2563EB);color:#FFFFFF;
+        filter:brightness(1.08);
+      }
+      .app-tour-root button.app-tour-btn.ghost{border-color:transparent;background:transparent;color:#64748B;padding:4px 8px}
+      .app-tour-root button.app-tour-btn.ghost:hover:not(:disabled){background:rgba(100,116,139,.12);border-color:transparent;color:#1E293B}
+      .app-tour-root[data-theme="dark"] button.app-tour-btn{
         background:#1A2B3D;border-color:#354C63;color:#D8E6F3;
       }
-      .app-tour-root[data-theme="dark"] .app-tour-btn:hover:not(:disabled){background:#22384F}
-      .app-tour-root[data-theme="dark"] .app-tour-btn.primary{background:#0284C7;border-color:#0284C7;color:#FFFFFF}
-      .app-tour-root[data-theme="dark"] .app-tour-btn.ghost{background:transparent;border-color:transparent;color:#94A3B8}
-      .app-tour-root[data-theme="dark"] .app-tour-btn.ghost:hover{background:rgba(148,163,184,.14);color:#F1F5F9}
+      .app-tour-root[data-theme="dark"] button.app-tour-btn:hover:not(:disabled){background:#22384F;border-color:#4A6682;color:#F8FAFC}
+      .app-tour-root[data-theme="dark"] button.app-tour-btn.primary{background:#0284C7;border-color:#0284C7;color:#FFFFFF}
+      .app-tour-root[data-theme="dark"] button.app-tour-btn.primary:hover:not(:disabled){background:#0369A1;border-color:#0369A1;color:#FFFFFF;filter:none}
+      .app-tour-root[data-theme="dark"] button.app-tour-btn.ghost{background:transparent;border-color:transparent;color:#94A3B8}
+      .app-tour-root[data-theme="dark"] button.app-tour-btn.ghost:hover:not(:disabled){background:rgba(148,163,184,.14);border-color:transparent;color:#F1F5F9}
     `;
     document.head.appendChild(style);
   }

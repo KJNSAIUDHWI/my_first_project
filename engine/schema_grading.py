@@ -372,9 +372,9 @@ def grade_page(page: dict, feedback_items: dict | None, schema: dict | None) -> 
                         continue
 
                     manual = manual_map.get(slot_key)
-                    if isinstance(manual, dict) and manual.get('status') in ('correct', 'partial', 'wrong'):
+                    if isinstance(manual, dict) and manual.get('status') in ('correct', 'wrong'):
                         status = manual['status']
-                        default_m = full_sc if status == 'correct' else (round(full_sc * 0.5, 2) if status == 'partial' else 0.0)
+                        default_m = full_sc if status == 'correct' else 0.0
                         earned = _to_float(manual.get('score'), default_m)
                         is_manual = True
                     else:

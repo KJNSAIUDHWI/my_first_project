@@ -1,4 +1,4 @@
-/* ==================== 卷面答案层（手写框内 0% 遮挡 + 右侧水平齐平外挂批注卡） ==================== */
+/* ==================== 卷面答案层（徽章/悬浮气泡/编辑条/低置右键诊断） ==================== */
 function getIdentityCompactText(it) {
   const edited = getFillDisplayText(it);
   if (state.itemEdits[it.id] || ((state.feedback.items || {})[it.id] || {}).correction) return edited;
@@ -8,379 +8,6 @@ function getIdentityCompactText(it) {
     if (nm || sid) return [nm, sid].filter(Boolean).join(" · ");
   }
   return edited || "姓名学号";
-}
-
-const CIRCLED_NUMS = ["", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"];
-function fmtBlankIdx(k) {
-  const n = Number(k);
-  if (Number.isInteger(n) && n >= 1 && n < CIRCLED_NUMS.length) return CIRCLED_NUMS[n];
-  return `[${k}]`;
-}
-
-const _katexHtmlCache = new Map();
-function appendLatexText(parent, text) {
-  const parts = String(text || "").split(/(\$[^$]+\$)/g);
-  for (const part of parts) {
-    if (part.startsWith("$") && part.endsWith("$") && part.length > 2 && window.katex) {
-      const kspan = document.createElement("span");
-      const tex = part.slice(1, -1);
-      let cached = _katexHtmlCache.get(tex);
-      if (cached === undefined) {
-        try {
-          cached = window.katex.renderToString(tex, { throwOnError: false });
-          if (_katexHtmlCache.size > 400) _katexHtmlCache.clear();
-          _katexHtmlCache.set(tex, cached);
-        } catch {
-          cached = null;
-        }
-      }
-      if (cached) kspan.innerHTML = cached;
-      else kspan.textContent = part;
-      parent.appendChild(kspan);
-    } else {
-      parent.appendChild(document.createTextNode(part));
-    }
-  }
-}
-
-function hasUnansweredBlank(it) {
-  const ans = it && it.transcription && it.transcription.answers;
-  if (!ans || typeof ans !== "object") return false;
-  for (const blanks of Object.values(ans)) {
-    if (blanks && typeof blanks === "object" && blanks["舍弃"] !== "舍弃") {
-      for (const v of Object.values(blanks)) {
-        if (!String(v == null ? "" : v).trim()) return true;
-      }
-    }
-  }
-  return false;
-}
-
-function compareSubKey(a, b) {
-  if (a === b) return 0;
-  if (a === "无小题号") return -1;
-  if (b === "无小题号") return 1;
-  const pa = String(a).split(/[^0-9]+/).filter(Boolean).map(Number);
-  const pb = String(b).split(/[^0-9]+/).filter(Boolean).map(Number);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    if (pa[i] === undefined) return -1;
-    if (pb[i] === undefined) return 1;
-    if (pa[i] !== pb[i]) return pa[i] - pb[i];
-  }
-  return String(a).localeCompare(String(b), "zh-CN");
-}
-
-function normalizeRowLayoutJS(raw) {
-  if (!Array.isArray(raw) || !raw.length || raw.length > 20) return null;
-  const out = [];
-  for (let i = 0; i < raw.length; i++) {
-    const n = Number(raw[i]);
-    if (!Number.isInteger(n) || n < 1 || n > 30) return null;
-    out.push(n);
-  }
-  return out;
-}
-function getItemRowLayoutJS(it, totalUnits) {
-  if (!it || totalUnits <= 0) return null;
-  const rawQno = String((it.transcription && it.transcription.question_number) || it.number || "").trim();
-  const qMatch = rawQno.match(/\d+/);
-  const qKey = qMatch ? qMatch[0] : rawQno;
-  const tpl = (qKey && state.rowLayouts) ? normalizeRowLayoutJS(state.rowLayouts[qKey]) : null;
-  const own = it.transcription ? normalizeRowLayoutJS(it.transcription.rows) : null;
-  const sumOf = (arr) => arr.reduce((a, b) => a + b, 0);
-  if (tpl && sumOf(tpl) === totalUnits) return tpl;
-  if (own && sumOf(own) === totalUnits) return own;
-  if (tpl && tpl.length > 1) return tpl;
-  if (own && own.length > 1) return own;
-  return null;
-}
-
-let _pillClickTimer = null;
-function renderFillMarginInto(el, it, containerSource = "pop") {
-  el.innerHTML = "";
-  const effAns = getEffectiveFillAnswersJS(it);
-  const pgGrade = getPageGrading();
-  const itemGrade = pgGrade && pgGrade.items ? pgGrade.items[it.id] : null;
-  const blankGrades = (itemGrade && itemGrade.blanks) || {};
-  const nowTs = Date.now();
-
-  if (effAns && typeof effAns === "object" && Object.keys(effAns).length > 0) {
-    const entries = Object.entries(effAns).sort((a, b) => compareSubKey(a[0], b[0]));
-    const units = [];
-    entries.forEach(([sub, blanks]) => {
-      if (blanks && typeof blanks === "object") {
-        if (blanks["舍弃"] === "舍弃") {
-          units.push({ kind: "discarded", sub });
-        } else {
-          Object.entries(blanks)
-            .sort((a, b) => (Number(a[0]) || 999) - (Number(b[0]) || 999) || String(a[0]).localeCompare(String(b[0])))
-            .forEach(([k, v]) => units.push({ kind: "blank", sub, k, v }));
-        }
-      } else {
-        units.push({ kind: "raw", sub, v: blanks });
-      }
-    });
-
-    const rowSpec = getItemRowLayoutJS(it, units.length);
-    const rowsArr = [];
-    if (rowSpec && rowSpec.length > 1) {
-      let cursor = 0;
-      for (let ri = 0; ri < rowSpec.length && cursor < units.length; ri++) {
-        const take = Math.min(rowSpec[ri], units.length - cursor);
-        if (take > 0) rowsArr.push(units.slice(cursor, cursor + take));
-        cursor += take;
-      }
-      if (cursor < units.length) {
-        if (rowsArr.length) rowsArr[rowsArr.length - 1].push(...units.slice(cursor));
-        else rowsArr.push(units.slice(cursor));
-      }
-    } else {
-      rowsArr.push(units);
-    }
-
-    const shownSubLbls = new Set();
-    const buildUnitNode = (u) => {
-      if (u.kind === "discarded") {
-        const pill = document.createElement("span");
-        pill.className = "blank-pill discarded";
-        pill.textContent = "含图舍弃";
-        return pill;
-      }
-      if (u.kind === "raw") {
-        const rawStr = String(u.v == null ? "" : u.v).trim();
-        const pill = document.createElement("span");
-        pill.className = "blank-pill" + (rawStr ? "" : " unanswered");
-        appendLatexText(pill, rawStr || "未作答");
-        return pill;
-      }
-      const { sub, k, v } = u;
-      const rawStr = String(v == null ? "" : v).trim();
-      const isBlank = rawStr.length === 0;
-      const slotKey = `${sub}:${k}`;
-      const bg = blankGrades[slotKey] || null;
-      const isEditingThis = Boolean(
-        state.inlineBlankEdit &&
-        state.inlineBlankEdit.itemId === it.id &&
-        String(state.inlineBlankEdit.sub) === String(sub) &&
-        String(state.inlineBlankEdit.blank) === String(k) &&
-        (!state.inlineBlankEdit.source || state.inlineBlankEdit.source === containerSource)
-      );
-      const isMulti = isBlankMultiSelected(it.id, sub, k);
-      const isFlash = Boolean((state.flashSlots[`${it.id}|${slotKey}`] || 0) > nowTs);
-
-      const pill = document.createElement("span");
-      let cls = "blank-pill" + (isBlank ? " unanswered" : "");
-      if (bg && bg.status && ["correct", "wrong", "partial", "pending"].includes(bg.status)) {
-        cls += " grade-" + bg.status;
-      }
-      if (isMulti) cls += " multi-sel";
-      if (isFlash) cls += " flash-ok";
-      pill.className = cls;
-      pill.dataset.itemId = it.id;
-      pill.dataset.sub = String(sub);
-      pill.dataset.blank = String(k);
-
-      const idx = document.createElement("span");
-      idx.className = "blank-idx";
-      idx.textContent = fmtBlankIdx(k);
-      pill.appendChild(idx);
-
-      if (isEditingThis) {
-        const inp = document.createElement("input");
-        inp.type = "text";
-        inp.className = "blank-inline-input";
-        inp.value = rawStr;
-        inp.placeholder = "输入答案（回车保存 / Tab下一空）";
-        inp.onmousedown = (e) => e.stopPropagation();
-        inp.onclick = (e) => e.stopPropagation();
-        inp.ondblclick = (e) => e.stopPropagation();
-        let settled = false;
-        const finish = (commit, moveDir = 0) => {
-          if (settled) return;
-          settled = true;
-          if (commit) {
-            commitInlineBlankEdit(it, sub, k, inp.value, moveDir);
-          } else {
-            state.inlineBlankEdit = null;
-            if (containerSource === "overview" && !state.pinnedItemId && state.selectedItemId === it.id) {
-              state.selectedItemId = null;
-            }
-            refreshOverviewPanel();
-            draw();
-          }
-        };
-        inp.onkeydown = (e) => {
-          e.stopPropagation();
-          if (e.key === "Enter") { e.preventDefault(); finish(true, 0); }
-          else if (e.key === "Tab") { e.preventDefault(); finish(true, e.shiftKey ? -1 : 1); }
-          else if (e.key === "Escape") { e.preventDefault(); finish(false, 0); }
-        };
-        inp.onblur = () => finish(true, 0);
-        pill.appendChild(inp);
-        setTimeout(() => { try { inp.focus(); inp.select(); } catch {} }, 0);
-      } else {
-        const val = document.createElement("span");
-        if (isBlank) {
-          val.textContent = "未作答";
-        } else {
-          appendLatexText(val, rawStr);
-        }
-        pill.appendChild(val);
-
-        if (bg && bg.status && ["correct", "wrong", "partial", "pending"].includes(bg.status)) {
-          const jb = document.createElement("button");
-          jb.type = "button";
-          jb.className = "blank-judge-btn " + bg.status;
-          jb.textContent = bg.status === "correct"
-            ? `对 +${fmtScoreNum(bg.earned)}`
-            : (bg.status === "partial" ? `半 +${fmtScoreNum(bg.earned)}`
-            : (bg.status === "pending" ? "待核" : "错"));
-          jb.title = (bg.standard ? `参考答案：${bg.standard} · ` : "") + "点击切换人工判分（对/半/错/自动）";
-          jb.onmousedown = (e) => e.stopPropagation();
-          jb.onclick = (e) => { e.stopPropagation(); clearTimeout(_pillClickTimer); cycleBlankJudge(it, slotKey, bg.status); };
-          jb.ondblclick = (e) => e.stopPropagation();
-          pill.appendChild(jb);
-        }
-
-        const stdTip = (bg && bg.standard) ? `参考答案：${bg.standard}\n` : "";
-        pill.title = `${stdTip}单击：原地改字 · 双击：聚焦大框拉小框精准重识别 · Shift/Ctrl+点：连续多空联合重识别`;
-        pill.onmousedown = (e) => {
-          if (e.button === 0 && !spaceDown) {
-            e.stopPropagation();
-            // 鼠标刚按下即静默锁定当前题，不重绘 DOM，避免点击/双击期间气泡溜走
-            if (containerSource === "pop") state.pinnedItemId = it.id;
-            state.selectedItemId = it.id;
-          }
-        };
-        pill.onclick = (e) => {
-          e.stopPropagation();
-          if (containerSource === "pop") state.pinnedItemId = it.id;
-          state.selectedItemId = it.id;
-          if (e.shiftKey || e.ctrlKey || e.metaKey) {
-            clearTimeout(_pillClickTimer);
-            toggleMultiBlankSelection(it, sub, k, Boolean(e.shiftKey));
-            return;
-          }
-          clearTimeout(_pillClickTimer);
-          _pillClickTimer = setTimeout(() => {
-            state.selectedItemId = it.id;
-            if (containerSource === "pop") state.pinnedItemId = it.id;
-            else if (containerSource === "overview") state.pinnedItemId = null;
-            state.inlineChipEdit = null;
-            state.inlineBlankEdit = { itemId: it.id, sub: String(sub), blank: String(k), source: containerSource };
-            refreshOverviewPanel();
-            draw();
-          }, 185);
-        };
-        pill.ondblclick = (e) => {
-          e.stopPropagation();
-          clearTimeout(_pillClickTimer);
-          enterSubboxReOcr(it, [{ sub: String(sub), blank: String(k) }]);
-        };
-      }
-      return pill;
-    };
-
-    rowsArr.forEach((rowUnits) => {
-      const rowEl = document.createElement("div");
-      rowEl.className = "ans-row";
-      let curSub = null;
-      let curSeg = null;
-      rowUnits.forEach((u) => {
-        if (!curSeg || curSub !== u.sub) {
-          curSub = u.sub;
-          curSeg = document.createElement("span");
-          curSeg.className = "sub-seg";
-          if (u.sub !== "无小题号" && !shownSubLbls.has(u.sub)) {
-            shownSubLbls.add(u.sub);
-            const lbl = document.createElement("span");
-            lbl.className = "sub-lbl";
-            lbl.textContent = `(${u.sub})`;
-            curSeg.appendChild(lbl);
-          }
-          rowEl.appendChild(curSeg);
-        }
-        curSeg.appendChild(buildUnitNode(u));
-      });
-      el.appendChild(rowEl);
-    });
-    return;
-  }
-  const hasManualEdit = Boolean(
-    (state.itemEdits[it.id] && state.itemEdits[it.id].correction !== undefined) ||
-    (((state.feedback.items || {})[it.id] || {}).correction)
-  );
-  if (!hasManualEdit) {
-    if (it.status === "等待视觉转录" || it.status === "等待豆包") {
-      const pill = document.createElement("span");
-      pill.className = "blank-pill pending";
-      pill.innerHTML = `${uiIcon("loader", "ui-ico-xs ui-ico-spin")}<span>正在识别中…</span>`;
-      el.appendChild(pill);
-      return;
-    }
-    if (it.status === "调用失败" || it.status === "结构异常" || it.error) {
-      const pill = document.createElement("span");
-      pill.className = "blank-pill failed";
-      const reason = it.error || (it.issues && it.issues[0]) || it.status || "识别失败";
-      pill.innerHTML = `${uiIcon("alert", "ui-ico-xs")}<span>${escHtml(reason)}</span>`;
-      pill.title = "双击直接进入聚焦局部重识别";
-      pill.ondblclick = (e) => { e.stopPropagation(); enterSubboxReOcr(it, [{ sub: "无小题号", blank: "1" }]); };
-      el.appendChild(pill);
-      return;
-    }
-  }
-  const lines = String(getFillDisplayText(it) || "").split("\n").map(s => s.trim()).filter(Boolean);
-  if (!lines.length) {
-    const pill = document.createElement("span");
-    pill.className = "blank-pill unanswered";
-    pill.textContent = "未作答";
-    pill.onmousedown = (e) => {
-      if (e.button === 0 && !spaceDown) {
-        e.stopPropagation();
-        if (containerSource === "pop") state.pinnedItemId = it.id;
-        state.selectedItemId = it.id;
-      }
-    };
-    pill.onclick = (e) => {
-      e.stopPropagation();
-      if (containerSource === "pop") state.pinnedItemId = it.id;
-      else if (containerSource === "overview") state.pinnedItemId = null;
-      state.selectedItemId = it.id;
-      state.inlineBlankEdit = { itemId: it.id, sub: "无小题号", blank: "1", source: containerSource };
-      refreshOverviewPanel();
-      draw();
-    };
-    pill.ondblclick = (e) => { e.stopPropagation(); enterSubboxReOcr(it, [{ sub: "无小题号", blank: "1" }]); };
-    el.appendChild(pill);
-    return;
-  }
-  lines.forEach((line, li) => {
-    const seg = document.createElement("span");
-    seg.className = "sub-seg";
-    const pill = document.createElement("span");
-    pill.className = "blank-pill";
-    appendLatexText(pill, line);
-    pill.onmousedown = (e) => {
-      if (e.button === 0 && !spaceDown) {
-        e.stopPropagation();
-        if (containerSource === "pop") state.pinnedItemId = it.id;
-        state.selectedItemId = it.id;
-      }
-    };
-    pill.onclick = (e) => {
-      e.stopPropagation();
-      if (containerSource === "pop") state.pinnedItemId = it.id;
-      else if (containerSource === "overview") state.pinnedItemId = null;
-      state.selectedItemId = it.id;
-      state.inlineBlankEdit = { itemId: it.id, sub: "无小题号", blank: String(li + 1), source: containerSource };
-      refreshOverviewPanel();
-      draw();
-    };
-    pill.ondblclick = (e) => { e.stopPropagation(); enterSubboxReOcr(it, [{ sub: "无小题号", blank: String(li + 1) }]); };
-    seg.appendChild(pill);
-    el.appendChild(seg);
-  });
 }
 
 function renderLowConfFocusOverlay() {
@@ -736,7 +363,7 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   const hint = document.createElement("span");
   hint.className = "fill-hover-pop-hint";
   const pgG = getPageGrading();
-  const itG = pgG && pgG.items ? pgG.items[it.id] : null;
+  const itG = (isGradingColorsActive(pgG) && pgG && pgG.items) ? pgG.items[it.id] : null;
   if (itG) {
     hint.textContent = `${fmtScoreNum(itG.earned)}/${fmtScoreNum(itG.possible)}分 · 单击改字`;
   } else if (isPinned) {
@@ -910,13 +537,14 @@ function renderOverlays() {
   const rect = getHostMetrics();
   const fillRows = [];
   const pgGrade = getPageGrading(p);
+  const gradingOn = isGradingColorsActive(pgGrade);
   const focusId = getActiveFocusItemId();
   overlayLayer.classList.toggle("has-focus", Boolean(focusId));
   const frag = document.createDocumentFragment();
   const cullPad = 480;
 
   // 阅卷模式下，在每个 M1 选择题大框外沿渲染汇总统计标签（单选对错/多选对漏错/区得分）
-  if (pgGrade && pgGrade.has_schema && Array.isArray(pgGrade.choice_zones)) {
+  if (gradingOn && pgGrade && pgGrade.has_schema && Array.isArray(pgGrade.choice_zones)) {
     pgGrade.choice_zones.forEach(cz => {
       if (!cz.box || cz.box.length !== 4) return;
       const zx1 = cz.box[0] * state.scale + state.tx;
@@ -947,7 +575,7 @@ function renderOverlays() {
 
     if (it.kind === "choice") {
       if (bh < 6 || bw < 16) return;
-      const cg = pgGrade && pgGrade.items ? pgGrade.items[it.id] : null;
+      const cg = (gradingOn && pgGrade && pgGrade.items) ? pgGrade.items[it.id] : null;
       const isEditingChip = Boolean(state.inlineChipEdit && state.inlineChipEdit.itemId === it.id);
       if (isEditingChip) {
         const inp = document.createElement("input");
@@ -1019,7 +647,8 @@ function renderOverlays() {
       chip.style.top = Math.round(sy1 + (bh - h) / 2) + "px";
       const ruleTip = (state.showConf && isChoiceRuleInferred(it)) ? " · 题号由几何连续性规则推算补全（非OCR）" : "";
       const stdTip = cg ? ` · 标准答案 ${cg.standard}（得分 ${fmtScoreNum(cg.earned)}/${fmtScoreNum(cg.possible)}）` : "";
-      chip.title = `第 ${it.number || "?"} 题：${ans}${stdTip}${ruleTip}（单击原地改选项）`;
+      const diagTip = low ? " · 右键查看低置信度环节" : "";
+      chip.title = `第 ${it.number || "?"} 题：${ans}${stdTip}${ruleTip}${diagTip}（单击原地改选项）`;
       chip.onmouseenter = () => setHoverCanvasItem(it.id);
       chip.onmouseleave = (ev) => handleOverlayBadgeLeave(it, ev);
       chip.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
@@ -1111,9 +740,12 @@ function renderOverlays() {
       if (popId && it.id === popId) popRow = row;
 
       const qno = (it.transcription && it.transcription.question_number) || it.number || "?";
+      const fSum = gradingOn ? summarizeFillGrade(it, pgGrade) : { total: 0, state: "none", dots: [] };
       const tag = document.createElement("div");
       tag.dataset.itemId = it.id;
+      const gradeCls = fSum.total > 0 ? ` grade-${fSum.state}` : "";
       tag.className = "fill-mini-tag"
+        + gradeCls
         + (edited ? " edited" : (isFailed ? " failed" : (isPending ? " pending" : "")))
         + (isActive ? " active" : "")
         + (isPinned ? " pinned" : "");
@@ -1123,13 +755,30 @@ function renderOverlays() {
         : (isFailed ? uiIcon("alert", "ui-ico-xs")
         : (isPending ? uiIcon("loader", "ui-ico-xs ui-ico-spin") : "")));
       tag.innerHTML = `${icoHtml}<span>${escHtml(qno)}</span>`;
-      if (hasBlank) {
+      if (fSum.total > 0) {
+        if (fSum.dots.length <= 8) {
+          const dotsWrap = document.createElement("span");
+          dotsWrap.className = "mini-grade-dots";
+          fSum.dots.forEach(st => {
+            const d = document.createElement("span");
+            d.className = "mini-gdot " + st;
+            dotsWrap.appendChild(d);
+          });
+          tag.appendChild(dotsWrap);
+        } else {
+          const ratio = document.createElement("span");
+          ratio.className = "mini-grade-ratio";
+          ratio.textContent = `${fSum.correct}/${fSum.total}`;
+          tag.appendChild(ratio);
+        }
+      } else if (hasBlank) {
         const dot = document.createElement("span");
         dot.className = "mini-dot";
         dot.title = "含学生未作答空位";
         tag.appendChild(dot);
       }
-      tag.title = `第 ${qno} 题（悬停预览，点击固定改字）`;
+      const gradeTip = fSum.total > 0 ? ` · 对${fSum.correct}/共${fSum.total}空` : "";
+      tag.title = `第 ${qno} 题${gradeTip}（悬停预览，点击固定改字）`;
       tag.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
       tag.onmouseenter = () => setHoverCanvasItem(it.id);
       tag.onmouseleave = (ev) => handleOverlayBadgeLeave(it, ev);
@@ -1161,6 +810,223 @@ function renderOverlays() {
 
   // 仅保留原地胶囊直改，不再弹出蠢蠢的大文本框
   renderLowConfFocusOverlay();
+  renderLowConfDiagPopover();
+}
+
+function collectLowConfDiagnosticsAt(ix, iy) {
+  const p = currentPage();
+  if (!p || !state.showConf) return [];
+  const hits = [];
+  const pad = 6 / Math.max(0.15, state.scale);
+  const pointInBox = (b) => b && b.length === 4
+    && ix >= b[0] - pad && ix <= b[2] + pad
+    && iy >= b[1] - pad && iy <= b[3] + pad;
+
+  // 1) 命中低置信度识别题项（选择题号 OCR / 规则补号 / CNN 涂卡 / VLM 手写转录）
+  getPageItems(p).forEach(it => {
+    if (isItemTrusted(it) || !pointInBox(it.box)) return;
+    if (it.kind === "choice" && isLowConfChoice(it)) {
+      const { nc, oc } = getChoiceConfs(it);
+      const r = it.recognition || {};
+      const stages = [];
+      if (r.no_source === "sequence") {
+        const rawStr = (r.no_raw && r.no_raw > 0) ? r.no_raw : "?";
+        stages.push({
+          stage: "选择题号 · 规则补全 (非OCR)",
+          conf: "推算",
+          reason: `PP-OCRv6 原读「${rawStr}」，由几何连续性规则自动推算补为第 ${it.number || "?"} 题。`,
+        });
+      } else if (nc !== null && nc < 0.70) {
+        const pct = (nc * 100).toFixed(1).replace(/\.0$/, "") + "%";
+        stages.push({
+          stage: "选择题号 · PP-OCRv6 识别",
+          conf: pct,
+          reason: `题号置信度 ${pct} 低于 70% 阈值（当前读为第 ${it.number || "?"} 题）。`,
+        });
+      }
+      if (oc !== null && oc < 0.70) {
+        const pct = (oc * 100).toFixed(1).replace(/\.0$/, "") + "%";
+        stages.push({
+          stage: "选择涂卡 · CNN 选项识别",
+          conf: pct,
+          reason: `涂卡选项置信度 ${pct} 低于 70%（当前判读为「${getChoiceDisplayAnswer(it)}」，请核对是否存在擦痕或轻涂）。`,
+        });
+      }
+      if (!stages.length && it.issues && it.issues.length) {
+        stages.push({
+          stage: "选择题识别环节",
+          conf: "异常",
+          reason: it.issues.join("；"),
+        });
+      }
+      stages.forEach(s => {
+        hits.push({
+          kind: "item",
+          item: it,
+          box: it.box,
+          title: `第 ${it.number || "?"} 题`,
+          stage: s.stage,
+          conf: s.conf,
+          reason: s.reason,
+        });
+      });
+    } else if (it.kind === "unmatched" && it.issues && it.issues.length) {
+      hits.push({
+        kind: "item",
+        item: it,
+        box: it.box,
+        title: "未配对选择框",
+        stage: "M2 选择题标框与配对",
+        conf: "未配对",
+        reason: it.issues.join("；"),
+      });
+    } else if (it.error || (it.issues && it.issues.length > 0)) {
+      const qno = (it.transcription && it.transcription.question_number) || it.number || "?";
+      hits.push({
+        kind: "item",
+        item: it,
+        box: it.box,
+        title: it.kind === "identity" ? "姓名学号" : `第 ${qno} 题`,
+        stage: "手写转写大模型 (VLM)",
+        conf: "待核",
+        reason: it.error || (it.issues || []).join("；") || "手写转写结果存在疑问，请人工核对。",
+      });
+    }
+  });
+
+  // 2) 命中低置信度 YOLO 检出框（M1 / M2 / M3）
+  const STAGE_LABEL = {
+    m1: "M1 版面分区 (YOLO)",
+    m2: "M2 选择细框 (YOLO)",
+    m3: "M3 大题定位 (YOLO)",
+  };
+  state.workingBoxes.forEach((b, idx) => {
+    if (!b || b.trusted || !pointInBox(b.box)) return;
+    const c = typeof b.confidence === "number" ? b.confidence : (typeof b.conf === "number" ? b.conf : null);
+    if (c !== null && c < 0.70) {
+      const meta = BOX_META[b.cls] || { name: String(b.cls), stage: "m1" };
+      hits.push({
+        kind: "box",
+        idx,
+        stageKey: meta.stage,
+        box: b.box,
+        title: meta.name,
+        stage: STAGE_LABEL[meta.stage] || "YOLO 标框模型",
+        conf: Math.round(c * 100) + "%",
+        reason: `检测框「${meta.name}」置信度为 ${Math.round(c * 100)}%（低于 70%），可确认无误后一键信任，或切调框模式微调。`,
+      });
+    }
+  });
+  return hits;
+}
+
+function openLowConfDiagAt(sx, sy, ix, iy) {
+  const hits = collectLowConfDiagnosticsAt(ix, iy);
+  if (!hits.length) {
+    if (state.lowConfDiag) {
+      state.lowConfDiag = null;
+      draw();
+    }
+    return false;
+  }
+  state.lowConfDiag = { sx, sy, targets: hits };
+  draw();
+  return true;
+}
+
+function renderLowConfDiagPopover() {
+  const diag = state.lowConfDiag;
+  if (!state.showConf || !diag || !Array.isArray(diag.targets) || !diag.targets.length) return;
+  const rect = getHostMetrics();
+  const pop = document.createElement("div");
+  pop.className = "lowconf-diag-pop";
+  pop.id = "lowConfDiagPop";
+  pop.onmousedown = (e) => e.stopPropagation();
+  pop.onclick = (e) => e.stopPropagation();
+  pop.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); };
+
+  const head = document.createElement("div");
+  head.className = "lowconf-diag-head";
+  head.innerHTML = `
+    <span class="lowconf-diag-title">${uiIcon("alert", "ui-ico-sm")}<span>低置信度环节诊断（${diag.targets.length} 项）</span></span>
+    <button type="button" class="pop-close-btn" id="btnCloseLowConfDiag" title="关闭 (Esc)">${uiIcon("x", "ui-ico-xs")}</button>
+  `;
+  head.querySelector("#btnCloseLowConfDiag").onclick = () => {
+    state.lowConfDiag = null;
+    draw();
+  };
+  pop.appendChild(head);
+
+  const list = document.createElement("div");
+  list.className = "lowconf-diag-list";
+  diag.targets.forEach((t) => {
+    const card = document.createElement("div");
+    card.className = "lowconf-diag-card";
+    card.innerHTML = `
+      <div class="lowconf-diag-stage">
+        <span>${escHtml(t.stage)} · ${escHtml(t.title)}</span>
+        <span class="lowconf-diag-conf">${escHtml(t.conf)}</span>
+      </div>
+      <div class="lowconf-diag-reason">${escHtml(t.reason)}</div>
+    `;
+    const acts = document.createElement("div");
+    acts.className = "lowconf-diag-acts";
+
+    const goBtn = document.createElement("button");
+    goBtn.type = "button";
+    goBtn.textContent = t.kind === "box" ? "去调框" : "去改答案";
+    goBtn.onclick = () => {
+      state.lowConfDiag = null;
+      if (t.kind === "box") {
+        if (state.mode !== "edit") setMode("edit");
+        if (t.stageKey) state.showLayers[t.stageKey] = true;
+        state.selectedBoxIdx = t.idx;
+        renderRightPanel();
+        draw();
+      } else if (t.item) {
+        if (state.mode !== "view") setMode("view");
+        openInlineEditor(t.item);
+      }
+    };
+    acts.appendChild(goBtn);
+
+    const trustBtn = document.createElement("button");
+    trustBtn.type = "button";
+    trustBtn.className = "lowconf-diag-trust-btn";
+    trustBtn.innerHTML = `${uiIcon("check", "ui-ico-xs")}<span>信任无误</span>`;
+    trustBtn.onclick = () => trustLowConfTarget(t);
+    acts.appendChild(trustBtn);
+
+    card.appendChild(acts);
+    list.appendChild(card);
+  });
+  pop.appendChild(list);
+
+  const foot = document.createElement("div");
+  foot.className = "lowconf-diag-foot";
+  foot.innerHTML = `<span>信任后即清除此处警告（按 ${escHtml(primaryKeyLabel("nextSubmit"))} 保存）</span>`;
+  if (diag.targets.length > 1) {
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "lowconf-diag-trust-btn";
+    allBtn.style.cssText = "padding:3px 9px;font-size:11.5px;";
+    allBtn.innerHTML = `${uiIcon("shieldCheck", "ui-ico-xs")}<span>全部信任</span>`;
+    allBtn.onclick = () => trustLowConfTargets(diag.targets);
+    foot.appendChild(allBtn);
+  }
+  pop.appendChild(foot);
+
+  pop.style.left = "0px";
+  pop.style.top = "-9999px";
+  overlayLayer.appendChild(pop);
+  const pw = pop.offsetWidth || 320;
+  const ph = pop.offsetHeight || 150;
+  let left = Math.round(diag.sx + 10);
+  if (left + pw > rect.width - 10) left = Math.max(10, Math.round(diag.sx - pw - 10));
+  let top = Math.round(diag.sy + 10);
+  if (top + ph > rect.height - 14) top = Math.max(10, Math.round(diag.sy - ph - 10));
+  pop.style.left = left + "px";
+  pop.style.top = top + "px";
 }
 
 function openInlineEditor(it) {
@@ -1183,126 +1049,5 @@ function openInlineEditor(it) {
     centerOverviewCard(it.id, 0);
   }
   draw();
-}
-
-function renderInlinePop(it) {
-  const rect = host.getBoundingClientRect();
-  const [x1, y1, x2, y2] = it.box || [0, 0, 0, 0];
-  let left = Math.round(x1 * state.scale + state.tx);
-  let top = Math.round(y2 * state.scale + state.ty + 6);
-  if (left + 330 > rect.width) left = Math.max(8, rect.width - 336);
-  if (top + 170 > rect.height) top = Math.max(8, Math.round(y1 * state.scale + state.ty - 165));
-
-  const pop = document.createElement("div");
-  pop.className = "inline-pop";
-  pop.style.left = Math.max(8, left) + "px";
-  pop.style.top = Math.max(8, top) + "px";
-  pop.onmousedown = (e) => e.stopPropagation();
-  pop.onclick = (e) => e.stopPropagation();
-
-  if (it.kind === "choice") {
-    const cur = getChoiceDisplayAnswer(it);
-    const showTrust = state.showConf && isLowConfChoice(it);
-    const ruleBanner = state.showConf
-      ? (isChoiceRuleInferred(it)
-        ? `<div style="font-size:11.5px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;margin-bottom:6px;">规则推算补全（非OCR识别）：PP-OCRv6 原读 ${escHtml(it.recognition.no_raw > 0 ? it.recognition.no_raw : "?")}，按几何连续性规则补为第 ${escHtml(it.number)} 题</div>`
-        : (showTrust ? `<div style="font-size:11.5px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;margin-bottom:6px;">${escHtml(describeLowConfChoice(it))}</div>` : ""))
-      : "";
-    pop.innerHTML = `
-      <div class="inline-pop-head">
-        <span>修改第 ${escHtml(it.number || "?")} 题答案</span>
-        <button id="popClose" style="padding:3px 6px;font-size:11px;">${uiIcon("x", "ui-ico-xs")}</button>
-      </div>
-      ${ruleBanner}
-      <input id="popInput" placeholder="输入选项如 A / BD" style="font-weight:700;text-transform:uppercase;">
-      <div class="inline-pop-foot">
-        <span>${escHtml((state.showConf && choiceConfText(it)) || "回车保存")}</span>
-        <div style="display:flex;gap:6px;">
-          ${showTrust ? `<button id="popTrust" style="padding:3px 9px;background:#15803d;color:#fff;border-color:#15803d;font-weight:600;">${uiIcon("check", "ui-ico-xs")}<span>信任无误</span></button>` : ""}
-          <button class="btn-primary" id="popSave" style="padding:3px 10px;">确定</button>
-        </div>
-      </div>
-    `;
-    overlayLayer.appendChild(pop);
-    const inp = pop.querySelector("#popInput");
-    inp.value = cur === "—" ? "" : cur;
-    setTimeout(() => { inp.focus(); inp.select(); }, 0);
-    const closePop = () => { state.editingPopItemId = null; state.selectedItemId = null; draw(); };
-    const commit = () => {
-      const nv = inp.value.trim().toUpperCase();
-      const wasTrusted = Boolean(state.itemEdits[it.id] && state.itemEdits[it.id].trusted);
-      if (nv && nv !== (it.answer || "")) {
-        state.itemEdits[it.id] = { ...(wasTrusted ? { trusted: true } : {}), answer: nv, correction: nv, label: "已订正" };
-      } else if (wasTrusted) {
-        state.itemEdits[it.id] = { trusted: true, label: "已确认" };
-      } else {
-        delete state.itemEdits[it.id];
-      }
-      state.editingPopItemId = null;
-      state.selectedItemId = null;
-      updateDirtyBadge();
-      renderLeftList();
-      updateTopbar();
-      renderRightPanel();
-      draw();
-    };
-    pop.querySelector("#popSave").onclick = commit;
-    pop.querySelector("#popClose").onclick = closePop;
-    const tBtn = pop.querySelector("#popTrust");
-    if (tBtn) tBtn.onclick = () => trustLowConfTarget({ kind: "item", item: it });
-    inp.onkeydown = (e) => {
-      if (e.key === "Enter") { e.preventDefault(); commit(); }
-      if (e.key === "Escape") closePop();
-    };
-  } else {
-    const title = it.kind === "identity" ? "姓名学号" : ("第 " + ((it.transcription && it.transcription.question_number) || it.number || "?") + " 题");
-    const cur = getFillDisplayText(it);
-    const showTrust = state.showConf && !isItemTrusted(it) && Boolean(it.error || (it.issues && it.issues.length > 0));
-    pop.innerHTML = `
-      <div class="inline-pop-head">
-        <span>修改 ${escHtml(title)} 识别文字</span>
-        <button id="popClose" style="padding:3px 6px;font-size:11px;">${uiIcon("x", "ui-ico-xs")}</button>
-      </div>
-      <textarea id="popTa" rows="4"></textarea>
-      <div class="inline-pop-foot">
-        <span>Ctrl+Enter 确定 · Esc 取消</span>
-        <div style="display:flex;gap:6px;">
-          ${showTrust ? `<button id="popTrust" style="padding:3px 9px;background:#15803d;color:#fff;border-color:#15803d;font-weight:600;">${uiIcon("check", "ui-ico-xs")}<span>信任无误</span></button>` : ""}
-          <button class="btn-primary" id="popSave" style="padding:3px 10px;">确定</button>
-        </div>
-      </div>
-    `;
-    overlayLayer.appendChild(pop);
-    const ta = pop.querySelector("#popTa");
-    ta.value = cur;
-    setTimeout(() => { ta.focus(); }, 0);
-    const closePop = () => { state.editingPopItemId = null; state.selectedItemId = null; draw(); };
-    const commit = () => {
-      const nv = ta.value.trim();
-      const wasTrusted = Boolean(state.itemEdits[it.id] && state.itemEdits[it.id].trusted);
-      if (nv !== formatFillAnswers(it).trim()) {
-        state.itemEdits[it.id] = { ...(wasTrusted ? { trusted: true } : {}), correction: nv, label: "已订正" };
-      } else if (wasTrusted) {
-        state.itemEdits[it.id] = { trusted: true, label: "已确认" };
-      } else {
-        delete state.itemEdits[it.id];
-      }
-      state.editingPopItemId = null;
-      state.selectedItemId = null;
-      updateDirtyBadge();
-      renderLeftList();
-      updateTopbar();
-      renderRightPanel();
-      draw();
-    };
-    pop.querySelector("#popSave").onclick = commit;
-    pop.querySelector("#popClose").onclick = closePop;
-    const tBtn = pop.querySelector("#popTrust");
-    if (tBtn) tBtn.onclick = () => trustLowConfTarget({ kind: "item", item: it });
-    ta.onkeydown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); commit(); }
-      if (e.key === "Escape") closePop();
-    };
-  }
 }
 

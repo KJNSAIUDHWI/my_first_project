@@ -182,10 +182,10 @@ const _fxAnim = {
   box: null,
   targetBox: null,
   focusId: null,      // 当前正在承载焦点框的题 ID（绘制底框时直接跳过，绝不套双框）
-  rgb: [22, 163, 74],
-  targetRgb: [22, 163, 74],
-  fillA: 0.12,
-  targetFillA: 0.12,
+  rgb: [196, 125, 23],
+  targetRgb: [196, 125, 23],
+  fillA: 0.13,
+  targetFillA: 0.13,
   isPinned: false,
   raf: 0,
   lastTs: 0,
@@ -205,26 +205,28 @@ function resolveFocusTargetSpec() {
   if (!focusItem) return null;
 
   const pgGrade = getPageGrading(p);
+  const gradingOn = isGradingColorsActive(pgGrade);
   const isPinned = focusItem.id === lockedId;
   const isIter = state.workMode === "iteration";
-  // 统一清透主色：改卷模式翠绿（与选择题完全一致），迭代模式科技蓝；仅在判分错/漏时叠加红/橙
-  let rgb = isIter ? [37, 99, 235] : [22, 163, 74];
-  let fillA = isPinned ? 0.17 : 0.12;
+  // 无答案/关判分：静息低饱和（暖茶金/雾岩蓝）-> 悬停/聚焦提饱和（清亮琥珀金/科技蓝）
+  let rgb = isIter ? [37, 99, 235] : [196, 125, 23];
+  let fillA = isPinned ? 0.18 : 0.13;
   if (focusItem.kind === "choice") {
-    const cg = pgGrade && pgGrade.items ? pgGrade.items[focusItem.id] : null;
-    if (cg && cg.status === "correct") { rgb = [22, 163, 74]; fillA = 0.18; }
-    else if (cg && cg.status === "partial") { rgb = [234, 88, 12]; fillA = 0.18; }
-    else if (cg && cg.status === "wrong") { rgb = [220, 38, 38]; fillA = 0.17; }
-    else { rgb = isIter ? [37, 99, 235] : [21, 128, 61]; fillA = 0.15; }
+    const cg = (gradingOn && pgGrade && pgGrade.items) ? pgGrade.items[focusItem.id] : null;
+    if (cg && cg.status === "correct") { rgb = [22, 163, 74]; fillA = 0.19; }
+    else if (cg && cg.status === "partial") { rgb = [234, 88, 12]; fillA = 0.19; }
+    else if (cg && cg.status === "wrong") { rgb = [220, 38, 38]; fillA = 0.18; }
+    else { rgb = isIter ? [37, 99, 235] : [196, 125, 23]; fillA = 0.16; }
   } else if (focusItem.kind === "fill") {
-    const fg = pgGrade && pgGrade.items ? pgGrade.items[focusItem.id] : null;
-    if (fg && fg.blanks) {
-      const sts = Object.values(fg.blanks).map(x => x && x.status);
-      if (sts.includes("wrong")) { rgb = [220, 38, 38]; fillA = isPinned ? 0.16 : 0.12; }
-      else if (sts.includes("partial") || sts.includes("pending")) { rgb = [234, 88, 12]; fillA = isPinned ? 0.16 : 0.12; }
+    if (gradingOn) {
+      const fSum = summarizeFillGrade(focusItem, pgGrade);
+      if (fSum.state === "correct") { rgb = [22, 163, 74]; fillA = isPinned ? 0.16 : 0.12; }
+      else if (fSum.state === "wrong") { rgb = [220, 38, 38]; fillA = isPinned ? 0.16 : 0.12; }
+      else if (fSum.state === "mixed") { rgb = [71, 85, 105]; fillA = isPinned ? 0.15 : 0.11; }
+      else if (fSum.state === "pending") { rgb = [161, 98, 7]; fillA = isPinned ? 0.15 : 0.11; }
     }
   } else if (focusItem.kind === "identity") {
-    rgb = isIter ? [37, 99, 235] : [22, 163, 74];
+    rgb = [51, 65, 85];
     fillA = 0.13;
   }
   return { id: focusItem.id, box: focusItem.box, rgb, fillA, isPinned };
@@ -293,8 +295,10 @@ function renderFxCanvasNow() {
   const p = currentPage();
   const inv = 1 / Math.max(0.15, state.scale);
   const pgGrade = (state.mode === "view" && p) ? getPageGrading(p) : null;
+  const gradingOn = isGradingColorsActive(pgGrade);
   const isIter = state.workMode === "iteration";
-  const viewBaseColor = isIter ? "#2563eb" : "#15803d";
+  const viewBaseColor = isIter ? "rgba(91, 130, 181, 0.85)" : "rgba(166, 127, 72, 0.85)";
+  const identityColor = "rgba(82, 96, 113, 0.82)";
 
   const hasFocusAnim = state.mode === "view" && !state.subboxTarget && _fxAnim.alpha > 0.005 && Boolean(_fxAnim.box);
   const skipFocusId = hasFocusAnim ? _fxAnim.focusId : null;
@@ -304,7 +308,7 @@ function renderFxCanvasNow() {
   fxCtx.translate(state.tx, state.ty);
   fxCtx.scale(state.scale, state.scale);
 
-  // 1) 绘制常规题框（看答案模式下统一主色；调框模式下按 版面总区 -> 选择细框 -> 非选单题 -> 悬停/选中 层次叠画，小框缩放下隐藏冗余文字标、悬停/选中即时浮现）
+  // 1) 绘制常规题框（看答案模式：静息低饱和双模式色，开启判分时绿/红区分；调框模式按图层层次叠画）
   const stageRank = { m1: 0, m2: 1, m3: 2 };
   const drawOrder = visibleBoxIndices();
   if (state.mode === "edit") {
@@ -331,8 +335,48 @@ function renderFxCanvasNow() {
       if (skipFocusId && (b.item_id === skipFocusId || (skipTargetBox && boxIoU(b.box, skipTargetBox) > 0.88))) {
         return;
       }
-      fxCtx.lineWidth = 1.55 * inv;
-      fxCtx.strokeStyle = viewBaseColor;
+      const confVal = typeof b.confidence === "number" ? b.confidence : (typeof b.conf === "number" ? b.conf : null);
+      const lowBox = Boolean(state.showConf && !b.trusted && confVal !== null && confVal < 0.70);
+      if (b.cls === 0) {
+        fxCtx.lineWidth = 1.55 * inv;
+        fxCtx.strokeStyle = lowBox ? "#d97706" : identityColor;
+        fxCtx.strokeRect(x1, y1, bw, bh);
+        return;
+      }
+      let strokeCol = viewBaseColor;
+      let fillCol = null;
+      let lw = 1.55;
+      const bound = findBoundItemForBox(b);
+      if (gradingOn && bound && bound.kind === "fill") {
+        const fSum = summarizeFillGrade(bound, pgGrade);
+        if (fSum.state === "correct") {
+          strokeCol = "rgba(22, 163, 74, 0.82)";
+          fillCol = "rgba(22, 163, 74, 0.055)";
+          lw = 1.75;
+        } else if (fSum.state === "wrong") {
+          strokeCol = "rgba(220, 38, 38, 0.84)";
+          fillCol = "rgba(220, 38, 38, 0.06)";
+          lw = 1.75;
+        } else if (fSum.state === "mixed") {
+          strokeCol = "rgba(71, 85, 105, 0.78)";
+          fillCol = "rgba(148, 163, 184, 0.045)";
+          lw = 1.65;
+        } else if (fSum.state === "pending") {
+          strokeCol = "rgba(161, 98, 7, 0.80)";
+          fillCol = "rgba(250, 204, 21, 0.06)";
+          lw = 1.65;
+        }
+      }
+      if (lowBox && !fillCol) {
+        strokeCol = "#d97706";
+        lw = 1.9;
+      }
+      if (fillCol) {
+        fxCtx.fillStyle = fillCol;
+        fxCtx.fillRect(x1, y1, bw, bh);
+      }
+      fxCtx.lineWidth = lw * inv;
+      fxCtx.strokeStyle = strokeCol;
       fxCtx.strokeRect(x1, y1, bw, bh);
       return;
     }
@@ -410,13 +454,13 @@ function renderFxCanvasNow() {
 
   // 2) 看答案模式：绘制选择题大区边界与各选择题框（当前焦点选择题同样跳过原直角框，由单框形变层接管）
   if (state.mode === "view" && p) {
-    if (pgGrade && pgGrade.has_schema && Array.isArray(pgGrade.choice_zones)) {
+    if (gradingOn && pgGrade && pgGrade.has_schema && Array.isArray(pgGrade.choice_zones)) {
       fxCtx.save();
       pgGrade.choice_zones.forEach(cz => {
         if (!cz.box || cz.box.length !== 4) return;
         const [zx1, zy1, zx2, zy2] = cz.box;
         fxCtx.lineWidth = 1.8 * inv;
-        fxCtx.strokeStyle = isIter ? "rgba(37, 99, 235, 0.55)" : "rgba(22, 163, 74, 0.65)";
+        fxCtx.strokeStyle = isIter ? "rgba(59, 110, 165, 0.55)" : "rgba(156, 114, 59, 0.58)";
         fxCtx.setLineDash([6 * inv, 4 * inv]);
         fxCtx.strokeRect(zx1, zy1, zx2 - zx1, zy2 - zy1);
       });
@@ -426,19 +470,19 @@ function renderFxCanvasNow() {
       if (it.kind !== "choice" || !it.box || it.box.length !== 4) return;
       if (skipFocusId && it.id === skipFocusId) return;
       const [x1, y1, x2, y2] = it.box;
-      const cg = pgGrade && pgGrade.items ? pgGrade.items[it.id] : null;
+      const cg = (gradingOn && pgGrade && pgGrade.items) ? pgGrade.items[it.id] : null;
       const low = state.showConf && isLowConfChoice(it);
-      fxCtx.lineWidth = (cg ? 1.9 : 1.55) * inv;
+      fxCtx.lineWidth = (cg ? 1.85 : 1.55) * inv;
       if (cg && cg.status === "correct") {
-        fxCtx.fillStyle = "rgba(22, 163, 74, 0.12)";
+        fxCtx.fillStyle = "rgba(22, 163, 74, 0.11)";
         fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
         fxCtx.strokeStyle = "#16a34a";
       } else if (cg && cg.status === "partial") {
-        fxCtx.fillStyle = "rgba(234, 88, 12, 0.14)";
+        fxCtx.fillStyle = "rgba(234, 88, 12, 0.13)";
         fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
         fxCtx.strokeStyle = "#ea580c";
       } else if (cg && cg.status === "wrong") {
-        fxCtx.fillStyle = "rgba(220, 38, 38, 0.14)";
+        fxCtx.fillStyle = "rgba(220, 38, 38, 0.13)";
         fxCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
         fxCtx.strokeStyle = "#dc2626";
       } else {
@@ -463,8 +507,8 @@ function renderFxCanvasNow() {
     const maxRad = Math.min(9 * inv, fw * 0.28, fh * 0.28);
     const rad = maxRad * ease;
 
-    // 外部柔白纸雾蒙版随 ease 平滑渐入（柔和压淡未选中字迹与框线，同时保持试卷明亮洁净）
-    const veilRgb = isIter ? "234, 241, 252" : "244, 248, 245";
+    // 外部柔白纸雾蒙版随 ease 平滑渐入（改卷用暖纸雾，迭代用冷蓝雾）
+    const veilRgb = isIter ? "234, 241, 252" : "249, 245, 237";
     fxCtx.fillStyle = `rgba(${veilRgb}, ${(0.60 * ease).toFixed(3)})`;
     fxCtx.beginPath();
     fxCtx.rect(0, 0, state.img.width, state.img.height);

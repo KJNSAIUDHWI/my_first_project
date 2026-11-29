@@ -5,38 +5,42 @@ if (REVIEWER) localStorage.setItem("reviewUserName", REVIEWER);
 
 /* ==================== 游戏风自定义键位（支持主/副双键位） ==================== */
 const DEFAULT_KEYBINDS = {
-  nextSubmit: ["d", "arrowright"],
-  prevPage:   ["a", "arrowleft"],
-  toggleMode: ["e", ""],
-  fitCanvas:  ["f", ""],
-  toggleAns:  ["q", ""],
-  nextLowConf:["l", ""],
-  deleteBox:  ["delete", "backspace"],
-  recognizeBox:["r", ""],
-  cls_0:      ["1", ""],
-  cls_1:      ["2", ""],
-  cls_4:      ["3", ""],
-  cls_2:      ["4", ""],
-  cls_3:      ["5", ""],
-  cls_5:      ["6", ""],
-  cls_6:      ["7", ""],
+  nextSubmit:   ["d", ""],
+  prevSubmit:   ["a", ""],
+  nextPageOnly: ["arrowright", ""],
+  prevPageOnly: ["arrowleft", ""],
+  toggleMode:   ["e", ""],
+  fitCanvas:    ["f", ""],
+  toggleAns:    ["q", ""],
+  nextLowConf:  ["l", ""],
+  deleteBox:    ["delete", "backspace"],
+  recognizeBox: ["r", ""],
+  cls_0:        ["1", ""],
+  cls_1:        ["2", ""],
+  cls_4:        ["3", ""],
+  cls_2:        ["4", ""],
+  cls_3:        ["5", ""],
+  cls_5:        ["6", ""],
+  cls_6:        ["7", ""],
 };
 const KEYBIND_LABELS = [
-  ["nextSubmit", "保存并看下一张试卷"],
-  ["prevPage",   "上一张试卷"],
-  ["toggleMode", "切换「看答案 / 调框模式」"],
-  ["fitCanvas",  "原卷适配窗口（复位缩放）"],
-  ["toggleAns",  "开关「显示答案」"],
-  ["nextLowConf","一键定位下一个低置信度项"],
-  ["deleteBox",  "删除选中框（调框模式，也可右键单击删）"],
-  ["recognizeBox","调用 API 识别选中框（调框模式大题/姓名框）"],
-  ["cls_0",      "调框类别：姓名学号"],
-  ["cls_1",      "调框类别：选择题区"],
-  ["cls_4",      "调框类别：非选答题区"],
-  ["cls_2",      "调框类别：选择题号"],
-  ["cls_3",      "调框类别：选择选项"],
-  ["cls_5",      "调框类别：单题框"],
-  ["cls_6",      "调框类别：单题题号"],
+  ["nextSubmit",   "保存并看下一张试卷（含自动领卷）"],
+  ["prevSubmit",   "保存并看上一张试卷"],
+  ["nextPageOnly", "仅看下一张试卷（不保存）"],
+  ["prevPageOnly", "仅看上一张试卷（不保存）"],
+  ["toggleMode",   "切换「看答案 / 调框模式」"],
+  ["fitCanvas",    "原卷适配窗口（复位缩放）"],
+  ["toggleAns",    "开关「显示答案」"],
+  ["nextLowConf",  "一键定位下一个低置信度项"],
+  ["deleteBox",    "删除选中框（调框模式，也可右键单击删）"],
+  ["recognizeBox", "调用 API 识别选中框（调框模式大题/姓名框）"],
+  ["cls_0",        "调框类别：姓名学号"],
+  ["cls_1",        "调框类别：选择题区"],
+  ["cls_4",        "调框类别：非选答题区"],
+  ["cls_2",        "调框类别：选择题号"],
+  ["cls_3",        "调框类别：选择选项"],
+  ["cls_5",        "调框类别：单题框"],
+  ["cls_6",        "调框类别：单题题号"],
 ];
 
 function cloneDefaultKeybinds() {
@@ -47,27 +51,31 @@ function cloneDefaultKeybinds() {
 function loadKeybinds() {
   const base = cloneDefaultKeybinds();
   try {
-    const raw2 = localStorage.getItem("reviewKeybinds_v2");
-    if (raw2) {
-      const saved = JSON.parse(raw2);
+    const raw3 = localStorage.getItem("reviewKeybinds_v3");
+    if (raw3) {
+      const saved = JSON.parse(raw3);
       for (const k of Object.keys(base)) {
         if (Array.isArray(saved[k])) base[k] = [saved[k][0] || "", saved[k][1] || ""];
         else if (typeof saved[k] === "string") base[k] = [saved[k], ""];
       }
       return base;
     }
-    const raw1 = localStorage.getItem("reviewKeybinds_v1");
-    if (raw1) {
-      const old = JSON.parse(raw1);
+    // 从 v2 迁移：保留非翻页自定义键位，翻页采用新的 A/D（保存切换）与 ←/→（仅切换）分离规范
+    const raw2 = localStorage.getItem("reviewKeybinds_v2");
+    if (raw2) {
+      const saved = JSON.parse(raw2);
       for (const k of Object.keys(base)) {
-        if (typeof old[k] === "string") base[k][0] = old[k];
+        if (["nextSubmit", "prevSubmit", "nextPageOnly", "prevPageOnly"].includes(k)) continue;
+        if (Array.isArray(saved[k])) base[k] = [saved[k][0] || "", saved[k][1] || ""];
+        else if (typeof saved[k] === "string") base[k] = [saved[k], ""];
       }
+      return base;
     }
   } catch {}
   return base;
 }
 function saveKeybinds(kb) {
-  localStorage.setItem("reviewKeybinds_v2", JSON.stringify(kb));
+  localStorage.setItem("reviewKeybinds_v3", JSON.stringify(kb));
 }
 function fmtKey(k) {
   if (!k) return "未设";
@@ -177,6 +185,9 @@ const state = {
   showOverlay: true,
   fillDisplayMode: localStorage.getItem("reviewFillDisplayMode") || "hover", // "hover" | "margin"
   showConf: localStorage.getItem("reviewShowConf") === "1",
+  showGradingColors: localStorage.getItem("reviewShowGradingColors") !== "0",
+  pageFilter: localStorage.getItem("reviewPageFilter") || "all", // "all" | "non_empty" | "empty" | "todo"
+  lowConfDiag: null,     // { x, y, targets }
   selectedItemId: null,
   pinnedItemId: null,
   overviewFilter: "all", // "all" | "wrong" | "unanswered" | "edited"
@@ -515,7 +526,8 @@ async function commitInlineBlankEdit(it, sub, blank, nextVal, moveDir = 0) {
 async function cycleBlankJudge(it, slotKey, curStatus) {
   const p = currentPage();
   if (!p || !it) return;
-  const order = ["correct", "partial", "wrong", "auto"];
+  // 填空题单空严格 0/1 二元判分（对 / 错 / 恢复自动），半对仅存在于多选题
+  const order = it.kind === "choice" ? ["correct", "partial", "wrong", "auto"] : ["correct", "wrong", "auto"];
   const idx = order.indexOf(curStatus);
   const nextStatus = order[(idx + 1) % order.length];
   try {
@@ -528,9 +540,10 @@ async function cycleBlankJudge(it, slotKey, curStatus) {
     });
     if (res.feedback) state.feedback = res.feedback;
     if (res.grading) state.grading = res.grading;
-    const lbl = { correct: "已判对", partial: "已判半分", wrong: "已判错", auto: "已恢复自动判分" }[nextStatus];
+    const lbl = { correct: "已判对", partial: "已判半对", wrong: "已判错", auto: "已恢复自动判分" }[nextStatus];
     toast(lbl, 1400);
     updateTopbar();
+    renderLeftList();
     refreshOverviewPanel();
     draw();
   } catch (err) {
@@ -615,7 +628,7 @@ function describeLowConfChoice(it) {
   if (oc !== null && oc >= 0.7) okParts.push(`涂卡${Math.round(oc * 100)}%`);
   return `${qno} · ${reasons.join(" + ")}${okParts.length ? `（${okParts.join(" ")}正常）` : ""}`;
 }
-function trustLowConfTarget(target) {
+function applyTrustToTarget(target) {
   if (!target) return;
   if (target.kind === "box") {
     if (state.workingBoxes[target.idx]) {
@@ -626,7 +639,12 @@ function trustLowConfTarget(target) {
     const it = target.item;
     state.itemEdits[it.id] = { ...(state.itemEdits[it.id] || {}), trusted: true, label: "已确认" };
   }
+}
+function trustLowConfTarget(target) {
+  if (!target) return;
+  applyTrustToTarget(target);
   state.focusedLowConf = null;
+  state.lowConfDiag = null;
   state.editingPopItemId = null;
   state.selectedItemId = null;
   state.lowConfCursor = -1;
@@ -635,7 +653,22 @@ function trustLowConfTarget(target) {
   updateTopbar();
   renderRightPanel();
   draw();
-  toast("已标记为信任，低置信度提醒已清除（按 D 保存）", 1900);
+  toast(`已标记为信任，低置信度提醒已清除（按 ${primaryKeyLabel("nextSubmit")} 保存）`, 1900);
+}
+function trustLowConfTargets(targets) {
+  if (!Array.isArray(targets) || !targets.length) return;
+  targets.forEach(applyTrustToTarget);
+  state.focusedLowConf = null;
+  state.lowConfDiag = null;
+  state.editingPopItemId = null;
+  state.selectedItemId = null;
+  state.lowConfCursor = -1;
+  updateDirtyBadge();
+  renderLeftList();
+  updateTopbar();
+  renderRightPanel();
+  draw();
+  toast(`已一键信任此处 ${targets.length} 项低置信度提示（按 ${primaryKeyLabel("nextSubmit")} 保存）`, 2000);
 }
 function getChoiceDisplayAnswer(it) {
   if (state.itemEdits[it.id] && state.itemEdits[it.id].answer !== undefined) return state.itemEdits[it.id].answer;
