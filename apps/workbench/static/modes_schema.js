@@ -440,11 +440,18 @@ $('btnOpenTrainDbDir').onclick = async () => {
 };
 $('btnPickTrainDbDir').onclick = async () => {
   try {
-    const picked = await api('/api/pick-folder', { method: 'POST', body: '{}' });
-    if (picked.path) {
-      const res = await api('/api/training-db', { method: 'POST', body: JSON.stringify({ training_db_dir: picked.path }) });
+    let chosen = '';
+    if (window.pywebview?.api?.pick_folder) {
+      const picked = await window.pywebview.api.pick_folder('');
+      if (picked && picked.path) chosen = picked.path;
+    } else {
+      const picked = await api('/api/pick-folder', { method: 'POST', body: '{}' });
+      if (picked && picked.path) chosen = picked.path;
+    }
+    if (chosen) {
+      const res = await api('/api/training-db', { method: 'POST', body: JSON.stringify({ training_db_dir: chosen }) });
       renderTrainingDbCard(res);
-      showBanner('gui', '已更新本地训练数据库路径：' + picked.path);
+      showBanner('gui', '已更新本地训练数据库路径：' + chosen);
     }
   } catch (err) { alert(err.message); }
 };

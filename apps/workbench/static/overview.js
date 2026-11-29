@@ -698,8 +698,11 @@ async function pingPresence(task = '总览') {
   } catch (_) {}
 }
 
+let SSE_ES = null;
 function connectSSE() {
+  if (SSE_ES) { try { SSE_ES.close(); } catch (_) {} SSE_ES = null; }
   const es = new EventSource('/api/events');
+  SSE_ES = es;
   es.onmessage = e => {
     try {
       const ev = JSON.parse(e.data);
@@ -741,6 +744,9 @@ function connectSSE() {
     } catch (_) {}
   };
 }
+window.addEventListener('beforeunload', () => {
+  if (SSE_ES) { try { SSE_ES.close(); } catch (_) {} SSE_ES = null; }
+});
 
 /* ==================== 事件绑定 ==================== */
 if ($('btnUserLabel')) $('btnUserLabel').textContent = getUserName() || '主机';

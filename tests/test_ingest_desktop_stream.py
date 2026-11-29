@@ -163,6 +163,31 @@ class TestIngestDesktopAndStream(unittest.TestCase):
         self.assertTrue(ok["ok"])
         self.assertEqual(opened, ["http://127.0.0.1:8904/?reviewer=%E4%B8%BB%E6%9C%BA"])
 
+    def test_single_instance_mutex_and_native_launcher_contract(self):
+        import os
+        from apps.workbench import desktop_shell
+
+        if os.name == "nt":
+            name = f"Local\\AutoGradeTestMutex_{os.getpid()}"
+            h1 = desktop_shell._acquire_single_instance_mutex(name)
+            self.assertIsNotNone(h1)
+            try:
+                h2 = desktop_shell._acquire_single_instance_mutex(name)
+                self.assertIsNone(h2)
+            finally:
+                desktop_shell._release_single_instance_mutex(h1)
+            h3 = desktop_shell._acquire_single_instance_mutex(name)
+            self.assertIsNotNone(h3)
+            desktop_shell._release_single_instance_mutex(h3)
+
+        cs_src = (desktop_shell.ROOT / "apps" / "workbench" / "launcher.cs").read_text(encoding="utf-8")
+        self.assertIn("AutoGradeWorkbench_Desktop_8888", cs_src)
+        self.assertIn("class NativeWebViewHost", cs_src)
+        self.assertIn("postMessageWithAdditionalObjects", cs_src)
+        self.assertIn("this.BeginInvoke", cs_src)
+        exe_path = desktop_shell.ROOT / "自动改卷工作台.exe"
+        self.assertTrue(exe_path.is_file() and exe_path.stat().st_size > 10000)
+
 
 if __name__ == "__main__":
     unittest.main()

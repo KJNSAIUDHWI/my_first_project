@@ -149,6 +149,12 @@ def make_handler(state: WorkbenchState):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def handle(self):
+            try:
+                super().handle()
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                pass
+
         def _serve_static(self, base_dir: Path, rel: str) -> None:
             clean_rel = urllib.parse.unquote(rel or "").lstrip("/").replace("\\", "/")
             if not clean_rel or ".." in Path(clean_rel).parts:

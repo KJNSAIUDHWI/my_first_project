@@ -125,6 +125,43 @@ def _extract_drop_paths(event: dict) -> list[str]:
     return paths
 
 
+def _acquire_single_instance_mutex(name: str = r"Local\AutoGradeWorkbench_Desktop_8888"):
+    """Windows 单实例互斥锁：若已有桌面壳在运行则直接激活前台窗口并返回 None。"""
+    if os.name != "nt":
+        return object()
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, True, name)
+        if not handle:
+            return object()
+        err = kernel32.GetLastError()
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW(None, "自动改卷工作台")
+            if hwnd:
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+            return None
+        return handle
+    except Exception:
+        return object()
+
+
+def _release_single_instance_mutex(handle) -> None:
+    if os.name != "nt" or not isinstance(handle, int) or handle <= 0:
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.ReleaseMutex(handle)
+        ctypes.windll.kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def launch_desktop(port: int = 8888, batches_root: Path | None = None, debug: bool = False) -> int:
     try:
         import webview
@@ -132,61 +169,74 @@ def launch_desktop(port: int = 8888, batches_root: Path | None = None, debug: bo
     except ImportError:
         return 42
 
-    _ensure_server_running(port, batches_root=batches_root)
-    url = f"http://127.0.0.1:{port}/"
-    bridge = DesktopBridge(ROOT)
+    mutex_handle = _acquire_single_instance_mutex(f"Local\\AutoGradeWorkbench_Desktop_{port}")
+    if mutex_handle is None:
+        return 0
 
-    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
-    webview.settings["ALLOW_DOWNLOADS"] = True
-    window = webview.create_window(
-        title="自动改卷工作台",
-        url=url,
-        js_api=bridge,
-        width=1440,
-        height=900,
-        min_size=(1060, 680),
-        background_color="#f7f3eb",
-        text_select=True,
-    )
-    bridge.window = window
+    try:
+        _ensure_server_running(port, batches_root=batches_root)
+        url = f"http://127.0.0.1:{port}/"
+        bridge = DesktopBridge(ROOT)
 
-    def _bind_drop_zones():
-        try:
-            window.evaluate_js("window.__IS_DESKTOP_SHELL__ = true;")
-        except Exception:
-            pass
+        webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        window = webview.create_window(
+            title="自动改卷工作台",
+            url=url,
+            js_api=bridge,
+            width=1440,
+            height=900,
+            min_size=(1060, 680),
+            background_color="#f7f3eb",
+            text_select=True,
+        )
+        bridge.window = window
 
-        def _make_handler(zone: str):
-            def _on_drop(ev):
-                paths = _extract_drop_paths(ev)
-                if not paths:
-                    return
-                payload = json.dumps(paths, ensure_ascii=False)
-                try:
-                    window.evaluate_js(
-                        f"window.__onDesktopDrop && window.__onDesktopDrop({json.dumps(zone)}, {payload});"
-                    )
-                except Exception:
-                    pass
-
-            return DOMEventHandler(_on_drop, True, True)
-
-        for sel, zone in (
-            ("#dropZonePaper", "paper"),
-            ("#dropZoneAnswer", "answer"),
-            ("#schemaStrip", "schema"),
-        ):
+        def _bind_drop_zones():
             try:
-                el = window.dom.get_element(sel)
-                if el is not None:
-                    el.events.drop += _make_handler(zone)
+                window.run_js("window.__IS_DESKTOP_SHELL__ = true;")
             except Exception:
                 pass
 
-    window.events.loaded += _bind_drop_zones
-    gui_backend = "edgechromium" if os.name == "nt" else None
-    webview.start(gui=gui_backend, debug=debug)
-    return 0
+            def _make_handler(zone: str):
+                def _on_drop(ev):
+                    paths = _extract_drop_paths(ev)
+                    if not paths:
+                        return
+                    payload = json.dumps(paths, ensure_ascii=False)
+                    try:
+                        window.run_js(
+                            f"window.__onDesktopDrop && window.__onDesktopDrop({json.dumps(zone)}, {payload});"
+                        )
+                    except Exception:
+                        pass
+
+                return DOMEventHandler(_on_drop, True, True)
+
+            for sel, zone in (
+                ("#dropZonePaper", "paper"),
+                ("#dropZoneAnswer", "answer"),
+            ):
+                try:
+                    el = window.dom.get_element(sel)
+                    if el is not None:
+                        el.events.drop += _make_handler(zone)
+                except Exception:
+                    pass
+
+        window.events.loaded += _bind_drop_zones
+        gui_backend = "edgechromium" if os.name == "nt" else None
+        storage_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AutoGradeWorkbench" / "WebView2Py"
+        storage_dir.mkdir(parents=True, exist_ok=True)
+        webview.start(
+            gui=gui_backend,
+            debug=debug,
+            private_mode=False,
+            storage_path=str(storage_dir),
+        )
+        return 0
+    finally:
+        _release_single_instance_mutex(mutex_handle)
 
 
 def main(argv: list[str] | None = None) -> int:
