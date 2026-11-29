@@ -614,7 +614,14 @@ def get_training_db_status(root: Path = ROOT, batches_root: Path = DEFAULT_BATCH
         img_dir = db_dir / task / "images"
         if img_dir.is_dir():
             try:
-                counts[task] = sum(1 for f in img_dir.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTS)
+                cnt = 0
+                with os.scandir(img_dir) as it:
+                    for entry in it:
+                        if entry.is_file(follow_symlinks=False):
+                            dot = entry.name.rfind(".")
+                            if dot != -1 and entry.name[dot:].lower() in IMAGE_EXTS:
+                                cnt += 1
+                counts[task] = cnt
             except OSError:
                 counts[task] = 0
     choice_csv = db_dir / "choice" / "labels.csv"

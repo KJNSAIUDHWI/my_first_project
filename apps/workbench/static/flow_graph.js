@@ -134,7 +134,7 @@ const PipeFlow = (() => {
     const stage = $('pipeArchStage');
     const svg = $('pipeArchSvg');
     const pillsHost = $('pipeEdgePills');
-    if (!stage || !svg || !pillsHost || stage.offsetWidth === 0 || ARCH_COLLAPSED) return;
+    if (ARCH_COLLAPSED || !stage || !svg || !pillsHost || stage.offsetWidth === 0) return;
     const sr = stage.getBoundingClientRect();
     const layoutKey = `${Math.round(sr.width)}x${Math.round(sr.height)}`;
     if (!force && lastLayoutKey === layoutKey && Object.keys(edgeEls).length === EDGES.length) {

@@ -483,7 +483,14 @@ function updateEnvStatusPill(rep) {
 function renderOverview(data) {
   OVERVIEW = data;
   const isHost = !!data.is_host;
-  const workMode = data.work_mode === 'iteration' ? 'iteration' : 'grading';
+  const serverMode = data.work_mode === 'iteration' ? 'iteration' : 'grading';
+  const modeLocked = Boolean(
+    (typeof WORK_MODE_PENDING === 'string' && WORK_MODE_PENDING)
+    || (typeof WORK_MODE_LOCK_UNTIL === 'number' && Date.now() < WORK_MODE_LOCK_UNTIL)
+    || (typeof isTransitionActive === 'function' && isTransitionActive())
+  );
+  const workMode = (modeLocked && typeof WORK_MODE === 'string') ? WORK_MODE : serverMode;
+  if (workMode !== serverMode) data.work_mode = workMode;
   WORK_MODE = workMode;
 
   // 主机不重复展示「主机」双徽章；协作者展示蓝色协作者标签
@@ -494,7 +501,9 @@ function renderOverview(data) {
     : `已连主机 ${window.location.host}`;
 
   $('workModePill').classList.toggle('hidden', !isHost);
-  applyWorkModeUI(workMode, false);
+  if (!(typeof isTransitionActive === 'function' && isTransitionActive())) {
+    applyWorkModeUI(workMode, false);
+  }
 
   $('hostStepper').classList.toggle('hidden', !isHost);
   if ($('btnLanShare')) $('btnLanShare').classList.toggle('hidden', !isHost);
@@ -698,8 +707,11 @@ function connectSSE() {
     try {
       const ev = JSON.parse(e.data);
       const isLiveProgressTick = ev.step === 'recognize' && ev.status === 'running' && !!ev.progress;
-      if (ev.message && !isLiveProgressTick) showBanner(ev.source || 'gui', ev.message, 4000);
-      if (ev.step === 'check') highlightElement('tabCheck');
+      const isSelfModeEcho = ev.step === 'work_mode' && (ev.source || 'gui') === 'gui' && ev.work_mode === WORK_MODE;
+      if (ev.message && !isLiveProgressTick && !isSelfModeEcho) showBanner(ev.source || 'gui', ev.message, 4000);
+      if (ev.step === 'work_mode' && (ev.work_mode === 'grading' || ev.work_mode === 'iteration') && ev.work_mode !== WORK_MODE) {
+        applyWorkModeUI(ev.work_mode, true);
+      } else if (ev.step === 'check') highlightElement('tabCheck');
       else if (ev.step === 'ingest') highlightElement('tabIngest');
       else if (ev.step === 'recognize') {
         // 携带实时节点进度时直接秒级驱动架构图与真实数据脉冲，无需额外等 HTTP 轮询

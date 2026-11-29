@@ -158,6 +158,8 @@ class WorkbenchState:
         self._stop_event = threading.Event()
         self.last_check: dict | None = None
         self.last_memory_plan: dict | None = None
+        self._hw_cache: dict | None = None
+        self._agents_cache: tuple[float, dict] | None = None
         self.ui_states: dict[str, dict] = {}
         self.ai_manager = agent_providers.AiSessionManager(
             self.root,
@@ -1924,6 +1926,19 @@ def make_handler(state: WorkbenchState):
                 rec_summary = state._read_run_stats(Path(active["recognize_dir"])) if active else None
                 diag_mod = core._load_diag_module(state.root)
                 active_schema = exam_schema_mod.load_batch_schema(core.batch_root_dir(active)) if active else None
+                cfg_cur = core.load_config(state.batches_root) if self._is_host() else {}
+                agents_snap = None
+                hw_snap = {}
+                if self._is_host():
+                    now_ts = time.time()
+                    if state._agents_cache and (now_ts - state._agents_cache[0]) < 15.0:
+                        agents_snap = state._agents_cache[1]
+                    else:
+                        agents_snap = agent_providers.detect_all_agents(cfg_cur, deep=False)
+                        state._agents_cache = (now_ts, agents_snap)
+                    if state._hw_cache is None:
+                        state._hw_cache = diag_mod.probe_compute_hardware()
+                    hw_snap = state._hw_cache
                 data.update({
                     "is_host": self._is_host(),
                     "lan_ip": lan_ip,
@@ -1939,13 +1954,13 @@ def make_handler(state: WorkbenchState):
                     "benchmark_job": state.benchmark_job_snapshot() if self._is_host() else None,
                     "ai_job": state.ai_job_snapshot() if self._is_host() else None,
                     "ai_sessions": state.ai_manager.list_sessions() if self._is_host() else None,
-                    "zcode": core.find_zcode(core.load_config(state.batches_root)) if self._is_host() else None,
-                    "agents": agent_providers.detect_all_agents(core.load_config(state.batches_root), deep=False) if self._is_host() else None,
+                    "zcode": core.find_zcode(cfg_cur) if self._is_host() else None,
+                    "agents": agents_snap,
                     "pipeline_lease": core.read_pipeline_lease(state.batches_root) if self._is_host() else None,
                     "infer_settings": core.get_infer_settings(state.batches_root) if self._is_host() else {},
-                    "hardware": diag_mod.probe_compute_hardware() if self._is_host() else {},
+                    "hardware": hw_snap,
                     "last_check": state.last_check if self._is_host() else None,
-                    "config": core.load_config(state.batches_root) if self._is_host() else {},
+                    "config": cfg_cur,
                 })
                 self._send_json(200, data)
                 return
@@ -2256,32 +2271,46 @@ def make_handler(state: WorkbenchState):
                             cur_dis.pop(str(wid), None)
                         patch["dismissed_env_warnings"] = cur_dis
                 cfg = core.save_config(patch, state.batches_root)
-                # 若切换了工作模式且 8904 正在运行，顺手热同步给 8904
+                # 若切换了工作模式且 8904 正在运行，后台线程异步热同步给 8904，绝不阻塞切模式响应
                 if "work_mode" in patch:
-                    try:
-                        req_wm = urllib.request.Request(
-                            "http://127.0.0.1:8904/api/work-mode",
-                            data=json.dumps({"work_mode": patch["work_mode"]}).encode("utf-8"),
-                            headers={"Content-Type": "application/json", "X-AutoGrade-Internal": "cli"},
-                            method="POST",
-                        )
-                        urllib.request.urlopen(req_wm, timeout=1.0).close()
-                    except Exception:
-                        pass
-                state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
+                    _wm_val = patch["work_mode"]
+                    def _sync_8904_mode(_mode: str = _wm_val) -> None:
+                        try:
+                            req_wm = urllib.request.Request(
+                                "http://127.0.0.1:8904/api/work-mode",
+                                data=json.dumps({"work_mode": _mode}).encode("utf-8"),
+                                headers={"Content-Type": "application/json", "X-AutoGrade-Internal": "cli"},
+                                method="POST",
+                            )
+                            urllib.request.urlopen(req_wm, timeout=1.0).close()
+                        except Exception:
+                            pass
+                    threading.Thread(target=_sync_8904_mode, daemon=True).start()
+                agent_keys = {"opencode_path", "zcode_exe", "zcode_cli", "agent_paths", "agent_custom_cmd", "ai_helper_provider"}
+                check_keys = agent_keys | {"dismissed_env_warnings", "infer_device", "training_db_dir", "training_db_enabled"}
+                need_agents = bool(agent_keys & set(patch.keys())) or state._agents_cache is None
+                need_check = bool(check_keys & set(patch.keys())) or state.last_check is None
+                if need_check:
+                    state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
+                if need_agents:
+                    agents_res = agent_providers.detect_all_agents(cfg, deep=False)
+                    state._agents_cache = (time.time(), agents_res)
+                else:
+                    agents_res = state._agents_cache[1]
+                cur_mode = core.get_work_mode(state.batches_root)
                 state.bus.publish({
                     "source": str(body.get("source") or "gui"),
                     "step": "work_mode" if "work_mode" in patch else "check",
                     "status": "done",
-                    "work_mode": core.get_work_mode(state.batches_root),
-                    "message": f"已切换到{'改试卷模式' if core.get_work_mode(state.batches_root) == 'grading' else '模型迭代模式'}" if "work_mode" in patch else "工作台配置已更新",
+                    "work_mode": cur_mode,
+                    "message": f"已切换到{'改试卷模式' if cur_mode == 'grading' else '模型迭代模式'}" if "work_mode" in patch else "工作台配置已更新",
                 })
                 self._send_json(200, {
                     "ok": True,
                     "config": cfg,
-                    "work_mode": core.get_work_mode(state.batches_root),
+                    "work_mode": cur_mode,
                     "training_db": core.get_training_db_status(state.root, state.batches_root),
-                    "agents": agent_providers.detect_all_agents(cfg, deep=False),
+                    "agents": agents_res,
                     "infer_settings": core.get_infer_settings(state.batches_root),
                     "check": state.last_check,
                 })

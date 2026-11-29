@@ -45,6 +45,7 @@ function highlightElement(id, durationMs = 2600) {
 }
 
 let ACTIVE_VT = null;
+function isTransitionActive() { return Boolean(ACTIVE_VT); }
 
 function clickOriginFromEvent(ev, fallbackEl = null) {
   if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY) && (ev.clientX !== 0 || ev.clientY !== 0)) {
@@ -69,20 +70,31 @@ function playFallbackWave(tone, originPt) {
   void wave.offsetWidth;
   wave.classList.add('play');
   clearTimeout(wave._wt);
-  wave._wt = setTimeout(() => wave.classList.remove('play'), 540);
+  wave._wt = setTimeout(() => wave.classList.remove('play'), 560);
 }
 
 /**
- * 高帧率零重排圆形水波揭屏引擎（供模式切换与步骤切换共用）：
- * - 切换瞬间锁定 CSS 过渡（html.vt-active），确保新快照仅光栅化 1 次、全程 GPU 合成层动画
- * - 连续快速点击自动安全中断上一次动画（skipTransition），杜绝排队掉帧
- * - 降级路径使用纯 transform:scale + opacity 合成层波纹
+ * 高帧率圆形水波揭屏引擎（供模式切换与步骤切换共用）：
+ * - 不使用 html * 全树 transition 锁死，零全树样式重算卡顿
+ * - 舒展缓动曲线让水波弧线肉眼清晰扫过整屏，同时通过 onReady 协同触发胶囊滑块与双翼步骤条
+ * - 连续快速点击自动安全中断上一次动画（skipTransition），绝不排队掉帧
+ * - 返回完成 Promise，便于提示横幅在动画落定后再轻柔弹出
  */
-function runCircularTransition({ originPt = null, durationMs = 380, waveTone = 'warm', mutateDOM, fallbackAfter = null }) {
+function runCircularTransition({
+  originPt = null,
+  durationMs = 420,
+  easing = 'cubic-bezier(0.35, 0.05, 0.2, 1)',
+  waveTone = 'warm',
+  mutateDOM,
+  onReady = null,
+  onFinish = null,
+  fallbackAfter = null,
+}) {
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (reduceMotion || IS_MIRROR_MODE || typeof mutateDOM !== 'function') {
     if (typeof mutateDOM === 'function') mutateDOM();
-    return;
+    if (typeof onFinish === 'function') onFinish();
+    return Promise.resolve();
   }
   const wx = Number.isFinite(originPt?.x) ? originPt.x : window.innerWidth * 0.5;
   const wy = Number.isFinite(originPt?.y) ? originPt.y : 56;
@@ -93,35 +105,38 @@ function runCircularTransition({ originPt = null, durationMs = 380, waveTone = '
       ACTIVE_VT = null;
     }
     const maxR = Math.hypot(Math.max(wx, window.innerWidth - wx), Math.max(wy, window.innerHeight - wy));
-    document.documentElement.classList.add('vt-active');
     let vt;
     try {
       vt = document.startViewTransition(() => {
         mutateDOM();
       });
     } catch (_) {
-      document.documentElement.classList.remove('vt-active');
       mutateDOM();
-      return;
+      if (typeof onFinish === 'function') onFinish();
+      return Promise.resolve();
     }
     ACTIVE_VT = vt;
     vt.ready.then(() => {
       if (ACTIVE_VT !== vt) return;
       document.documentElement.animate(
         { clipPath: [`circle(0px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`, `circle(${maxR.toFixed(0)}px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`] },
-        { duration: durationMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)' }
+        { duration: durationMs, easing, pseudoElement: '::view-transition-new(root)' }
       );
-    }).catch(() => {});
-    vt.finished.finally(() => {
-      if (ACTIVE_VT === vt) ACTIVE_VT = null;
-      document.documentElement.classList.remove('vt-active');
+      if (typeof onReady === 'function') onReady();
+    }).catch(() => {
+      if (typeof onFinish === 'function') onFinish();
     });
-    return;
+    return vt.finished.catch(() => {}).finally(() => {
+      if (ACTIVE_VT === vt) ACTIVE_VT = null;
+      if (typeof onFinish === 'function') onFinish();
+    });
   }
 
   mutateDOM();
   if (typeof fallbackAfter === 'function') fallbackAfter();
   playFallbackWave(waveTone, { x: wx, y: wy });
+  if (typeof onFinish === 'function') onFinish();
+  return Promise.resolve();
 }
 
 function applyViewDOM(view) {
@@ -139,7 +154,7 @@ function applyViewDOM(view) {
   });
   // 同步预排 SVG 连线，确保进入新快照前箭头已完全就位，水波展开期间零重排零闪现
   if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
-  if (view === 'overview' && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
+  if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
 }
 
 function setView(view, opts = null) {
@@ -149,17 +164,18 @@ function setView(view, opts = null) {
     const tone = (typeof WORK_MODE === 'string' && WORK_MODE === 'iteration') ? 'cool' : 'warm';
     runCircularTransition({
       originPt: opts.originPt || null,
-      durationMs: opts.durationMs || 380,
+      durationMs: opts.durationMs || 420,
       waveTone: tone,
       mutateDOM: () => applyViewDOM(view),
+      onFinish: () => scheduleReportUiState(),
     });
-  } else {
-    applyViewDOM(view);
-    requestAnimationFrame(() => {
-      if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
-      if (view === 'overview' && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
-    });
+    return;
   }
+  applyViewDOM(view);
+  requestAnimationFrame(() => {
+    if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
+    if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
+  });
   scheduleReportUiState();
 }
 

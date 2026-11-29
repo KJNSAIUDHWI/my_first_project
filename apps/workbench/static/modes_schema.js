@@ -2,6 +2,8 @@
 // 初始化
 /* ==================== 双模式冷暖分色切换（Codex 胶囊 + 径向波纹动效）+ 答案弹窗 + 静默内存预算 ==================== */
 let WORK_MODE = 'grading';
+let WORK_MODE_PENDING = null;
+let WORK_MODE_LOCK_UNTIL = 0;
 let LAST_PREFLIGHT_BATCH = '';
 let CURRENT_SCHEMA_OBJ = null;
 
@@ -13,14 +15,19 @@ function playModeWave(mode, originPt) {
   playFallbackWave(mode === 'iteration' ? 'cool' : 'warm', pt);
 }
 
-function applyWorkModeDOM(m, animateStepper = false) {
+function applyWorkModeDOM(m, animateStepper = false, opts = null) {
   const isGrading = m === 'grading';
+  const deferMotion = Boolean(opts && opts.deferMotion);
   const modeChanged = document.body.dataset.workMode !== m;
   WORK_MODE = m;
   document.body.dataset.workMode = m;
   const pill = $('workModePill');
   if (pill) {
-    if (pill.dataset.mode !== m) pill.dataset.mode = m;
+    if (!deferMotion && pill.dataset.mode !== m) {
+      if (!animateStepper) pill.classList.add('no-anim');
+      pill.dataset.mode = m;
+      if (!animateStepper) requestAnimationFrame(() => pill.classList.remove('no-anim'));
+    }
     pill.querySelectorAll('.mode-cap-btn').forEach(btn => {
       const on = btn.dataset.workMode === m;
       btn.classList.toggle('active', on);
@@ -28,7 +35,7 @@ function applyWorkModeDOM(m, animateStepper = false) {
     });
   }
   const stepper = $('hostStepper');
-  if (stepper && stepper.classList.contains('mode-grading') !== isGrading) {
+  if (!deferMotion && stepper && stepper.classList.contains('mode-grading') !== isGrading) {
     stepper.classList.toggle('no-anim', !animateStepper);
     if (!animateStepper) void stepper.offsetWidth;
     stepper.classList.toggle('mode-grading', isGrading);
@@ -60,6 +67,11 @@ function applyWorkModeDOM(m, animateStepper = false) {
     }
   }
   if ($('btnEnvPill')) $('btnEnvPill').classList.toggle('hidden', !OVERVIEW?.is_host || !isGrading);
+  if ($('btnOpenMemDialog') && OVERVIEW?.active_batch && modeChanged) {
+    $('btnOpenMemDialog').innerHTML = isGrading
+      ? `${uiIcon('zap', 'ui-ico-xs')}<span>内存暂存</span>`
+      : `${uiIcon('hardDrive', 'ui-ico-xs')}<span>硬盘缓存</span>`;
+  }
 
   const secWrap = $('secondaryWrap');
   if (secWrap && OVERVIEW) {
@@ -77,7 +89,7 @@ function applyWorkModeDOM(m, animateStepper = false) {
   }
   if (modeChanged) {
     if (CURRENT_VIEW === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
-    if (CURRENT_VIEW === 'overview' && typeof PipeFlow !== 'undefined') PipeFlow.relayout(true);
+    if (CURRENT_VIEW === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout(true);
   }
 }
 
@@ -90,18 +102,56 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!animate || reduceMotion) {
     applyWorkModeDOM(m, false);
-    return;
+    return Promise.resolve();
   }
   const pt = (originPt && Number.isFinite(originPt.x) && Number.isFinite(originPt.y))
     ? originPt
     : clickOriginFromEvent(null, $('workModePill'));
+  const hasVT = typeof document.startViewTransition === 'function' && !IS_MIRROR_MODE;
+  const pill = $('workModePill');
+  const stepper = $('hostStepper');
 
-  // View Transitions 下一次性在快照内更新主题与步骤条（0 次逐帧重排），水波从胶囊圆心向双翼平滑展开
-  runCircularTransition({
+  const syncFinalMotionState = () => {
+    const cur = WORK_MODE === 'iteration' ? 'iteration' : 'grading';
+    if (pill) {
+      pill.classList.remove('no-anim');
+      if (pill.dataset.mode !== cur) pill.dataset.mode = cur;
+    }
+    if (stepper) {
+      stepper.classList.remove('no-anim');
+      const wantGrading = cur === 'grading';
+      if (stepper.classList.contains('mode-grading') !== wantGrading) {
+        stepper.classList.toggle('mode-grading', wantGrading);
+      }
+    }
+  };
+
+  // 水波揭屏 + 胶囊滑块滑动 + 双翼步骤条（2 步 ⇄ 4 步）同步协调演绎：
+  // 1) 快照内保持胶囊滑块与双翼的出发态（零强排 offsetWidth），主题色与文案切为目标态
+  // 2) 水波从点击圆心荡开的瞬间，下一帧同步触发胶囊滑块 GPU 位移 + 双翼步骤条平滑滑展/收拢
+  return runCircularTransition({
     originPt: pt,
-    durationMs: 500,
+    durationMs: 540,
+    easing: 'cubic-bezier(0.35, 0.05, 0.2, 1)',
     waveTone: m === 'iteration' ? 'cool' : 'warm',
-    mutateDOM: () => applyWorkModeDOM(m, typeof document.startViewTransition !== 'function'),
+    mutateDOM: () => applyWorkModeDOM(m, !hasVT, { deferMotion: hasVT }),
+    onReady: () => {
+      requestAnimationFrame(() => {
+        if (WORK_MODE !== m) return;
+        if (pill) {
+          pill.classList.remove('no-anim');
+          pill.dataset.mode = m;
+        }
+        if (stepper) {
+          stepper.classList.remove('no-anim');
+          stepper.classList.toggle('mode-grading', isGrading);
+        }
+      });
+    },
+    onFinish: () => {
+      syncFinalMotionState();
+      scheduleReportUiState();
+    },
   });
 }
 
@@ -109,14 +159,28 @@ document.querySelectorAll('#workModePill .mode-cap-btn').forEach(btn => {
   btn.onclick = async e => {
     const nextMode = btn.dataset.workMode;
     if (!nextMode || nextMode === WORK_MODE) return;
-    const originPt = { x: e.clientX, y: e.clientY };
-    applyWorkModeUI(nextMode, true, originPt);
+    const originPt = clickOriginFromEvent(e, btn);
+    WORK_MODE_PENDING = nextMode;
+    WORK_MODE_LOCK_UNTIL = Date.now() + 2600;
+    const memOn = nextMode === 'grading';
+    const animDone = applyWorkModeUI(nextMode, true, originPt);
     try {
-      const res = await api('/api/config', { method: 'POST', body: JSON.stringify({ work_mode: nextMode, memory_crops: nextMode === 'grading' }) });
+      const res = await api('/api/config', { method: 'POST', body: JSON.stringify({ work_mode: nextMode, memory_crops: memOn }) });
+      if (WORK_MODE_PENDING === nextMode) WORK_MODE_PENDING = null;
+      if (OVERVIEW) {
+        OVERVIEW.work_mode = res.work_mode || nextMode;
+        if (res.infer_settings) OVERVIEW.infer_settings = res.infer_settings;
+        if (res.training_db) OVERVIEW.training_db = res.training_db;
+      }
+      await animDone;
+      if (WORK_MODE !== nextMode) return;
       if (res.training_db) renderTrainingDbCard(res.training_db);
+      if (OVERVIEW) renderMemCropStrip(OVERVIEW);
       showBanner('gui', nextMode === 'grading' ? '已切换到「改试卷模式」（暖色 · 极简两步改卷）' : '已切换到「模型迭代模式」（冷色 · 展开环境自检与训练库）');
-      await refreshOverview();
     } catch (err) {
+      if (WORK_MODE_PENDING === nextMode) WORK_MODE_PENDING = null;
+      WORK_MODE_LOCK_UNTIL = 0;
+      await animDone;
       showBanner('gui', '切换模式失败：' + err.message);
     }
   };
