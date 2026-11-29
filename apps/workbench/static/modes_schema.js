@@ -79,7 +79,10 @@ function applyWorkModeDOM(m, animateStepper = false, opts = null) {
     secWrap.classList.toggle('hidden', !OVERVIEW.is_host || isGrading || !hasSec);
   }
   if (isGrading && (CURRENT_VIEW === 'train' || CURRENT_VIEW === 'check')) {
-    applyViewDOM(OVERVIEW?.active_batch ? 'overview' : 'ingest');
+    applyViewDOM(OVERVIEW?.active_batch ? 'overview' : 'ingest', { instantBg: true, instantIndicator: !animateStepper, syncSvg: true });
+  } else {
+    syncBackgroundTheme(m, CURRENT_VIEW, { instant: true });
+    if (!deferMotion) syncStepperIndicator(!animateStepper);
   }
   if ($('btnBackFromCheck')) {
     $('btnBackFromCheck').classList.toggle('hidden', !(CURRENT_VIEW === 'check' && isGrading));
@@ -88,7 +91,7 @@ function applyWorkModeDOM(m, animateStepper = false, opts = null) {
     $('topSub').textContent = isGrading ? '改试卷模式 · 暖色轻量批改' : '模型迭代模式 · 冷色训练调优';
   }
   if (modeChanged) {
-    if (CURRENT_VIEW === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
+    if (CURRENT_VIEW === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(true);
     if (CURRENT_VIEW === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout(true);
   }
 }
@@ -146,10 +149,13 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
           stepper.classList.remove('no-anim');
           stepper.classList.toggle('mode-grading', isGrading);
         }
+        syncStepperIndicator(false);
       });
     },
     onFinish: () => {
       syncFinalMotionState();
+      syncStepperIndicator(false);
+      setTimeout(() => syncStepperIndicator(false), 120);
       scheduleReportUiState();
     },
   });
@@ -185,6 +191,15 @@ document.querySelectorAll('#workModePill .mode-cap-btn').forEach(btn => {
     }
   };
 });
+
+const _hostStepperEl = $('hostStepper');
+if (_hostStepperEl) {
+  _hostStepperEl.addEventListener('transitionend', e => {
+    if (e.propertyName === 'flex-grow' || e.propertyName === 'max-width') {
+      if (typeof syncStepperIndicator === 'function') syncStepperIndicator(false);
+    }
+  });
+}
 
 function renderSchemaStrip(data) {
   const ab = data.active_batch;

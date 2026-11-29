@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace AutoGradeLauncher
 {
@@ -175,20 +177,67 @@ namespace AutoGradeLauncher
             return null;
         }
 
+        private static string QueryAppPath(string exeName)
+        {
+            string subKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName;
+            RegistryKey[] roots = { Registry.CurrentUser, Registry.LocalMachine };
+            foreach (RegistryKey rk in roots)
+            {
+                try
+                {
+                    using (RegistryKey key = rk.OpenSubKey(subKey))
+                    {
+                        if (key == null) continue;
+                        string val = key.GetValue("") as string;
+                        if (!string.IsNullOrWhiteSpace(val))
+                        {
+                            val = val.Trim().Trim('"');
+                            if (File.Exists(val)) return val;
+                        }
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
         private static void OpenAppWindow(string url)
         {
-            string[] browsers = {
-                @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-                @"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string progX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string prog = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+
+            var candidates = new List<string>();
+            string regEdge = QueryAppPath("msedge.exe");
+            string regChrome = QueryAppPath("chrome.exe");
+            if (!string.IsNullOrEmpty(regEdge)) candidates.Add(regEdge);
+            if (!string.IsNullOrEmpty(regChrome)) candidates.Add(regChrome);
+
+            string[] fallbacks = {
+                Path.Combine(progX86, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(prog, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(local, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(prog, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(progX86, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(local, @"Google\Chrome\Application\chrome.exe"),
             };
-            foreach (string exe in browsers)
+            foreach (string p in fallbacks)
+            {
+                if (!string.IsNullOrWhiteSpace(p) && !candidates.Contains(p)) candidates.Add(p);
+            }
+
+            foreach (string exe in candidates)
             {
                 if (File.Exists(exe))
                 {
                     try
                     {
-                        Process.Start(new ProcessStartInfo { FileName = exe, Arguments = "--app=" + url, UseShellExecute = false });
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = exe,
+                            Arguments = "--app=" + url + " --window-size=1440,900",
+                            UseShellExecute = false
+                        });
                         return;
                     }
                     catch { }

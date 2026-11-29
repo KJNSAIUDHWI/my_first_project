@@ -27,13 +27,19 @@ function bezierPath(a, b, vertical = false) {
   return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
 }
 
-/* Step 1：与识别流同构的 6 节点体检 DAG 连线（配色随当前冷暖模式自适应，拒绝突兀亮绿） */
+/* Step 1：与识别流同构的 6 节点体检 DAG 连线（配色随当前冷暖模式自适应，带布局与状态缓存避免切步骤重复重建 SVG） */
 let ENV_STATES = { orient: 'ok', m1: 'ok', m2: 'ok', m3: 'ok', vlm: 'ok', review: 'ok' };
-function drawEnvArchConnectors() {
+let _lastEnvArchKey = '';
+function drawEnvArchConnectors(force = false) {
   const stage = $('envDagStage') || $('envArchStage');
   const svg = $('envArchSvg');
   if (!stage || !svg || stage.offsetWidth === 0) return;
   const sr = stage.getBoundingClientRect();
+  const modeKey = document.body.dataset.workMode || 'grading';
+  const stKey = `${ENV_STATES.orient}|${ENV_STATES.m1}|${ENV_STATES.m2}|${ENV_STATES.m3}|${ENV_STATES.vlm}|${ENV_STATES.review}`;
+  const layoutKey = `${Math.round(sr.width)}x${Math.round(sr.height)}:${modeKey}:${stKey}`;
+  if (!force && _lastEnvArchKey === layoutKey && svg.childElementCount > 0) return;
+  _lastEnvArchKey = layoutKey;
   svg.innerHTML = '';
   const cs = getComputedStyle(document.body);
   const okColor = (cs.getPropertyValue('--ok-edge') || '#60a5fa').trim();
@@ -345,8 +351,14 @@ const PipeFlow = (() => {
   return { relayout, applyEdgeVisual, ingestSnapshot, triggerReviewPulse };
 })();
 
+let _resizeRaf = 0;
 window.addEventListener('resize', () => {
-  if (CURRENT_VIEW === 'check') drawEnvArchConnectors();
-  if (CURRENT_VIEW === 'overview') PipeFlow.relayout(true);
+  if (_resizeRaf) cancelAnimationFrame(_resizeRaf);
+  _resizeRaf = requestAnimationFrame(() => {
+    _resizeRaf = 0;
+    if (typeof syncStepperIndicator === 'function') syncStepperIndicator(true);
+    if (CURRENT_VIEW === 'check') drawEnvArchConnectors(true);
+    if (CURRENT_VIEW === 'overview') PipeFlow.relayout(true);
+  });
 });
 

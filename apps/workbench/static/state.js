@@ -139,7 +139,72 @@ function runCircularTransition({
   return Promise.resolve();
 }
 
-function applyViewDOM(view) {
+const VIEW_ORDER = { check: 0, ingest: 1, overview: 2, train: 3 };
+const VIEW_EL_MAP = { check: 'viewCheck', ingest: 'viewIngest', overview: 'viewOverview', train: 'viewTrain' };
+let _activeBgSlot = 0;
+let _currentBgTheme = '';
+let _activeViewAnim = null;
+let _svgLayoutRaf = 0;
+
+function syncBackgroundTheme(mode, view, opts = null) {
+  const stage = $('bgStage');
+  const layerA = $('bgLayerA');
+  const layerB = $('bgLayerB');
+  if (!stage || !layerA || !layerB) return;
+  const m = mode === 'iteration' ? 'iteration' : 'grading';
+  const v = VIEW_EL_MAP[view] ? view : 'overview';
+  const theme = `${m}:${v}`;
+  if (theme === _currentBgTheme) return;
+  const instant = Boolean(opts && opts.instant) || IS_MIRROR_MODE
+    || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  _currentBgTheme = theme;
+  const curEl = _activeBgSlot === 0 ? layerA : layerB;
+  const nextEl = _activeBgSlot === 0 ? layerB : layerA;
+  if (instant) {
+    stage.classList.add('instant');
+    curEl.dataset.theme = theme;
+    curEl.classList.add('is-visible');
+    nextEl.classList.remove('is-visible');
+    requestAnimationFrame(() => stage.classList.remove('instant'));
+    return;
+  }
+  stage.classList.remove('instant');
+  nextEl.dataset.theme = theme;
+  nextEl.classList.add('is-visible');
+  curEl.classList.remove('is-visible');
+  _activeBgSlot = _activeBgSlot === 0 ? 1 : 0;
+}
+
+function syncStepperIndicator(instant = false) {
+  const stepper = $('hostStepper');
+  const ind = $('stepperIndicator');
+  if (!stepper || !ind || stepper.classList.contains('hidden')) return;
+  const activeTab = stepper.querySelector('.step-tab.active');
+  if (!activeTab || activeTab.offsetWidth < 20) {
+    ind.style.opacity = '0';
+    return;
+  }
+  const inset = Math.min(18, Math.max(10, Math.round(activeTab.offsetWidth * 0.08)));
+  const x = activeTab.offsetLeft + inset;
+  const w = Math.max(24, activeTab.offsetWidth - inset * 2);
+  if (instant) stepper.classList.add('no-anim');
+  ind.style.transform = `translate3d(${x.toFixed(1)}px, 0, 0)`;
+  ind.style.width = `${w.toFixed(1)}px`;
+  ind.style.opacity = '1';
+  if (instant) requestAnimationFrame(() => stepper.classList.remove('no-anim'));
+}
+
+function scheduleViewSvgLayout(view) {
+  if (_svgLayoutRaf) cancelAnimationFrame(_svgLayoutRaf);
+  _svgLayoutRaf = requestAnimationFrame(() => {
+    _svgLayoutRaf = 0;
+    if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(false);
+    if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
+  });
+}
+
+function applyViewDOM(view, opts = null) {
+  const prevView = CURRENT_VIEW;
   CURRENT_VIEW = view;
   document.body.dataset.view = view;
   $('viewCheck').classList.toggle('hidden', view !== 'check');
@@ -149,33 +214,66 @@ function applyViewDOM(view) {
   if ($('btnBackFromCheck')) {
     $('btnBackFromCheck').classList.toggle('hidden', !(view === 'check' && WORK_MODE === 'grading'));
   }
+  const curIdx = VIEW_ORDER[view] ?? 1;
   document.querySelectorAll('.step-tab').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.view === view);
+    const v = btn.dataset.view;
+    const isActive = v === view;
+    const idx = VIEW_ORDER[v] ?? 0;
+    const isWingHidden = btn.classList.contains('step-wing') && WORK_MODE === 'grading';
+    btn.classList.toggle('active', isActive);
+    btn.classList.toggle('is-passed', !isActive && !isWingHidden && idx < curIdx);
   });
-  // 同步预排 SVG 连线，确保进入新快照前箭头已完全就位，水波展开期间零重排零闪现
-  if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
-  if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
+  const instantBg = Boolean(opts && opts.instantBg) || prevView === view;
+  syncBackgroundTheme(typeof WORK_MODE === 'string' ? WORK_MODE : 'grading', view, { instant: instantBg });
+  syncStepperIndicator(Boolean(opts && opts.instantIndicator));
+  if (opts && opts.syncSvg) {
+    if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(false);
+    if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
+  } else {
+    scheduleViewSvgLayout(view);
+  }
+}
+
+function playAppleStepSlide(view, dir) {
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduceMotion || IS_MIRROR_MODE) return;
+  const el = $(VIEW_EL_MAP[view]);
+  if (!el || typeof el.animate !== 'function') return;
+  if (_activeViewAnim) {
+    try { _activeViewAnim.cancel(); } catch (_) {}
+    _activeViewAnim = null;
+  }
+  const dx = dir >= 0 ? 26 : -26;
+  const anim = el.animate(
+    [
+      { opacity: 0.16, transform: `translate3d(${dx}px, 0, 0)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ],
+    {
+      duration: 240,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      fill: 'none',
+    }
+  );
+  _activeViewAnim = anim;
+  anim.onfinish = () => { if (_activeViewAnim === anim) _activeViewAnim = null; };
+  anim.oncancel = () => { if (_activeViewAnim === anim) _activeViewAnim = null; };
 }
 
 function setView(view, opts = null) {
   if (!OVERVIEW?.is_host && view !== 'overview') view = 'overview';
-  const animate = Boolean(opts && opts.animate && view !== CURRENT_VIEW);
-  if (animate) {
-    const tone = (typeof WORK_MODE === 'string' && WORK_MODE === 'iteration') ? 'cool' : 'warm';
-    runCircularTransition({
-      originPt: opts.originPt || null,
-      durationMs: opts.durationMs || 420,
-      waveTone: tone,
-      mutateDOM: () => applyViewDOM(view),
-      onFinish: () => scheduleReportUiState(),
-    });
-    return;
-  }
-  applyViewDOM(view);
-  requestAnimationFrame(() => {
-    if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors();
-    if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
+  const prevView = CURRENT_VIEW;
+  const changed = view !== prevView;
+  const animate = Boolean(opts && opts.animate && changed);
+  applyViewDOM(view, {
+    instantBg: !animate,
+    instantIndicator: !animate,
+    syncSvg: false,
   });
+  if (animate) {
+    const dir = (VIEW_ORDER[view] ?? 1) >= (VIEW_ORDER[prevView] ?? 1) ? 1 : -1;
+    playAppleStepSlide(view, dir);
+  }
   scheduleReportUiState();
 }
 

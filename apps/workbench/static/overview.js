@@ -506,6 +506,7 @@ function renderOverview(data) {
   }
 
   $('hostStepper').classList.toggle('hidden', !isHost);
+  if (isHost && typeof syncStepperIndicator === 'function') requestAnimationFrame(() => syncStepperIndicator(true));
   if ($('btnLanShare')) $('btnLanShare').classList.toggle('hidden', !isHost);
   if ($('btnOpenMemDialog')) $('btnOpenMemDialog').classList.toggle('hidden', !isHost);
   $('hostBatchActions').classList.toggle('hidden', !isHost);
@@ -773,14 +774,20 @@ if ($('btnOpenMemDialog')) {
 if ($('btnCloseMemDlg')) $('btnCloseMemDlg').onclick = () => $('memPreflightDialog')?.close();
 if ($('btnCloseSchemaRuleDlg')) $('btnCloseSchemaRuleDlg').onclick = () => $('schemaRuleDialog')?.close();
 
+let _checkInflight = false;
 document.querySelectorAll('.step-tab').forEach(btn => {
-  btn.onclick = async e => {
+  btn.onclick = e => {
     const targetView = btn.dataset.view;
+    if (!targetView) return;
     setView(targetView, { animate: true, originPt: clickOriginFromEvent(e, btn) });
-    if (targetView === 'check' && !CHECK) {
-      try { renderCheck(await api('/api/check')); } catch (err) { alert(err.message); }
+    if (targetView === 'check' && !CHECK && !_checkInflight) {
+      _checkInflight = true;
+      api('/api/check')
+        .then(res => { renderCheck(res); })
+        .catch(err => { alert(err.message); })
+        .finally(() => { _checkInflight = false; });
     } else if (targetView === 'train') {
-      await refreshTrainOverview();
+      refreshTrainOverview(false);
     }
   };
 });

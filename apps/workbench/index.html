@@ -7,6 +7,10 @@
 <link rel="stylesheet" href="/static/workbench.css">
 </head>
 <body data-work-mode="grading" data-view="overview">
+<div id="bgStage" class="bg-stage" aria-hidden="true">
+  <div id="bgLayerA" class="bg-layer is-visible" data-theme="grading:overview"></div>
+  <div id="bgLayerB" class="bg-layer"></div>
+</div>
 <div id="modeWaveOverlay" class="mode-wave" aria-hidden="true"></div>
 <div class="wrap">
   <header class="topbar">
@@ -58,10 +62,11 @@
         <div><div class="step-title">模型训练</div><div class="step-desc" id="tabTrainDesc">微调与换权重</div></div>
       </div>
     </button>
+    <span id="stepperIndicator" class="stepper-indicator" aria-hidden="true"></span>
   </nav>
 
   <!-- ==================== 视图 1：运行环境与高级依赖自检（模型迭代专属 / 改试卷按需展开） ==================== -->
-  <section id="viewCheck" class="card hidden">
+  <section id="viewCheck" class="card view-pane hidden">
     <div class="between">
       <div>
         <div class="row" style="gap:8px;margin-bottom:2px">
@@ -271,7 +276,7 @@
   </section>
 
   <!-- ==================== 视图 2：双贴入试卷与答案（极简直观 + 确认动效） ==================== -->
-  <section id="viewIngest" class="card hidden">
+  <section id="viewIngest" class="card view-pane hidden">
     <div class="between" style="margin-bottom:14px">
       <div>
         <h2 id="ingestHeading">贴入试卷与答案</h2>
@@ -385,7 +390,7 @@
   </section>
 
   <!-- ==================== 视图 3：改卷与导分（极简聚焦首屏 C 位） ==================== -->
-  <section id="viewOverview" class="hidden">
+  <section id="viewOverview" class="view-pane hidden">
     <div class="card" id="batchCard" style="padding:15px 18px">
       <div class="between">
         <div>
@@ -607,7 +612,7 @@
   </section>
 
   <!-- ==================== 视图 4：精简模型微调训练（仅模型迭代模式 · 主机） ==================== -->
-  <section id="viewTrain" class="hidden">
+  <section id="viewTrain" class="view-pane hidden">
     <div class="card train-db-card" id="trainDbCard">
       <div class="between">
         <div>

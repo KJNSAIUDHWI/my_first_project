@@ -2,6 +2,8 @@
 /* ==================== 模型微调训练 ==================== */
 let TRAIN_DATA = null;
 let SELECTED_TRAIN_TASK = 'm1';
+let TRAIN_INFLIGHT = false;
+let TRAIN_LAST_FETCH_AT = 0;
 
 function updateTrainParamPreview() {
   const ep = $('trainEpochs').value, bs = $('trainBatch').value, lr = $('trainLr').value;
@@ -155,10 +157,20 @@ function renderTrainOverview(data) {
   });
 }
 
-async function refreshTrainOverview() {
+async function refreshTrainOverview(force = true) {
   if (!OVERVIEW?.is_host) return;
-  try { renderTrainOverview(await api('/api/train/overview')); }
+  if (TRAIN_INFLIGHT) return;
+  if (!force && TRAIN_DATA && (Date.now() - TRAIN_LAST_FETCH_AT) < 4000 && !TRAIN_DATA.train_job?.running) {
+    return;
+  }
+  TRAIN_INFLIGHT = true;
+  try {
+    const data = await api('/api/train/overview');
+    TRAIN_LAST_FETCH_AT = Date.now();
+    renderTrainOverview(data);
+  }
   catch (err) { $('trainHwInfo').textContent = '读取失败：' + err.message; }
+  finally { TRAIN_INFLIGHT = false; }
 }
 async function openMonitor(runName = '') {
   const pendingWin = window.open('about:blank', '_blank');
