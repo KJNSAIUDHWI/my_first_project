@@ -710,10 +710,10 @@ def collect_tasks_and_leaderboard(
     rec_stat, rec_contrib = _count_recognition_progress(rec_dir)
     leaderboard.update(rec_contrib)
 
-    # 2. 标框审核（M1 / M2 / M3 汇总）
+    # 2. 标框审核（M1 / M2 / M3 / M4 汇总）
     m_stats = {}
     m_total = m_done = 0
-    for m in ("m1", "m2", "m3"):
+    for m in ("m1", "m2", "m3", "m4"):
         st, contrib = _count_annotate_progress(root, m)
         m_stats[m] = st
         m_total += st["total"]
@@ -761,7 +761,7 @@ def collect_tasks_and_leaderboard(
             "id": "annotate",
             "tier": "secondary",
             "name": "批量标框工具",
-            "desc": "批量调整 M1/M2/M3 题框",
+            "desc": "批量调整 M1/M2/M3/M4 题框",
             "guide": "",
             "port": 8900,
             "available": m_total > 0,
@@ -769,7 +769,10 @@ def collect_tasks_and_leaderboard(
             "done": m_done,
             "remaining": max(0, m_total - m_done),
             "unit": "张",
-            "extra": f"M1 {m_stats['m1']['done']}/{m_stats['m1']['total']} · M2 {m_stats['m2']['done']}/{m_stats['m2']['total']} · M3 {m_stats['m3']['done']}/{m_stats['m3']['total']}",
+            "extra": (
+                f"M1 {m_stats['m1']['done']}/{m_stats['m1']['total']} · M2 {m_stats['m2']['done']}/{m_stats['m2']['total']}"
+                f" · M3 {m_stats['m3']['done']}/{m_stats['m3']['total']} · M4 {m_stats['m4']['done']}/{m_stats['m4']['total']}"
+            ),
             "running": bool(services.get("annotate", {}).get("running")),
         },
     ]

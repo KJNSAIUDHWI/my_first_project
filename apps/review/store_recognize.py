@@ -486,3 +486,183 @@ class ReviewRecognizeMixin:
             'elapsed_seconds': round(time.monotonic() - t0, 2),
             'results_mtime': mtime,
         }
+
+    def prelabel_child_boxes(self, request: dict, transport=None) -> dict:
+        """方法 1：8904 调框模式下选中上一级父框后，调用 VLM API 自动生成下一级伪标注子框（M1->M3 / M3->M4）。"""
+        from training.vlm_box_infer import (
+            infer_m3_vlm_on_image,
+            infer_m4_vlm_on_image,
+            pad_thin_crop_bounds,
+        )
+
+        t0 = time.monotonic()
+        page_id = str(request.get('page_id') or '').strip()
+        if not page_id:
+            raise ValueError('缺少 page_id')
+        replace_existing = bool(request.get('replace_existing', True))
+        req_target = str(request.get('target') or 'auto').strip().lower()
+        m3_mode = str(request.get('m3_mode') or 'block_and_num').strip()
+        use_grid_arg = request.get('use_grid')
+
+        results_path = self.folder / 'results.json'
+        with self.lock:
+            results = _read_json_safe(results_path)
+            pages = results.get('pages') or []
+            page = next((p for p in pages if p.get('id') == page_id), None)
+            if not page:
+                raise ValueError('目标试卷页不存在：' + page_id)
+            img_rel = str(page.get('image') or '')
+            img_path = (self.folder / img_rel).resolve()
+            if not img_rel or not img_path.is_relative_to(self.folder) or not img_path.is_file():
+                raise ValueError('找不到该页工作图，无法裁图调用 API 标框')
+
+            p_boxes = list(page.get('boxes') or [])
+            parent_box = request.get('parent_box') or request.get('box')
+            parent_cls = request.get('parent_cls')
+            if (not isinstance(parent_box, list) or len(parent_box) != 4) and request.get('box_index') is not None:
+                bi = int(request['box_index'])
+                if not (0 <= bi < len(p_boxes)):
+                    raise ValueError(f'父框索引越界：{bi}')
+                parent_box = p_boxes[bi].get('box')
+                if parent_cls is None:
+                    parent_cls = p_boxes[bi].get('cls')
+            if not isinstance(parent_box, list) or len(parent_box) != 4:
+                raise ValueError('请提供有效的父框坐标 parent_box 或 box_index')
+            if parent_cls is None:
+                parent_cls = 4 if req_target == 'm3' else (5 if req_target == 'm4' else -1)
+            parent_cls = int(parent_cls)
+
+            if req_target == 'auto':
+                if parent_cls == 4:
+                    target = 'm3'
+                elif parent_cls == 5:
+                    target = 'm4'
+                else:
+                    raise ValueError('仅支持对「非选答题区 (M1)」调用 M3 API 标框，或对「单题框 (M3)」调用 M4 API 标框')
+            elif req_target in ('m3', 'm4'):
+                target = req_target
+            else:
+                raise ValueError(f'不支持的目标子层级：{req_target}')
+
+            px1, py1, px2, py2 = [float(v) for v in parent_box]
+            if px1 > px2:
+                px1, px2 = px2, px1
+            if py1 > py2:
+                py1, py2 = py2, py1
+
+            with Image.open(img_path) as im_raw:
+                rgb_im = im_raw.convert('RGB')
+                pw, ph = rgb_im.size
+                if target == 'm4':
+                    cx1, cy1, cx2, cy2 = pad_thin_crop_bounds([px1, py1, px2, py2], pw, ph, min_h=38, pad_x=4, pad_bottom=4)
+                else:
+                    cx1 = max(0, min(pw - 1, int(round(px1))))
+                    cy1 = max(0, min(ph - 1, int(round(py1))))
+                    cx2 = max(cx1 + 1, min(pw, int(round(px2))))
+                    cy2 = max(cy1 + 1, min(ph, int(round(py2))))
+                if (cx2 - cx1) < 16 or (cy2 - cy1) < 14:
+                    raise ValueError('选中的父框区域过小，无法调用 API 标框')
+                crop_im = rgb_im.crop((cx1, cy1, cx2, cy2))
+
+        # 释放 store.lock 执行 VLM API 推理，避免阻塞其他页读写
+        try:
+            if target == 'm3':
+                eff_grid = True if use_grid_arg is None else bool(use_grid_arg)
+                infer_res = infer_m3_vlm_on_image(
+                    crop_im,
+                    m3_mode=m3_mode,
+                    use_grid=eff_grid,
+                    offset_x=float(cx1),
+                    offset_y=float(cy1),
+                    transport=transport,
+                )
+                child_cls_set = {5, 6}
+                stage_name = 'm3'
+            else:
+                eff_grid = False if use_grid_arg is None else bool(use_grid_arg)
+                infer_res = infer_m4_vlm_on_image(
+                    crop_im,
+                    use_grid=eff_grid,
+                    offset_x=float(cx1),
+                    offset_y=float(cy1),
+                    transport=transport,
+                )
+                child_cls_set = {7, 9}
+                stage_name = 'm4'
+        finally:
+            try:
+                crop_im.close()
+            except Exception:
+                pass
+
+        added = [{**b, 'stage': stage_name, 'source': 'vlm_api', 'verified': False} for b in (infer_res.get('pixel_boxes') or [])]
+
+        with self.lock:
+            results = _read_json_safe(results_path)
+            pages = results.get('pages') or []
+            page = next((p for p in pages if p.get('id') == page_id), None)
+            if not page:
+                raise ValueError('目标试卷页不存在：' + page_id)
+            cur_boxes = list(page.get('boxes') or [])
+            cur_items = list(page.get('items') or [])
+            items_updated = False
+            removed_count = 0
+            if replace_existing:
+                kept = []
+                for b in cur_boxes:
+                    cid = int(b.get('cls', -1))
+                    bc = b.get('box') or []
+                    if cid in child_cls_set and len(bc) == 4:
+                        bcx = (float(bc[0]) + float(bc[2])) * 0.5
+                        bcy = (float(bc[1]) + float(bc[3])) * 0.5
+                        if cx1 <= bcx <= cx2 and cy1 <= bcy <= cy2:
+                            removed_count += 1
+                            continue
+                    kept.append(b)
+                cur_boxes = kept
+                if target == 'm3':
+                    kept_items = []
+                    for it in cur_items:
+                        ib = it.get('box') or []
+                        if it.get('kind') == 'fill' and len(ib) == 4:
+                            icx = (float(ib[0]) + float(ib[2])) * 0.5
+                            icy = (float(ib[1]) + float(ib[3])) * 0.5
+                            if cx1 <= icx <= cx2 and cy1 <= icy <= cy2:
+                                items_updated = True
+                                continue
+                        kept_items.append(it)
+                    cur_items = kept_items
+            cur_boxes.extend(added)
+            page['boxes'] = cur_boxes
+            if items_updated:
+                page['items'] = cur_items
+                self._recompute_results_stats(results)
+            save_json(results_path, results)
+            page_file = self.folder / 'pages' / (page_id + '.json')
+            if page_file.is_file():
+                try:
+                    pf = _read_json_safe(page_file, retries=4, delay=0.03)
+                    pf['boxes'] = cur_boxes
+                    if items_updated:
+                        pf['items'] = cur_items
+                    save_json(page_file, pf)
+                except Exception:
+                    pass
+            mtime = results_path.stat().st_mtime if results_path.is_file() else 0.0
+
+        return {
+            'ok': True,
+            'page_id': page_id,
+            'target': target,
+            'parent_cls': parent_cls,
+            'crop_bounds': [cx1, cy1, cx2, cy2],
+            'removed_count': removed_count,
+            'added_boxes': added,
+            'boxes': cur_boxes,
+            'items': cur_items,
+            'cost_cny': float(infer_res.get('cost_cny') or 0.0),
+            'usage': infer_res.get('usage') or {},
+            'model': infer_res.get('model') or '',
+            'elapsed_seconds': round(time.monotonic() - t0, 2),
+            'results_mtime': mtime,
+        }

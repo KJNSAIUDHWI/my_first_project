@@ -6,7 +6,7 @@ import shutil
 from .paths import MODELS, ROOT
 from training.records import read_json, write_json, lock, sha, now
 
-DEFAULTS = {'m1': 'm1/m1.pt', 'm2': 'm2/m2.pt', 'm3': 'm3/m3.pt',
+DEFAULTS = {'m1': 'm1/m1.pt', 'm2': 'm2/m2.pt', 'm3': 'm3/m3.pt', 'm4': 'm4/m4.pt',
             'orient': 'orient/orient_page.pt',
             'choice': 'cnn/choice.pt'}
 LEGACY_DEFAULTS = {}
@@ -57,12 +57,12 @@ def inspect_weight(path, task):
         model = ck.get('ema') or ck.get('model')
         if model is None:
             raise ValueError('checkpoint缺少模型')
-        expected = {'m1': 3, 'm2': 2, 'm3': 2}.get(task)
+        expected = {'m1': 3, 'm2': 2, 'm3': 2, 'm4': 2}.get(task)
         if expected and len(model.names) != expected:
             raise ValueError('类别数量不匹配')
         scale = getattr(model, 'yaml', {}).get('scale')
-        # M3升级s，同时保留既有n候选的检查、对照和回退能力。
-        if task in ('m1', 'm2', 'm3') and scale not in {'m1': ('n',), 'm2': ('s',), 'm3': ('n', 's')}[task]:
+        # M3/M4 升级 s，同时保留既有 n 候选的检查、对照和回退能力。
+        if task in ('m1', 'm2', 'm3', 'm4') and scale not in {'m1': ('n',), 'm2': ('s',), 'm3': ('n', 's'), 'm4': ('n', 's')}[task]:
             raise ValueError(f'{task}架构scale不匹配：{scale}')
     bad = [k for k, v in model.state_dict().items()
            if not torch.isfinite(v).all() or (k.endswith('running_var') and (v < 0).any())]

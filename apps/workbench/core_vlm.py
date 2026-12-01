@@ -40,8 +40,8 @@ def get_training_db_status(root: Path = ROOT, batches_root: Path = DEFAULT_BATCH
     default_dir = (root / "data").resolve()
     enabled = bool(cfg.get("training_db_enabled", True))
 
-    counts: dict[str, int] = {"m1": 0, "m2": 0, "m3": 0, "choice": 0}
-    for task in ("m1", "m2", "m3"):
+    counts: dict[str, int] = {"m1": 0, "m2": 0, "m3": 0, "m4": 0, "choice": 0}
+    for task in ("m1", "m2", "m3", "m4"):
         img_dir = db_dir / task / "images"
         if img_dir.is_dir():
             try:
@@ -97,6 +97,7 @@ def get_infer_settings(batches_root: Path = DEFAULT_BATCHES_ROOT) -> dict:
         mem_crops = bool(cfg.get("memory_crops"))
     else:
         mem_crops = mode == "grading"
+    filter_unmatched_m3 = bool(cfg.get("filter_unmatched_m3", False))
     return {
         "infer_device": device,
         "yolo_batch": yolo_batch,
@@ -104,6 +105,7 @@ def get_infer_settings(batches_root: Path = DEFAULT_BATCHES_ROOT) -> dict:
         "api_concurrency": api_concurrency,
         "work_mode": mode,
         "memory_crops": mem_crops,
+        "filter_unmatched_m3": filter_unmatched_m3,
         "last_benchmark": cfg.get("last_benchmark") or None,
     }
 

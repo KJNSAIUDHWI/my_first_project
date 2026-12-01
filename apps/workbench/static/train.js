@@ -41,15 +41,31 @@ function renderTrainOverview(data) {
 
   const renderModCard = m => {
     const ds = m.dataset || {};
+    const strat = m.default_prelabel === 'vlm_api'
+      ? '<span class="badge warn" title="适合用 VLM API 先批量伪标注再进 8900 人工核查">API 伪标注</span>'
+      : '<span class="badge muted" title="已有成熟本地 YOLO 权重，可直接本地预标注">本地 YOLO</span>';
+    const subNums = [];
+    if ((ds.api_pending || 0) > 0) subNums.push(`API伪待审 ${ds.api_pending}`);
+    if ((ds.unboxed || 0) > 0) subNums.push(`待标 ${ds.unboxed}`);
+    const goAnnotBtn = m.task !== 'choice'
+      ? `<button class="btn xs" type="button" data-card-annot="${esc(m.task)}" data-api-pend="${ds.api_pending || 0}">${(ds.api_pending || 0) > 0 ? '去审API伪' : '8900 标框'}</button>`
+      : '';
     return `
       <div class="train-mod ${m.task === SELECTED_TRAIN_TASK ? 'active' : ''}" data-task="${esc(m.task)}">
-        <div class="between">
+        <div class="between" style="gap:6px">
           <strong style="font-size:13.5px">${esc(m.name)}</strong>
           <span class="badge ${ds.ready ? 'ok' : 'warn'}">${ds.ready ? '可训练' : '待补充'}</span>
         </div>
-        <div style="font-size:12.5px;font-weight:600">已审 ${ds.reviewed || 0} / ${ds.total_images || 0}</div>
+        <div class="between" style="font-size:12.5px;font-weight:600;gap:6px">
+          <span>已审 ${ds.reviewed || 0} / ${ds.total_images || 0}</span>
+          ${strat}
+        </div>
+        ${subNums.length ? `<div class="muted" style="font-size:11.5px;color:var(--warn)">${esc(subNums.join(' · '))}</div>` : ''}
         <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.current_weight || '未就绪')}</div>
-        ${m.has_rollback ? `<button class="btn xs" type="button" data-rollback-task="${esc(m.task)}">↩ 回退旧版</button>` : ''}
+        <div class="row" style="margin-top:auto;padding-top:3px;gap:6px">
+          ${goAnnotBtn}
+          ${m.has_rollback ? `<button class="btn xs" type="button" data-rollback-task="${esc(m.task)}">↩ 回退旧版</button>` : ''}
+        </div>
       </div>
     `;
   };
@@ -67,7 +83,23 @@ function renderTrainOverview(data) {
   const bindTrainCards = rootEl => {
     if (!rootEl) return;
     rootEl.querySelectorAll('.train-mod').forEach(card => {
-      card.onclick = e => { if (!e.target.closest('button')) applyTrainTaskDefaults(card.dataset.task); };
+      card.onclick = e => {
+        if (e.target.closest('button')) return;
+        const tk = card.dataset.task;
+        applyTrainTaskDefaults(tk);
+        if ($('prelabelTask') && ['m1', 'm2', 'm3', 'm4'].includes(tk)) {
+          $('prelabelTask').value = tk;
+          syncPrelabelFormVisibility();
+        }
+      };
+    });
+    rootEl.querySelectorAll('[data-card-annot]').forEach(btn => {
+      btn.onclick = () => {
+        const m = btn.dataset.cardAnnot;
+        const apiPend = Number(btn.dataset.apiPend || 0);
+        const extra = apiPend > 0 ? { m, filter: 'api_pending' } : { m };
+        openTask('annotate', window.location.hostname || '127.0.0.1', extra);
+      };
     });
     rootEl.querySelectorAll('[data-rollback-task]').forEach(btn => {
       btn.onclick = async () => {
@@ -111,6 +143,30 @@ function renderTrainOverview(data) {
     $('trainLogBox').classList.remove('hidden');
     $('trainLogBox').textContent = (job.logs || []).slice(-60).join('\n');
     $('trainLogBox').scrollTop = $('trainLogBox').scrollHeight;
+  }
+
+  const pjob = data.prelabel_job || {};
+  const pRunning = !!pjob.running;
+  if ($('btnStartPrelabel')) {
+    $('btnStartPrelabel').disabled = pRunning || running;
+    $('btnStartPrelabel').innerHTML = pRunning
+      ? `${uiIcon('loader')}<span>预标注中 (${esc((pjob.task || '').toUpperCase())})...</span>`
+      : `${uiIcon('sparkles', 'ui-ico-xs')}<span>启动预标注</span>`;
+  }
+  if ($('btnStopPrelabel')) $('btnStopPrelabel').classList.toggle('hidden', !pRunning);
+  if ($('prelabelProgressWrap') && (pRunning || pjob.message)) {
+    $('prelabelProgressWrap').classList.remove('hidden');
+    const ptot = pjob.total || 0, pdone = pjob.done || 0;
+    const ppct = ptot > 0 ? Math.min(100, Math.round((pdone / ptot) * 100)) : (pRunning ? 8 : 0);
+    if ($('prelabelProgBar')) $('prelabelProgBar').style.width = ppct + '%';
+    if ($('prelabelProgressLabel')) {
+      $('prelabelProgressLabel').textContent = `${(pjob.task || '').toUpperCase()} (${pjob.engine === 'vlm_api' ? 'VLM API 伪标注' : '本地 YOLO'}) · ${pdone}/${ptot} 张`;
+    }
+    if ($('prelabelCostLabel')) {
+      const cap = (pjob.max_cost_cny || 0) > 0 ? ` / 预算 ¥${Number(pjob.max_cost_cny).toFixed(2)}` : '';
+      $('prelabelCostLabel').textContent = `出框 ${pjob.total_boxes || 0} 个 · 花费 ¥${Number(pjob.cost_cny || 0).toFixed(4)}${cap}`;
+    }
+    if ($('prelabelMsgLine')) $('prelabelMsgLine').textContent = pjob.message || '';
   }
 
   const runs = data.runs || [];
@@ -160,7 +216,7 @@ function renderTrainOverview(data) {
 async function refreshTrainOverview(force = true) {
   if (!OVERVIEW?.is_host) return;
   if (TRAIN_INFLIGHT) return;
-  if (!force && TRAIN_DATA && (Date.now() - TRAIN_LAST_FETCH_AT) < 4000 && !TRAIN_DATA.train_job?.running) {
+  if (!force && TRAIN_DATA && (Date.now() - TRAIN_LAST_FETCH_AT) < 4000 && !TRAIN_DATA.train_job?.running && !TRAIN_DATA.prelabel_job?.running) {
     return;
   }
   TRAIN_INFLIGHT = true;
@@ -190,6 +246,80 @@ async function openMonitor(runName = '') {
     if (pendingWin && !pendingWin.closed) pendingWin.close();
     alert(err.message);
   }
+}
+
+function syncPrelabelFormVisibility() {
+  const tk = $('prelabelTask')?.value || 'm4';
+  if ($('prelabelM3Opts')) $('prelabelM3Opts').classList.toggle('hidden', tk !== 'm3');
+}
+if ($('prelabelTask')) {
+  $('prelabelTask').onchange = syncPrelabelFormVisibility;
+  syncPrelabelFormVisibility();
+}
+if ($('btnPrepareM4')) {
+  $('btnPrepareM4').onclick = async () => {
+    $('btnPrepareM4').disabled = true;
+    $('trainSyncMsg').textContent = '正在从已审 M3 大题框切出 M4 单题图...';
+    try {
+      const res = await api('/api/train/prepare-m4', { method: 'POST', body: '{}' });
+      $('trainSyncMsg').textContent = res.message || '切图完成';
+      showBanner('gui', res.message || 'M4 切图完成');
+      await refreshTrainOverview();
+    } catch (err) {
+      $('trainSyncMsg').textContent = '切图失败：' + err.message;
+      alert(err.message);
+    } finally {
+      $('btnPrepareM4').disabled = false;
+    }
+  };
+}
+if ($('btnStartPrelabel')) {
+  $('btnStartPrelabel').onclick = async () => {
+    const task = $('prelabelTask').value;
+    const limit = Math.max(0, Number($('prelabelLimit').value) || 0);
+    const maxCost = Math.max(0, Number($('prelabelMaxCost').value) || 0);
+    const overwrite = !!$('prelabelOverwrite')?.checked;
+    const payload = { task, engine: 'auto', limit, max_cost_cny: maxCost, overwrite };
+    if (task === 'm3') {
+      payload.m3_mode = $('prelabelM3Mode')?.value || 'block_only';
+      payload.use_grid = !!$('prelabelUseGrid')?.checked;
+    }
+    const modeNote = (task === 'm3' || task === 'm4')
+      ? `将调用 VLM API 伪标注（最多 ${limit || '全部'} 张，预算上限 ¥${maxCost || '不限'}）。已审图片受严格保护不会被覆盖。确认启动？`
+      : `将使用本地 YOLO 权重为 ${task.toUpperCase()} 未标图片预标注（免费，不覆盖已审）。确认启动？`;
+    if (!confirm(modeNote)) return;
+    $('btnStartPrelabel').disabled = true;
+    try {
+      await api('/api/train/prelabel/start', { method: 'POST', body: JSON.stringify(payload) });
+      showBanner('gui', `已启动 ${task.toUpperCase()} 预标注`);
+      await refreshTrainOverview();
+    } catch (err) {
+      alert(err.message);
+      $('btnStartPrelabel').disabled = false;
+    }
+  };
+}
+if ($('btnStopPrelabel')) {
+  $('btnStopPrelabel').onclick = async () => {
+    $('btnStopPrelabel').disabled = true;
+    try {
+      const res = await api('/api/train/prelabel/stop', { method: 'POST', body: '{}' });
+      showBanner('gui', res.message || '正在停止预标注');
+      await refreshTrainOverview();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      $('btnStopPrelabel').disabled = false;
+    }
+  };
+}
+if ($('btnGoAnnotateFromPrelabel')) {
+  $('btnGoAnnotateFromPrelabel').onclick = () => {
+    const task = $('prelabelTask')?.value || 'm4';
+    const mod = (TRAIN_DATA?.modules || []).find(m => m.task === task);
+    const hasApi = Number(mod?.dataset?.api_pending || 0) > 0;
+    openTask('annotate', window.location.hostname || '127.0.0.1', hasApi ? { m: task, filter: 'api_pending' } : { m: task });
+  };
 }
 
 $('trainTaskSelect').onchange = () => applyTrainTaskDefaults($('trainTaskSelect').value);

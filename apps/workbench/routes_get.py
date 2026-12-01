@@ -208,6 +208,7 @@ def handle_get(self, state, path: str, parsed) -> bool:
             data = train_bridge.get_training_overview(state.root, state.batches_root)
             svcs = state.service_snapshot()
             data["train_job"] = state.train_job_snapshot()
+            data["prelabel_job"] = state.prelabel_job_snapshot()
             data["monitor_running"] = bool(svcs.get("monitor", {}).get("running"))
             self._send_json(200, data)
         except Exception as exc:
@@ -319,6 +320,11 @@ def handle_get(self, state, path: str, parsed) -> bool:
         lan_url = f"http://{lan_ip}:{state.port}"
         active = data.get("active_batch")
         rec_summary = state._read_run_stats(Path(active["recognize_dir"])) if active else None
+        routing_plan_snap = None
+        if active and self._is_host():
+            rp_path = Path(active["recognize_dir"]) / "routing_plan.json"
+            if rp_path.is_file():
+                routing_plan_snap = core.read_json(rp_path, None)
         diag_mod = core._load_diag_module(state.root)
         active_schema = exam_schema_mod.load_batch_schema(core.batch_root_dir(active)) if active else None
         cfg_cur = core.load_config(state.batches_root) if self._is_host() else {}
@@ -347,6 +353,8 @@ def handle_get(self, state, path: str, parsed) -> bool:
             "last_memory_plan": state.last_memory_plan if self._is_host() else None,
             "pipeline_job": state.pipeline_job_snapshot(),
             "recognition_summary": rec_summary,
+            "routing_plan": routing_plan_snap,
+            "routing_job": state.routing_job_snapshot() if self._is_host() else None,
             "benchmark_job": state.benchmark_job_snapshot() if self._is_host() else None,
             "ai_job": state.ai_job_snapshot() if self._is_host() else None,
             "ai_sessions": state.ai_manager.list_sessions() if self._is_host() else None,

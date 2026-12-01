@@ -14,6 +14,8 @@ from apps.review.store_base import (
     LABELS,
     M1_CLS,
     M2_CLS,
+    M3_CLS,
+    M4_CLS,
     VALID_ITEM_KINDS,
     _read_json_safe,
 )
@@ -463,14 +465,25 @@ class ReviewCrudMixin:
                 y1, y2 = max(0.0, min(h, min(y1, y2))), max(0.0, min(h, max(y1, y2)))
                 if (x2 - x1) < 4 or (y2 - y1) < 4:
                     continue
-                stage = 'm1' if cls in M1_CLS else ('m2' if cls in M2_CLS else 'm3')
+                stage = (
+                    'm1' if cls in M1_CLS
+                    else ('m2' if cls in M2_CLS else ('m3' if cls in M3_CLS else 'm4'))
+                )
                 item = {'cls': cls, 'box': [round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2)], 'stage': stage}
                 if 'confidence' in b and b['confidence'] is not None:
                     item['confidence'] = float(b['confidence'])
+                elif 'conf' in b and b['conf'] is not None:
+                    item['conf'] = float(b['conf'])
                 if b.get('trusted'):
                     item['trusted'] = True
                 if b.get('manual'):
                     item['manual'] = True
+                if b.get('source'):
+                    item['source'] = str(b['source']).strip()[:32]
+                if 'verified' in b:
+                    item['verified'] = bool(b['verified'])
+                if b.get('model'):
+                    item['model'] = str(b['model']).strip()[:80]
                 item_id = b.get('item_id')
                 if isinstance(item_id, str) and item_id.strip():
                     item['item_id'] = item_id.strip()[:80]

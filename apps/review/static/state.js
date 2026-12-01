@@ -22,6 +22,8 @@ const DEFAULT_KEYBINDS = {
   cls_3:        ["5", ""],
   cls_5:        ["6", ""],
   cls_6:        ["7", ""],
+  cls_7:        ["8", ""],
+  cls_9:        ["9", ""],
 };
 const KEYBIND_LABELS = [
   ["nextSubmit",   "保存并看下一张试卷（含自动领卷）"],
@@ -41,6 +43,8 @@ const KEYBIND_LABELS = [
   ["cls_3",        "调框类别：选择选项"],
   ["cls_5",        "调框类别：单题框"],
   ["cls_6",        "调框类别：单题题号"],
+  ["cls_7",        "调框类别：小题号 (M4)"],
+  ["cls_9",        "调框类别：填空行 (M4)"],
 ];
 
 function cloneDefaultKeybinds() {
@@ -102,23 +106,29 @@ const LAYER_META = {
   m1: {
     label: "版面总区",
     code: "M1",
-    color: "#2563eb",
-    desc: "整页的三大分区：姓名学号、选择题区、非选答题区（大范围容器框，用虚线与单题区分）。",
+    color: "#38bdf8",
+    desc: "整页的三大分区：姓名学号（红）、选择题区（浅绿）、非选答题区（浅蓝），由淡到深表示范围由大到小。",
   },
   m2: {
     label: "选择细框",
     code: "M2",
-    color: "#0891b2",
-    desc: "选择题区内部细分的每道小题号与涂卡选项框，平时默认隐藏以保持卷面清爽。",
+    color: "#16a34a",
+    desc: "选择题区内部细分的每道选择选项（中绿）与选择题号（深绿），平时默认隐藏以保持卷面清爽。",
   },
   m3: {
     label: "非选单题",
     code: "M3",
-    color: "#7c3aed",
-    desc: "非选答题区内部的每一道填空/简答/计算单题框及其对应印刷题号。",
+    color: "#2563eb",
+    desc: "非选答题区内部的每一道填空/实验/计算单题框（中蓝）及其对应印刷大题号（深蓝）。",
+  },
+  m4: {
+    label: "小题填空",
+    code: "M4",
+    color: "#eab308",
+    desc: "单题内部的填空行（浅金黄）与小题号（深琥珀黄）精细框（可选视觉与训练蒸馏层，默认关闭，不影响默认手写识字输入）。",
   },
 };
-const LAYER_ORDER = ["m1", "m2", "m3"];
+const LAYER_ORDER = ["m1", "m2", "m3", "m4"];
 
 const BOX_META = {
   0: {
@@ -131,44 +141,59 @@ const BOX_META = {
   1: {
     name: "选择题区",
     stage: "m1",
-    color: "#16a34a",
+    color: "#4ade80",
+    tagText: "#052e16",
     isZone: true,
-    desc: "框住整块客观选择题的总区域；系统会在该区域内自动细切每道题号与涂卡选项。",
+    desc: "【浅绿·大范围】框住整块客观选择题的总区域；系统会在该区域内自动细切每道选项与题号。",
   },
   4: {
     name: "非选答题区",
     stage: "m1",
-    color: "#2563eb",
+    color: "#38bdf8",
+    tagText: "#082f49",
     isZone: true,
-    desc: "框住整块非选择题的答题总区域（填空、实验、计算等大区）；具体每一道题请用下方「单题框」单独标出。",
+    desc: "【浅蓝·大范围】框住整块非选择题的答题总区域（填空、实验、计算等大区）；具体每一道题请用下方「单题框」单独标出。",
   },
   2: {
     name: "选择题号",
     stage: "m2",
-    color: "#db2777",
-    desc: "框选选择题区里单个印刷题号（如 1、2、3），用于与旁边的涂卡选项一一配对。",
+    color: "#14532d",
+    desc: "【深绿·小范围】框选选择题区里单个印刷题号（如 1、2、3），用于与旁边的涂卡选项一一配对。",
   },
   3: {
     name: "选择选项",
     stage: "m2",
-    color: "#0891b2",
-    desc: "框选单道选择题的一排涂卡选项（如 [A][B][C][D]），用于识别考生填涂结果。",
+    color: "#16a34a",
+    desc: "【中绿·中范围】框选单道选择题的一排涂卡选项（如 [A][B][C][D]），用于识别考生填涂结果。",
   },
   5: {
     name: "单题框",
     stage: "m3",
-    color: "#7c3aed",
+    color: "#2563eb",
     aiCapable: true,
-    desc: "框住单独一道填空题或解答题的完整作答区。画完选中后按快捷键可直接调用 AI 识别手写答案。",
+    desc: "【中蓝·中范围】框住单独一道填空题或解答题的完整作答区。画完选中后按快捷键可直接调用 AI 识别手写答案。",
   },
   6: {
     name: "单题题号",
     stage: "m3",
-    color: "#ea580c",
-    desc: "框选单道非选择题的印刷题号（如 13.、20.），让系统自动将题号匹配给对应单题框。",
+    color: "#1e3a8a",
+    desc: "【深蓝·小范围】框选单道非选择题的印刷大题号（如 13.、20.），让系统自动将题号匹配给对应单题框。",
+  },
+  7: {
+    name: "小题号",
+    stage: "m4",
+    color: "#a16207",
+    desc: "【深黄·小范围】单题内部的印刷小题号（如 (1)、(2)、①），可选视觉精细框，用于 M4 蒸馏训练。",
+  },
+  9: {
+    name: "填空行",
+    stage: "m4",
+    color: "#eab308",
+    tagText: "#422006",
+    desc: "【浅黄·大范围】单题内部的单个作答横线及上方手写区（M4 可选细框，不作为默认手写识字输入）。",
   },
 };
-const CLS_ORDER = [0, 1, 4, 2, 3, 5, 6];
+const CLS_ORDER = [0, 1, 4, 2, 3, 5, 6, 7, 9];
 
 const state = {
   keybinds: loadKeybinds(),
@@ -181,7 +206,7 @@ const state = {
   pageIdx: 0,
   mode: "view",          // "view" | "edit"
   activeCls: 4,
-  showLayers: { m1: true, m2: false, m3: true },
+  showLayers: { m1: true, m2: false, m3: true, m4: false },
   showOverlay: true,
   fillDisplayMode: localStorage.getItem("reviewFillDisplayMode") || "hover", // "hover" | "margin"
   showConf: localStorage.getItem("reviewShowConf") === "1",
@@ -750,6 +775,7 @@ function updateWorkloadBar() {
 
 function isResultInProgress(res) {
   if (!res) return false;
+  if (res.stats && res.stats.detect_only) return false;
   const st = String(res.status || "");
   if (st.includes("处理中") || st.includes("转录中") || st.includes("合并中")) return true;
   const pages = res.pages || [];

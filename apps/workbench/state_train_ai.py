@@ -188,6 +188,152 @@ class WorkbenchTrainAiMixin:
         return {"ok": True, "message": f"已停止训练：{run_name}"}
 
 
+    def prelabel_job_snapshot(self) -> dict:
+        with self._lock:
+            snap = dict(self.prelabel_job)
+            snap["logs"] = list(self.prelabel_job.get("logs") or [])
+            snap["errors"] = list(self.prelabel_job.get("errors") or [])
+            return snap
+
+
+    def prepare_m4_crops(self, payload: dict | None = None) -> dict:
+        payload = payload or {}
+        from training import vlm_prelabel  # noqa: E402
+        limit = max(0, int(payload.get("limit") or 0))
+        only_rev = not bool(payload.get("include_unreviewed", False))
+        res = vlm_prelabel.prepare_m4_crops_from_m3(
+            root=self.root,
+            limit=limit,
+            only_reviewed=only_rev,
+        )
+        if res.get("ok"):
+            self.bus.publish({"source": "gui", "step": "prelabel", "status": "done", "message": res.get("message", "")})
+        return res
+
+
+    def start_prelabel(self, payload: dict) -> dict:
+        from training import vlm_prelabel  # noqa: E402
+        task = str(payload.get("task") or "m4").strip().lower()
+        if task not in ("m1", "m2", "m3", "m4"):
+            return {"ok": False, "error": f"不支持的预标注模块：{task}"}
+        engine = str(payload.get("engine") or "auto").strip().lower()
+        eff_engine = vlm_prelabel.default_engine_for_task(task) if engine == "auto" else engine
+        if eff_engine not in ("vlm_api", "yolo"):
+            return {"ok": False, "error": f"不支持的预标注引擎：{eff_engine}"}
+        if eff_engine == "vlm_api" and task not in ("m3", "m4"):
+            return {"ok": False, "error": "M1/M2 已具备高准确率本地 YOLO，请使用本地 YOLO 预标注"}
+
+        limit = max(0, int(payload.get("limit") or 0))
+        max_cost = max(0.0, float(payload.get("max_cost_cny") or 0.0))
+        overwrite = bool(payload.get("overwrite", False))
+        m3_mode = str(payload.get("m3_mode") or "block_only").strip()
+        if m3_mode not in ("block_only", "block_and_num"):
+            m3_mode = "block_only"
+        use_grid = payload.get("use_grid")
+        if use_grid is not None:
+            use_grid = bool(use_grid)
+        prepare_m4 = bool(payload.get("prepare_m4", False)) and task == "m4"
+        concurrency = max(1, min(12, int(payload.get("concurrency") or (core.get_infer_settings(self.batches_root).get("api_concurrency") or 4))))
+
+        with self._lock:
+            if self.prelabel_job.get("running"):
+                return {"ok": False, "error": f"已有预标注任务正在运行（{self.prelabel_job.get('task')}），请等待或先停止"}
+            if self.train_job.get("running"):
+                return {"ok": False, "error": f"正在训练 {self.train_job.get('task')}，请先等待训练结束或停止"}
+            self._prelabel_cancel.clear()
+            self.prelabel_job = {
+                "running": True,
+                "task": task,
+                "engine": eff_engine,
+                "total": 0,
+                "done": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "total_boxes": 0,
+                "cost_cny": 0.0,
+                "max_cost_cny": max_cost,
+                "stopped_by": "",
+                "status": "running",
+                "message": f"正在准备 {task.upper()}（{eff_engine}）预标注任务...",
+                "logs": [f"[{core.now_str()}] 启动 {task.upper()} 预标注（引擎={eff_engine}, 上限={limit or '不限'}, 预算=¥{max_cost:.2f}）"],
+                "errors": [],
+            }
+
+        def _on_prog(info: dict) -> None:
+            with self._lock:
+                self.prelabel_job.update({
+                    "total": int(info.get("total") or 0),
+                    "done": int(info.get("done") or 0),
+                    "succeeded": int(info.get("succeeded") or 0),
+                    "failed": int(info.get("failed") or 0),
+                    "total_boxes": int(info.get("total_boxes") or 0),
+                    "cost_cny": float(info.get("cost_cny") or 0.0),
+                    "stopped_by": str(info.get("stopped_by") or ""),
+                    "message": (
+                        f"进度 {info.get('done', 0)}/{info.get('total', 0)} 张 · "
+                        f"出框 {info.get('total_boxes', 0)} 个 · 花费 ¥{float(info.get('cost_cny') or 0.0):.4f}"
+                    ),
+                })
+
+        def _worker() -> None:
+            try:
+                if prepare_m4:
+                    prep = vlm_prelabel.prepare_m4_crops_from_m3(root=self.root, limit=0, only_reviewed=True)
+                    with self._lock:
+                        self.prelabel_job["logs"].append(f"[{core.now_str()}] {prep.get('message') or 'M4 切图完成'}")
+                res = vlm_prelabel.run_prelabel(
+                    task,
+                    root=self.root,
+                    engine=eff_engine,
+                    overwrite_pred=overwrite,
+                    limit=limit,
+                    max_cost_cny=max_cost,
+                    m3_mode=m3_mode,
+                    use_grid=use_grid,
+                    concurrency=concurrency,
+                    progress_cb=_on_prog,
+                    cancel_event=self._prelabel_cancel,
+                )
+                ok_flag = bool(res.get("ok"))
+                msg = str(res.get("message") or res.get("error") or "")
+                with self._lock:
+                    self.prelabel_job.update({
+                        "running": False,
+                        "total": int(res.get("total") or 0),
+                        "done": int(res.get("done") or 0),
+                        "succeeded": int(res.get("succeeded") or 0),
+                        "failed": int(res.get("failed") or 0),
+                        "total_boxes": int(res.get("total_boxes") or 0),
+                        "cost_cny": float(res.get("cost_cny") or 0.0),
+                        "stopped_by": str(res.get("stopped_by") or ""),
+                        "status": "done" if ok_flag else "error",
+                        "message": msg,
+                        "errors": list(res.get("errors") or [])[:20],
+                    })
+                    self.prelabel_job["logs"].append(f"[{core.now_str()}] {msg}")
+                    self.prelabel_job["logs"] = self.prelabel_job["logs"][-80:]
+                self.bus.publish({"source": "gui", "step": "prelabel", "status": "done" if ok_flag else "error", "message": msg})
+            except Exception as exc:
+                msg = f"预标注异常：{exc}"
+                with self._lock:
+                    self.prelabel_job.update({"running": False, "status": "error", "message": msg})
+                    self.prelabel_job["logs"].append(f"[{core.now_str()}] {msg}")
+                self.bus.publish({"source": "gui", "step": "prelabel", "status": "error", "message": msg})
+
+        threading.Thread(target=_worker, daemon=True, name=f"prelabel-{task}").start()
+        return {"ok": True, "task": task, "engine": eff_engine}
+
+
+    def stop_prelabel(self) -> dict:
+        with self._lock:
+            if not self.prelabel_job.get("running"):
+                return {"ok": True, "message": "当前没有正在运行的预标注任务"}
+            self._prelabel_cancel.set()
+            self.prelabel_job["message"] = "正在停止预标注（已完成的图会保留进度）..."
+            self.prelabel_job["logs"].append(f"[{core.now_str()}] 收到停止指令，正在安全收尾...")
+        return {"ok": True, "message": "已发送停止指令，当前图片完成后立即停止"}
+
+
     def _collect_frozen_context(self, surface: str, ui_state: dict | None = None) -> dict:
         active = core.get_active_batch(self.batches_root)
         rep = self.last_check or core.check_environment(self.root, self.batches_root, deep=False)

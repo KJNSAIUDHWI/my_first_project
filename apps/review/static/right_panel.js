@@ -257,6 +257,9 @@ function renderRightPanel() {
     const selBound = selBox ? findBoundItemForBox(selBox) : null;
     const selCanVlm = Boolean(selBox && isVlmRecogCls(selBox.cls));
     const selHasAns = Boolean(selBound && selBound.transcription);
+    const selCanChildM3 = Boolean(selBox && selBox.cls === 4);
+    const selCanChildM4 = Boolean(selBox && selBox.cls === 5);
+    const selIsPseudo = Boolean(selBox && selBox.source === "vlm_api" && !selBox.verified);
     const pendingIndices = getPendingRecogBoxIndices();
     const busy = state.recognizingBusy;
     const selBtnLabel = busy
@@ -267,9 +270,11 @@ function renderRightPanel() {
 
     secAct.innerHTML = `
       <div class="sec-title"><span>快捷操作</span><span>共 ${state.workingBoxes.length} 框</span></div>
-      ${selBox ? `<div class="sel-box-pill"><span class="cls-dot${selMeta.isZone ? " zone" : ""}" style="--cls-color:${selMeta.color};background:${selMeta.color}"></span><b>${escHtml(selMeta.name)}</b>${state.showConf ? `<span style="color:var(--muted);">（${escHtml(selConf)}）</span>` : ""}${selBox._needsRecog ? `<span style="color:#b45309;font-weight:700;">· 待识别</span>` : ""}</div>` : ""}
+      ${selBox ? `<div class="sel-box-pill"><span class="cls-dot${selMeta.isZone ? " zone" : ""}" style="--cls-color:${selMeta.color};background:${selMeta.color}"></span><b>${escHtml(selMeta.name)}</b>${state.showConf ? `<span style="color:var(--muted);">（${escHtml(selConf)}）</span>` : ""}${selIsPseudo ? `<span style="color:#d97706;font-weight:700;">· API伪标注</span>` : ""}${selBox._needsRecog ? `<span style="color:#b45309;font-weight:700;">· 待识别</span>` : ""}</div>` : ""}
       <div style="display:flex;flex-direction:column;gap:6px;">
+        ${selCanChildM3 ? `<button class="btn-ai" id="btnPrelabelChildM3" ${busy ? "disabled" : ""} style="width:100%;padding:7px 10px;" title="对该非选答题区调用 VLM API 自动切分 M3 单题框（生成同色双虚线伪框，支持 Ctrl+Z 撤销）">${busy ? `${uiIcon("loader", "ui-ico-sm ui-ico-spin")}<span>标框中…</span>` : `${uiIcon("sparkles", "ui-ico-sm")}<span>对该区调用 M3 API 标框</span>`}</button>` : ""}
         ${selCanVlm ? `<button class="${(selBox._needsRecog || !selHasAns) ? "btn-ai" : "btn-ai-soft"}" id="btnRecogSel" ${busy ? "disabled" : ""} style="width:100%;padding:7px 10px;">${selBtnLabel}</button>` : ""}
+        ${selCanChildM4 ? `<button class="btn-ai-soft" id="btnPrelabelChildM4" ${busy ? "disabled" : ""} style="width:100%;padding:6px 10px;" title="对该单题调用 VLM API 生成 M4 小题号与填空行精细框（可选视觉/训练用，不影响手写识字）">${busy ? `${uiIcon("loader", "ui-ico-sm ui-ico-spin")}<span>标框中…</span>` : `${uiIcon("layers", "ui-ico-sm")}<span>对该题调用 M4 API 标框（可选细框）</span>`}</button>` : ""}
         ${pendingIndices.length > 0 ? `<button class="btn-ai-soft" id="btnRecogPending" ${busy ? "disabled" : ""} style="width:100%;padding:6px 10px;">${busy ? `${uiIcon("loader", "ui-ico-sm ui-ico-spin")}<span>识别中…</span>` : `${uiIcon("sparkles", "ui-ico-sm")}<span>一键识别全部待识别框 (${pendingIndices.length})</span>`}</button>` : ""}
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btnUndoBox" ${state.undoStack.length && !busy ? "" : "disabled"} style="flex:1;">${uiIcon("undo", "ui-ico-sm")}<span>撤销 (Ctrl+Z)</span></button>
@@ -338,6 +343,10 @@ function renderRightPanel() {
     }
     secAct.querySelector("#btnUndoBox").onclick = undoBoxEdit;
     secAct.querySelector("#btnDelBox").onclick = () => deleteBoxAt(state.selectedBoxIdx);
+    const preM3Btn = secAct.querySelector("#btnPrelabelChildM3");
+    if (preM3Btn) preM3Btn.onclick = () => prelabelChildAt(state.selectedBoxIdx, "m3");
+    const preM4Btn = secAct.querySelector("#btnPrelabelChildM4");
+    if (preM4Btn) preM4Btn.onclick = () => prelabelChildAt(state.selectedBoxIdx, "m4");
     const recSelBtn = secAct.querySelector("#btnRecogSel");
     if (recSelBtn) recSelBtn.onclick = () => recognizeBoxIndices([state.selectedBoxIdx]);
     const recPendBtn = secAct.querySelector("#btnRecogPending");

@@ -112,7 +112,7 @@ def sync_progress(stem):
 def api_stats():
     """轻量统计：顶部计数 + 工作量，供前端轮询。"""
     by = events.read_progress(mname())
-    counts = {"correct": 0, "fixed": 0, "special": 0, "pending": 0}
+    counts = {"correct": 0, "fixed": 0, "special": 0, "pending": 0, "api_pending": 0}
     edits = {"moved": 0, "added": 0, "deleted": 0, "total": 0}
     for stem, pr in by.items():
         if SCOPE is not None and stem not in SCOPE:
@@ -124,6 +124,8 @@ def api_stats():
             counts["fixed" if status == "已审-修正" else "correct"] += 1
         else:
             counts["pending"] += 1
+            if (pr.get("pred_source") or "").strip() == "vlm_api" and int(pr.get("boxes", "0") or 0) > 0:
+                counts["api_pending"] += 1
         e = edit_of(stem)
         for k in ("moved", "added", "deleted", "total"):
             edits[k] += e.get(k, 0)
@@ -149,6 +151,7 @@ def api_list():
                       "mtime": int(os.path.getmtime(os.path.join(images_dir(), f))),
                       "reviewed": status.startswith("已审-"),
                       "status": status,
+                      "pred_source": (pr.get("pred_source") or "").strip(),
                       "review_count": int(pr.get("review_count", "0") or 0),
                       "last_review": pr.get("last_review", ""),
                       "reviewer": pr.get("reviewer", ""),
@@ -158,7 +161,7 @@ def api_list():
                       "rotation": int(rot.get(stem, 0) or 0),
                       "special": status == "特殊",
                       "note": pr.get("note", "")})
-    counts = {"correct": 0, "fixed": 0, "special": 0, "pending": 0}
+    counts = {"correct": 0, "fixed": 0, "special": 0, "pending": 0, "api_pending": 0}
     edits = {"moved": 0, "added": 0, "deleted": 0, "total": 0}
     for x in items:
         if x["special"]:
@@ -167,6 +170,8 @@ def api_list():
             counts["fixed" if x["status"] == "已审-修正" else "correct"] += 1
         else:
             counts["pending"] += 1
+            if x.get("pred_source") == "vlm_api" and int(x.get("boxes") or 0) > 0:
+                counts["api_pending"] += 1
         for k in ("moved", "added", "deleted", "total"):
             edits[k] += x["edit"].get(k, 0)
     return {"data": STATE["data"], "total": len(items),
@@ -248,6 +253,7 @@ class Handler(SimpleHTTPRequestHandler):
                                "review_count": st["review_count"],
                                "last_review": st["reviewed_at"],
                                "rotation": st["rotation"], "note": st["note"],
+                               "prediction_source": st.get("pred_source") or pred_event.get("来源", pred_event.get("source", "")),
                                "prediction_model": pred_event.get("模型", pred_event.get("model", "未记录")),
                                "prediction_time": pred_event.get("时间", pred_event.get("t", ""))})
         if u.path.startswith("/img/"):

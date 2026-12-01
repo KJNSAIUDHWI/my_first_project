@@ -107,6 +107,7 @@ def run(args):
             yolo_batch = min(yolo_batch, int(memory_plan['recommended_yolo_batch']))
         _emit_event({'event': 'memory_preflight', 'plan': memory_plan})
 
+    filter_unmatched_m3 = bool(getattr(args, 'filter_unmatched_m3', False))
     run_settings = {
         **SETTINGS,
         'device': eff_device,
@@ -114,6 +115,7 @@ def run(args):
         'workers': workers,
         'memory_crops': use_memory_crops,
         'has_schema': bool(schema_summary.get('configured')),
+        'filter_unmatched_m3': filter_unmatched_m3,
     }
 
     working, _manifest = prepare_run_manifest(args, out, sources, run_settings)
@@ -373,6 +375,12 @@ def run(args):
             pages.append(page)
             accumulate_page_counts(page, counters, live_yolo_counted_pages)
             for item, tile_im in tiles:
+                if args.detect_only:
+                    try:
+                        tile_im.close()
+                    except Exception:
+                        pass
+                    continue
                 pkr = packers[item['kind']]
                 try:
                     finished_g = pkr.add(item, tile_im)
@@ -641,19 +649,28 @@ def run(args):
                         zone_err_by_idx.get(idx_p, {}),
                         batch_start,
                         not use_memory_crops,
+                        filter_unmatched_m3,
                     )
                     pending_post_futs.append((idx_p, src_p, fut_post))
 
         drain_post(0)
 
-        for packer in packers.values():
-            submit_grid(packer.finish(), packer)
-        checkpoint('大模型拼图转录与实时合并中', force=True)
-
         if args.detect_only:
-            responses = [{'error': '尚未调用视觉模型（detect-only）', 'ok': False} for _ in grids]
-            apply_responses(pages, grids, responses, provider_label=client.provider_label)
+            grids.clear()
+            responses = []
+            for p in pages:
+                if not p.get('error'):
+                    p['status'] = '本地检测完成'
+                    for it in p.get('items') or []:
+                        if it.get('kind') in ('fill', 'identity') and 'transcription' not in it:
+                            it['status'] = '待可选识字'
+                    pf = out / 'pages' / f"{p['id']}.json"
+                    if pf.is_file():
+                        save_json(pf, p)
         else:
+            for packer in packers.values():
+                submit_grid(packer.finish(), packer)
+            checkpoint('大模型拼图转录与实时合并中', force=True)
             emit_progress('大模型视觉转录', f'本地检测已全部完成，正在等待最后 {max(0, len(futures) - len(records))} 个拼图返回...')
             harvest_ready_api(block_wait=True)
             responses = [records[g['id']] for g in grids]

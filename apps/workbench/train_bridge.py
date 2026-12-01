@@ -35,15 +35,16 @@ from training.records import now as now_iso, read_csv, read_json, sha, write_csv
 from training.supervisor import supervise  # noqa: E402
 from training.yolo_snapshot import MAPS, NAMES, validate_training_input  # noqa: E402
 
-YOLO_TASKS = ("m1", "m2", "m3")
+YOLO_TASKS = ("m1", "m2", "m3", "m4")
 CNN_TASKS = ("choice",)
-ALL_TASKS = ("m1", "m2", "m3", "choice")
+ALL_TASKS = ("m1", "m2", "m3", "m4", "choice")
 
 TASK_META = {
     "m1": {
         "name": "M1 版面分区",
         "desc": "识别整页中的姓名学号区、选择题区、填空/实验大题区",
         "kind": "yolo",
+        "default_prelabel": "yolo",
         "default_epochs": 50,
         "default_imgsz": 1024,
         "default_batch_gpu": 8,
@@ -54,6 +55,7 @@ TASK_META = {
         "name": "M2 选择题框",
         "desc": "在选择题区裁图中检测题号框与选项行框（禁用水平翻转）",
         "kind": "yolo",
+        "default_prelabel": "yolo",
         "default_epochs": 50,
         "default_imgsz": 1024,
         "default_batch_gpu": 4,
@@ -62,9 +64,21 @@ TASK_META = {
     },
     "m3": {
         "name": "M3 填空/实验大题框",
-        "desc": "在填空/实验区裁图中检测完整大题框与大题号框（禁用水平翻转）",
+        "desc": "在填空/实验区裁图中检测完整大题框与大题号框（推荐用 VLM API 先生成伪标注再审核，禁用水平翻转）",
         "kind": "yolo",
+        "default_prelabel": "vlm_api",
         "default_epochs": 50,
+        "default_imgsz": 1024,
+        "default_batch_gpu": 4,
+        "default_batch_cpu": 2,
+        "default_lr": 0.0001,
+    },
+    "m4": {
+        "name": "M4 小题号与填空行",
+        "desc": "在 M3 单题裁图中精细检测小题号 (7) 与填空行 (9)，支持 VLM API 蒸馏伪标注后审核微调（禁用水平翻转）",
+        "kind": "yolo",
+        "default_prelabel": "vlm_api",
+        "default_epochs": 60,
         "default_imgsz": 1024,
         "default_batch_gpu": 4,
         "default_batch_cpu": 2,
@@ -74,6 +88,7 @@ TASK_META = {
         "name": "选择题涂卡 CNN",
         "desc": "识别整行选项涂黑组合（A~F 多选），需至少 50 条已审样本",
         "kind": "cnn",
+        "default_prelabel": "yolo",
         "default_epochs": 40,
         "default_imgsz": 0,
         "default_batch_gpu": 32,
@@ -89,6 +104,8 @@ YOLO_RECIPES = {
     "m2": ["--optimizer", "AdamW", "--lrf", "0.01", "--warmup", "3",
            "--warmup-bias-lr", "0.0001", "--scale", "0", "--translate", "0", "--fliplr", "0"],
     "m3": ["--optimizer", "AdamW", "--lrf", "0.01", "--warmup", "3",
+           "--warmup-bias-lr", "0.0001", "--scale", "0", "--translate", "0", "--fliplr", "0"],
+    "m4": ["--optimizer", "AdamW", "--lrf", "0.01", "--warmup", "3",
            "--warmup-bias-lr", "0.0001", "--scale", "0", "--translate", "0", "--fliplr", "0"],
 }
 
@@ -114,7 +131,7 @@ def detect_hardware() -> dict:
 
 
 def _parent_group(stem: str) -> str:
-    return stem.split(".选择题区")[0].split(".填空题区")[0]
+    return stem.split(".选择题区")[0].split(".填空题区")[0].split(".单题")[0]
 
 
 def _deterministic_split(group: str, val_ratio: float = 0.15) -> str:
@@ -169,7 +186,12 @@ def sync_batch_to_training_data(
         (root / "data" / task / "images").mkdir(parents=True, exist_ok=True)
         (root / "data" / task / "log").mkdir(parents=True, exist_ok=True)
 
-    counts = {"pages_confirmed": 0, "m1_synced": 0, "m2_synced": 0, "m3_synced": 0, "skipped_unconfirmed": 0}
+    from training.crop_sync import sync_page_to_training_data  # noqa: E402
+
+    counts = {
+        "pages_confirmed": 0, "m1_synced": 0, "m2_synced": 0,
+        "m3_synced": 0, "m4_cropped": 0, "m4_synced": 0, "skipped_unconfirmed": 0,
+    }
     for page in pages:
         pid = page.get("id")
         page_fb = fb_items.get(pid) or {}
@@ -185,86 +207,23 @@ def sync_batch_to_training_data(
         counts["pages_confirmed"] += 1
         reviewer = str(page_fb.get("reviewer") or "工作台同步").strip()[:32]
         boxes = page_fb.get("boxes") if isinstance(page_fb.get("boxes"), list) else (page.get("boxes") or [])
-
-        with Image.open(src_img) as im:
-            pw, ph = im.size
-            # 1. M1 整页同步
-            m1_boxes = []
-            m1_choice_regions = []
-            m1_fill_regions = []
-            for b in boxes:
-                cls = int(b.get("cls", -1))
-                coords = b.get("box") or []
-                if len(coords) != 4:
-                    continue
-                if cls in (0, 1, 4):
-                    nb = _normalize_box(coords, pw, ph)
-                    if nb:
-                        m1_boxes.append([cls, *nb])
-                    if cls == 1:
-                        m1_choice_regions.append([float(v) for v in coords])
-                    elif cls == 4:
-                        m1_fill_regions.append([float(v) for v in coords])
-
-            m1_dst = root / "data" / "m1" / "images" / f"{stem}.jpg"
-            if not m1_dst.is_file():
-                shutil.copy2(src_img, m1_dst)
-            ev1 = events.append_event("m1", stem, {"e": "review", "boxes": m1_boxes, "reviewer": reviewer})
-            events.sync_progress("m1", stem)
-            if ev1 is not None or m1_dst.is_file():
-                counts["m1_synced"] += 1
-
-            # 2. M2 选择题区裁图 + 局部框同步
-            m2_all = [b for b in boxes if int(b.get("cls", -1)) in (2, 3) and len(b.get("box") or []) == 4]
-            m1_choice_regions.sort(key=lambda r: (r[1], r[0]))
-            for idx, reg in enumerate(m1_choice_regions, 1):
-                rx1, ry1, rx2, ry2 = [int(round(v)) for v in reg]
-                rx1, ry1 = max(0, rx1), max(0, ry1)
-                rx2, ry2 = min(pw, rx2), min(ph, ry2)
-                cw, ch = rx2 - rx1, ry2 - ry1
-                if cw < 24 or ch < 24:
-                    continue
-                crop_stem = f"{stem}.选择题区{idx}"
-                crop_dst = root / "data" / "m2" / "images" / f"{crop_stem}.jpg"
-                if not crop_dst.is_file():
-                    im.crop((rx1, ry1, rx2, ry2)).convert("RGB").save(crop_dst, format="JPEG", quality=95)
-                local_boxes = []
-                for b in m2_all:
-                    bx1, by1, bx2, by2 = [float(v) for v in b["box"]]
-                    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
-                    if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
-                        nb = _normalize_box([bx1 - rx1, by1 - ry1, bx2 - rx1, by2 - ry1], cw, ch)
-                        if nb:
-                            local_boxes.append([int(b["cls"]), *nb])
-                events.append_event("m2", crop_stem, {"e": "review", "boxes": local_boxes, "reviewer": reviewer})
-                events.sync_progress("m2", crop_stem)
-                counts["m2_synced"] += 1
-
-            # 3. M3 填空/实验大题区裁图 + 局部框同步
-            m3_all = [b for b in boxes if int(b.get("cls", -1)) in (5, 6) and len(b.get("box") or []) == 4]
-            m1_fill_regions.sort(key=lambda r: (r[1], r[0]))
-            for idx, reg in enumerate(m1_fill_regions, 1):
-                rx1, ry1, rx2, ry2 = [int(round(v)) for v in reg]
-                rx1, ry1 = max(0, rx1), max(0, ry1)
-                rx2, ry2 = min(pw, rx2), min(ph, ry2)
-                cw, ch = rx2 - rx1, ry2 - ry1
-                if cw < 24 or ch < 24:
-                    continue
-                crop_stem = f"{stem}.填空题区{idx}"
-                crop_dst = root / "data" / "m3" / "images" / f"{crop_stem}.jpg"
-                if not crop_dst.is_file():
-                    im.crop((rx1, ry1, rx2, ry2)).convert("RGB").save(crop_dst, format="JPEG", quality=95)
-                local_boxes = []
-                for b in m3_all:
-                    bx1, by1, bx2, by2 = [float(v) for v in b["box"]]
-                    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
-                    if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
-                        nb = _normalize_box([bx1 - rx1, by1 - ry1, bx2 - rx1, by2 - ry1], cw, ch)
-                        if nb:
-                            local_boxes.append([int(b["cls"]), *nb])
-                events.append_event("m3", crop_stem, {"e": "review", "boxes": local_boxes, "reviewer": reviewer})
-                events.sync_progress("m3", crop_stem)
-                counts["m3_synced"] += 1
+        sync_res = sync_page_to_training_data(
+            src_img,
+            stem,
+            boxes,
+            reviewer=reviewer,
+            data_root=root / "data",
+            root_dir=root,
+            only_verified=True,
+            sync_empty_zones=True,
+            overwrite_crops=False,
+        )
+        if sync_res.get("synced"):
+            counts["m1_synced"] += 1
+            counts["m2_synced"] += int(sync_res.get("m2_crops") or 0)
+            counts["m3_synced"] += int(sync_res.get("m3_crops") or 0)
+            counts["m4_cropped"] += int(sync_res.get("m4_cropped") or 0)
+            counts["m4_synced"] += int(sync_res.get("m4_synced") or 0)
 
     return {
         "ok": True,
@@ -272,7 +231,8 @@ def sync_batch_to_training_data(
         **counts,
         "message": (
             f"已从批次 {active['batch_id']} 同步 {counts['pages_confirmed']} 页已确认审阅结果"
-            f"（M1: {counts['m1_synced']} 张，M2: {counts['m2_synced']} 张，M3: {counts['m3_synced']} 张）"
+            f"（M1: {counts['m1_synced']} 张，M2: {counts['m2_synced']} 张，M3: {counts['m3_synced']} 张，"
+            f"M4切图: {counts['m4_cropped']} / 回流: {counts['m4_synced']} 张）"
         ),
     }
 
@@ -280,29 +240,81 @@ def sync_batch_to_training_data(
 def _count_reviewed_yolo(root: Path, task: str) -> dict:
     base = root / "data" / task
     img_dir = base / "images"
+    empty = {
+        "total_images": 0, "reviewed": 0, "pending": 0,
+        "api_pending": 0, "yolo_pending": 0, "unboxed": 0,
+        "special": 0, "ready": False,
+    }
     if not img_dir.is_dir():
-        return {"total_images": 0, "reviewed": 0, "ready": False}
+        return empty
     imgs = {p.stem for p in img_dir.glob("*.jpg")}
     if not imgs:
-        return {"total_images": 0, "reviewed": 0, "ready": False}
+        return empty
     reviewed = 0
+    api_pending = 0
+    yolo_pending = 0
+    unboxed = 0
+    special = 0
     prog = base / "progress.csv"
+    seen_in_prog = set()
+    log_dir = base / "log"
+    def _tally_state(stem_name: str):
+        nonlocal reviewed, api_pending, yolo_pending, unboxed, special
+        if (log_dir / f"{stem_name}.log").is_file():
+            st = events.load_state_at(root / "data", task, stem_name)
+            if st.get("special"):
+                special += 1
+            elif st.get("reviewed"):
+                reviewed += 1
+            elif st.get("boxes"):
+                if st.get("pred_source") == "vlm_api":
+                    api_pending += 1
+                else:
+                    yolo_pending += 1
+            else:
+                unboxed += 1
+        else:
+            unboxed += 1
+
     if prog.is_file():
         with prog.open("r", encoding="utf-8-sig", newline="") as fh:
             for r in csv.DictReader(fh):
                 nm = (r.get("new_name") or r.get("stem") or "").strip()
+                if nm not in imgs:
+                    continue
+                seen_in_prog.add(nm)
                 st_str = (r.get("status") or "").strip()
-                if nm in imgs and st_str.startswith("已审"):
+                psrc = (r.get("pred_source") or "").strip()
+                if st_str.startswith("已审"):
                     reviewed += 1
+                elif st_str == "特殊":
+                    special += 1
+                elif st_str == "已标":
+                    if psrc == "vlm_api":
+                        api_pending += 1
+                    else:
+                        yolo_pending += 1
+                else:
+                    unboxed += 1
+        for missing_stem in (imgs - seen_in_prog):
+            _tally_state(missing_stem)
     else:
-        log_dir = base / "log"
         if log_dir.is_dir():
             for stem in imgs:
-                if (log_dir / f"{stem}.log").is_file():
-                    st = events.load_state(task, stem)
-                    if st.get("reviewed") and not st.get("special"):
-                        reviewed += 1
-    return {"total_images": len(imgs), "reviewed": reviewed, "ready": reviewed >= 2}
+                _tally_state(stem)
+        else:
+            unboxed = len(imgs)
+    pending = max(0, len(imgs) - reviewed - special)
+    return {
+        "total_images": len(imgs),
+        "reviewed": reviewed,
+        "pending": pending,
+        "api_pending": api_pending,
+        "yolo_pending": yolo_pending,
+        "unboxed": unboxed,
+        "special": special,
+        "ready": reviewed >= 2,
+    }
 
 
 def create_yolo_workbench_snapshot(
@@ -486,7 +498,14 @@ def run_supervised_training(
     try:
         initial = model_registry.current(task)
     except FileNotFoundError:
-        raise FileNotFoundError(f"未找到 {task} 的当前推理权重，请先在「运行环境」解压模型权重后再微调")
+        if task == "m4":
+            from engine.paths import pretrained
+            cand = pretrained("yolo11s.pt")
+            if not cand.is_file():
+                raise FileNotFoundError(f"未找到 M4 训练底座权重：{cand}，请先在「运行环境」解压模型权重")
+            initial = cand
+        else:
+            raise FileNotFoundError(f"未找到 {task} 的当前推理权重，请先在「运行环境」解压模型权重后再微调")
 
     eff_device = (device or hw["default_device"]).strip()
     is_cuda = eff_device.lower() != "cpu" and hw["cuda"]
@@ -517,7 +536,7 @@ def run_supervised_training(
         ]
         if is_cuda:
             cmd.append("--amp")
-        if task in ("m2", "m3") and not is_cuda:
+        if task in ("m2", "m3", "m4") and not is_cuda:
             cmd += ["--workers", "0"]
     else:
         cmd = [
@@ -739,12 +758,19 @@ def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -
         cur_path = cur_row.get("path") or ("models/" + model_registry.DEFAULTS[task])
         cur_exists = (root / cur_path).is_file()
         has_rollback = bool((prev_map.get(task) or {}).get("path") and (root / prev_map[task]["path"]).is_file())
+        if cur_exists:
+            cur_weight_label = Path(cur_path).name
+        elif task == "m4":
+            cur_weight_label = "未部署（用 yolo11s 底座首训）"
+        else:
+            cur_weight_label = "未就绪"
         modules.append({
             "task": task,
             **meta,
             "dataset": ds,
-            "current_weight": Path(cur_path).name if cur_exists else "未就绪",
+            "current_weight": cur_weight_label,
             "current_exists": cur_exists,
+            "can_train_from_base": bool(cur_exists or task == "m4"),
             "has_rollback": has_rollback,
         })
 

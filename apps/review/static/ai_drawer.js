@@ -78,7 +78,7 @@ async function applyReviewMirrorStateIfNeeded() {
     }
     if (qLayers) {
       const setL = new Set(qLayers.toLowerCase().split(",").map(s => s.trim()).filter(Boolean));
-      state.showLayers = { m1: setL.has("m1"), m2: setL.has("m2"), m3: setL.has("m3") };
+      state.showLayers = { m1: setL.has("m1"), m2: setL.has("m2"), m3: setL.has("m3"), m4: setL.has("m4") };
     }
     if (typeof st.show_overlay === "boolean") state.showOverlay = st.show_overlay;
     if (qShowConf === "1" || qShowConf === "0") {
@@ -105,6 +105,14 @@ async function applyReviewMirrorStateIfNeeded() {
     }
     const targetItem = qItem || st.selected_item_id || "";
     if (targetItem) state.selectedItemId = targetItem;
+    const qBoxIdx = REV_URL_PARAMS.get("box_idx");
+    const targetBoxIdx = (qBoxIdx !== null && qBoxIdx !== "")
+      ? Number(qBoxIdx)
+      : (typeof st.selected_box_idx === "number" ? st.selected_box_idx : -1);
+    if (Number.isInteger(targetBoxIdx) && targetBoxIdx >= 0 && targetBoxIdx < state.workingBoxes.length) {
+      state.selectedBoxIdx = targetBoxIdx;
+      renderRightPanel();
+    }
     draw();
     if (qTipCls && state.mode === "edit" && typeof showRevHoverTip === "function") {
       const cid = Number(qTipCls);

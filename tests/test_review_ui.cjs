@@ -33,15 +33,17 @@ for (const [idx, code] of inlineScripts.entries()) {
 }
 const reviewBundle = [reviewHtml, reviewCss, ...localScripts.map(([, c]) => c)].join('\n');
 
-// 2. 校验与标注工具 7 类高辨识度检测框名称与配色完全一致
+// 2. 校验与标注工具 9 类层级同色系（选择绿系浅→深、填空蓝系浅→深、M4黄系浅→深）名称与配色完全一致
 const expectedClasses = [
   ['0', '姓名学号', '#dc2626'],
-  ['1', '选择题区', '#16a34a'],
-  ['2', '选择题号', '#db2777'],
-  ['3', '选择选项', '#0891b2'],
-  ['4', '非选答题区', '#2563eb'],
-  ['5', '单题框', '#7c3aed'],
-  ['6', '单题题号', '#ea580c'],
+  ['1', '选择题区', '#4ade80'],
+  ['2', '选择题号', '#14532d'],
+  ['3', '选择选项', '#16a34a'],
+  ['4', '非选答题区', '#38bdf8'],
+  ['5', '单题框', '#2563eb'],
+  ['6', '单题题号', '#1e3a8a'],
+  ['7', '小题号', '#a16207'],
+  ['9', '填空行', '#eab308'],
 ];
 for (const [, name, color] of expectedClasses) {
   assert.ok(reviewBundle.includes(name) && reviewBundle.includes(color), `review UI missing class ${name} (${color})`);

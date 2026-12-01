@@ -69,7 +69,12 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
         return True
 
     if path == "/api/pipeline/run":
-        res = state.start_pipeline(body.get("batch_id"), source=str(body.get("source") or "gui"))
+        res = state.start_pipeline(
+            body.get("batch_id"),
+            source=str(body.get("source") or "gui"),
+            mode=str(body.get("mode") or "auto"),
+            only_missing=bool(body.get("only_missing", False)),
+        )
         self._send_json(200 if res.get("ok") else 400, res)
         return True
 
@@ -104,6 +109,27 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
             self._send_json(200, res)
         except Exception as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/prepare-m4":
+        try:
+            res = state.prepare_m4_crops(body)
+            self._send_json(200 if res.get("ok") else 400, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/prelabel/start":
+        try:
+            res = state.start_prelabel(body)
+            self._send_json(200 if res.get("ok") else 400, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/prelabel/stop":
+        res = state.stop_prelabel()
+        self._send_json(200, res)
         return True
 
     if path == "/api/train/start":

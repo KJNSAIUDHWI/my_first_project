@@ -311,7 +311,7 @@ function renderFxCanvasNow() {
   fxCtx.scale(state.scale, state.scale);
 
   // 1) 绘制常规题框（看答案模式：静息低饱和双模式色，开启判分时绿/红区分；调框模式按图层层次叠画）
-  const stageRank = { m1: 0, m2: 1, m3: 2 };
+  const stageRank = { m1: 0, m2: 1, m3: 2, m4: 3 };
   const drawOrder = visibleBoxIndices();
   if (state.mode === "edit") {
     drawOrder.sort((ia, ib) => {
@@ -400,15 +400,30 @@ function renderFxCanvasNow() {
     const isSel = idx === state.selectedBoxIdx;
     const isHov = idx === state.hoverBoxIdx && !isSel;
     const isZone = Boolean(meta.isZone);
+    const isApiPseudo = Boolean(b.source === "vlm_api" && !b.verified);
     fxCtx.save();
-    fxCtx.fillStyle = meta.color + (isSel ? "20" : (isHov ? "18" : (isZone ? "07" : "0d")));
-    fxCtx.fillRect(x1, y1, bw, bh);
-    fxCtx.lineWidth = (isSel ? 2.6 : (isHov ? 2.2 : (isZone ? 1.75 : 1.55))) * inv;
-    fxCtx.strokeStyle = meta.color;
-    if (isZone && !isSel) {
-      fxCtx.setLineDash([8 * inv, 4 * inv]);
+    if (isApiPseudo) {
+      // 未核验 API 伪标注：保留本类别层级色（蓝/黄/绿）+ 交错白段双虚线，既一眼区分 M3/M4 层级，又不与已确认实框混淆
+      fxCtx.fillStyle = meta.color + (isSel ? "24" : (isHov ? "1a" : "10"));
+      fxCtx.fillRect(x1, y1, bw, bh);
+      fxCtx.lineWidth = (isSel ? 2.8 : (isHov ? 2.4 : 2.0)) * inv;
+      fxCtx.strokeStyle = meta.color;
+      fxCtx.setLineDash([7 * inv, 4 * inv]);
+      fxCtx.strokeRect(x1, y1, bw, bh);
+      fxCtx.lineWidth = 1.15 * inv;
+      fxCtx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      fxCtx.lineDashOffset = 5.5 * inv;
+      fxCtx.strokeRect(x1, y1, bw, bh);
+    } else {
+      fxCtx.fillStyle = meta.color + (isSel ? "20" : (isHov ? "18" : (isZone ? "08" : "0d")));
+      fxCtx.fillRect(x1, y1, bw, bh);
+      fxCtx.lineWidth = (isSel ? 2.6 : (isHov ? 2.2 : (isZone ? 2.0 : 1.65))) * inv;
+      fxCtx.strokeStyle = meta.color;
+      if (isZone && !isSel) {
+        fxCtx.setLineDash([8 * inv, 4 * inv]);
+      }
+      fxCtx.strokeRect(x1, y1, bw, bh);
     }
-    fxCtx.strokeRect(x1, y1, bw, bh);
     fxCtx.restore();
     if (isSel) {
       const hs = 4.8 * inv;
@@ -436,10 +451,12 @@ function renderFxCanvasNow() {
       fxCtx.restore();
     }
     const confVal = typeof b.confidence === "number" ? b.confidence : (typeof b.conf === "number" ? b.conf : null);
-    const hasSpecialTag = isSel || isHov || isRecogBusy
+    // 密集小框（M3题号 cls=6 与 M4 小题号/填空行 cls=7/9）平时仅靠琥珀双虚线区分，悬停/选中再亮完整文字标签，绝不遮挡手写字
+    const isDensePseudo = isApiPseudo && (b.cls === 6 || b.cls === 7 || b.cls === 9);
+    const hasSpecialTag = isSel || isHov || isRecogBusy || (isApiPseudo && !isDensePseudo)
       || Boolean(isVlmRecogCls(b.cls) && b._needsRecog)
       || Boolean(state.showConf && !b.trusted && confVal !== null && confVal < 0.7);
-    // 平时仅给版面总区(M1)与悬停/选中/待识别/置信度模式画文字标签，避免密排单题与选择题被重复标签遮挡手写
+    // 平时仅给版面总区(M1)、未核API单题大框与悬停/选中/待识别/置信度模式画文字标签，避免密排单题与M4细框被重复标签遮挡手写
     const showTag = hasSpecialTag || isZone || b.cls === 0 || state.showConf;
     if (!showTag) return;
 
@@ -447,24 +464,41 @@ function renderFxCanvasNow() {
     fxCtx.font = `600 ${fontPx}px sans-serif`;
     const confSuffix = state.showConf ? (confVal !== null ? ` ${Math.round(confVal * 100)}%` : " 人工") : "";
     const recogSuffix = isRecogBusy ? " · 识别中" : (isVlmRecogCls(b.cls) && b._needsRecog ? " · 待识别" : "");
-    const tag = meta.name + confSuffix + recogSuffix;
-    const tw = fxCtx.measureText(tag).width + 9 * inv;
+    const namePrefix = isApiPseudo ? ((isSel || isHov) ? `API伪·${meta.name}` : "API伪") : meta.name;
+    const tag = namePrefix + confSuffix + recogSuffix;
+    const tw = fxCtx.measureText(tag).width + (isApiPseudo ? 13 : 9) * inv;
     const th = (isSel || isHov ? 16.5 : 15) * inv;
-    // 大区容器标签靠右上角放，与左侧单题框/题号彻底错开零重叠
-    const tx = isZone ? Math.max(0, x2 - tw) : x1;
-    const ty = Math.max(0, y1 - th - (isZone ? 1 * inv : 0));
-    fxCtx.save();
-    fxCtx.globalAlpha = (isSel || isHov || isRecogBusy) ? 1.0 : 0.90;
-    fxCtx.fillStyle = isRecogBusy
+    // 大区容器标签靠右上角外部放；单题未核 API伪 平时放在框内右上角空白处，绝不遮挡上一题末行或左侧手写字
+    const placeInsideRight = isApiPseudo && !isZone && !isSel && !isHov && bw > tw + 12 * inv && bh > th + 6 * inv;
+    const tx = isZone
+      ? Math.max(0, x2 - tw)
+      : (placeInsideRight ? Math.max(x1 + 2 * inv, x2 - tw - 2 * inv) : x1);
+    const ty = placeInsideRight
+      ? (y1 + 2 * inv)
+      : Math.max(0, y1 - th - (isZone ? 1 * inv : 0));
+    const useCustomBg = isRecogBusy
+      || (isVlmRecogCls(b.cls) && b._needsRecog)
+      || (state.showConf && !b.trusted && confVal !== null && confVal < 0.7);
+    const pillBg = isRecogBusy
       ? "#2563eb"
       : ((isVlmRecogCls(b.cls) && b._needsRecog)
           ? "#d97706"
           : ((state.showConf && !b.trusted && confVal !== null && confVal < 0.7) ? "#7c3aed" : meta.color));
+    const pillFg = useCustomBg ? "#fff" : (meta.tagText || "#fff");
+    fxCtx.save();
+    fxCtx.globalAlpha = (isSel || isHov || isRecogBusy) ? 1.0 : 0.92;
+    fxCtx.fillStyle = pillBg;
     fxCtx.beginPath();
     traceRoundedRect(fxCtx, tx, ty, tw, th, 3.2 * inv);
     fxCtx.fill();
-    fxCtx.fillStyle = "#fff";
-    fxCtx.fillText(tag, tx + 4.5 * inv, ty + (isSel || isHov ? 12.2 : 11.1) * inv);
+    if (isApiPseudo && !isRecogBusy) {
+      fxCtx.fillStyle = "#f59e0b";
+      fxCtx.beginPath();
+      traceRoundedRect(fxCtx, tx, ty, 3.8 * inv, th, 2.0 * inv);
+      fxCtx.fill();
+    }
+    fxCtx.fillStyle = pillFg;
+    fxCtx.fillText(tag, tx + (isApiPseudo ? 7.5 : 4.5) * inv, ty + (isSel || isHov ? 12.2 : 11.1) * inv);
     fxCtx.restore();
   });
 
@@ -927,6 +961,67 @@ async function recognizeBoxIndices(indices) {
     toast("API 识别失败：" + err.message, 4200);
   } finally {
     uidList.forEach(uid => { delete state.recognizingUids[uid]; });
+    state.recognizingBusy = false;
+    updateDirtyBadge();
+    renderLeftList();
+    updateTopbar();
+    renderRightPanel();
+    draw();
+  }
+}
+
+async function prelabelChildAt(boxIdx, target = "auto") {
+  if (state.recognizingBusy) return;
+  const p = currentPage();
+  const b = (boxIdx >= 0 && boxIdx < state.workingBoxes.length) ? state.workingBoxes[boxIdx] : null;
+  if (!p || !b) {
+    toast("请先选中一个「非选答题区 (M1)」或「单题框 (M3)」", 2200);
+    return;
+  }
+  const effTarget = target === "auto" ? (b.cls === 4 ? "m3" : (b.cls === 5 ? "m4" : "")) : target;
+  if (!effTarget) {
+    toast("仅「非选答题区」支持 M3 API 标框，「单题框」支持 M4 API 标框", 2500);
+    return;
+  }
+  if (!b._uid) b._uid = nextBoxUid();
+  pushUndo();
+  state.recognizingBusy = true;
+  state.recognizingUids[b._uid] = true;
+  renderRightPanel();
+  draw();
+  toast(`正在对该区域调用 ${effTarget.toUpperCase()} API 自动标框…`, 5000);
+
+  try {
+    const res = await api("/api/review/prelabel-child", {
+      page_id: p.id,
+      parent_cls: b.cls,
+      parent_box: b.box,
+      target: effTarget,
+      replace_existing: true,
+      m3_mode: "block_and_num",
+      reviewer: REVIEWER || "审阅员",
+    });
+    if (res.results_mtime) state.resultsMtime = res.results_mtime;
+    if (Array.isArray(res.boxes)) {
+      state.workingBoxes = JSON.parse(JSON.stringify(res.boxes));
+      if (Array.isArray(res.items)) {
+        state.workingItems = JSON.parse(JSON.stringify(res.items));
+        state.itemsModified = true;
+      }
+      bindBoxesAndItems(state.workingBoxes, state.workingItems);
+      state.boxesModified = true;
+      state.selectedBoxIdx = -1;
+    }
+    state.showLayers[effTarget] = true;
+    const nAdd = (res.added_boxes || []).length;
+    const costStr = typeof res.cost_cny === "number" && res.cost_cny > 0 ? ` · ¥${res.cost_cny.toFixed(4)}` : "";
+    toast(`${effTarget.toUpperCase()} API 标框完成：新增 ${nAdd} 个琥珀虚线伪框（${res.elapsed_seconds || 0}s${costStr}），按 Ctrl+Z 可撤销，按 D 确认转正`, 4200);
+  } catch (err) {
+    // 调用失败时弹出刚压入的撤销点，不污染撤销栈
+    if (state.undoStack.length) state.undoStack.pop();
+    toast("下级 API 标框失败：" + err.message, 4200);
+  } finally {
+    delete state.recognizingUids[b._uid];
     state.recognizingBusy = false;
     updateDirtyBadge();
     renderLeftList();

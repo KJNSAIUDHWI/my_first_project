@@ -222,6 +222,32 @@ def handle_post(self, ctx):
         except Exception as exc:
             return self.reply({'ok': False, 'error': f'局部重识别失败：{exc}'}, 502)
 
+    if path == '/api/review/prelabel-child':
+        try:
+            pid = str(value.get('page_id') or '').strip()
+            with store.page_lock(pid):
+                out = store.prelabel_child_boxes(value)
+                new_rev = store.bump_page_rev(pid)
+            out['page_rev'] = new_rev
+            bus.publish({
+                'type': 'data_updated',
+                'source': 'ai' if is_cli else 'gui',
+                'action': 'prelabel_child',
+                'page_id': pid,
+                'target': out.get('target') or '',
+                'added_count': len(out.get('added_boxes') or []),
+                'page_rev': new_rev,
+                'results_mtime': out.get('results_mtime'),
+                'message': f"已对 {pid} 选中区域完成 {str(out.get('target') or '').upper()} API 标框（+{len(out.get('added_boxes') or [])} 伪框）",
+            })
+            return self.reply(out)
+        except (ValueError, KeyError, TypeError) as exc:
+            return self.reply({'ok': False, 'error': str(exc)}, 400)
+        except RuntimeError as exc:
+            return self.reply({'ok': False, 'error': str(exc)}, 400)
+        except Exception as exc:
+            return self.reply({'ok': False, 'error': f'下级 API 标框失败：{exc}'}, 502)
+
     if path == '/api/review/purge-unmatched-fills':
         try:
             out = store.purge_unmatched_fills(

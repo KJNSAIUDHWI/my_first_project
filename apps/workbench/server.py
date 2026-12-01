@@ -37,8 +37,10 @@ from apps.workbench.state_services import (  # noqa: E402
     _load_run_log_mod,
 )
 from apps.workbench.state_pipeline import WorkbenchPipelineMixin  # noqa: E402
+from apps.workbench.state_routing import WorkbenchRoutingMixin  # noqa: E402
 from apps.workbench.state_train_ai import WorkbenchTrainAiMixin  # noqa: E402
 from apps.workbench.routes_get import handle_get  # noqa: E402
+from apps.workbench.routes_routing import handle_get_routing, handle_post_routing  # noqa: E402
 from apps.workbench.routes_post_config import (  # noqa: E402
     handle_post_config,
     handle_post_public,
@@ -51,7 +53,7 @@ from apps.workbench.routes_post_batch_schema import (  # noqa: E402
 from apps.workbench.routes_post_ops import handle_post_ops  # noqa: E402
 
 
-class WorkbenchState(WorkbenchServicesMixin, WorkbenchPipelineMixin, WorkbenchTrainAiMixin):
+class WorkbenchState(WorkbenchServicesMixin, WorkbenchPipelineMixin, WorkbenchRoutingMixin, WorkbenchTrainAiMixin):
     """工作台运行时状态（子服务进程、最近自检结果、在线协作者心跳、识别流水线任务）。"""
 
     def __init__(self, root: Path = ROOT, batches_root: Path = core.DEFAULT_BATCHES_ROOT, port: int = 8888):
@@ -108,6 +110,43 @@ class WorkbenchState(WorkbenchServicesMixin, WorkbenchPipelineMixin, WorkbenchTr
             "status": "idle",
             "returncode": None,
         }
+        self.prelabel_job: dict = {
+            "running": False,
+            "task": "",
+            "engine": "",
+            "total": 0,
+            "done": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "total_boxes": 0,
+            "cost_cny": 0.0,
+            "max_cost_cny": 0.0,
+            "stopped_by": "",
+            "status": "idle",
+            "message": "",
+            "logs": [],
+            "errors": [],
+        }
+        self._prelabel_cancel = threading.Event()
+        self.routing_job: dict = {
+            "running": False,
+            "kind": "",
+            "batch_id": "",
+            "total": 0,
+            "done": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "m3_boxes_added": 0,
+            "m4_boxes_added": 0,
+            "cost_cny": 0.0,
+            "max_cost_cny": 0.0,
+            "stopped_by": "",
+            "status": "idle",
+            "message": "",
+            "logs": [],
+            "errors": [],
+        }
+        self._routing_cancel = threading.Event()
         self._pipeline_proc: subprocess.Popen | None = None
         self._pipeline_lease_token: str = ""
         self._train_proc: subprocess.Popen | None = None
@@ -250,6 +289,9 @@ def make_handler(state: WorkbenchState):
                 self._serve_static(shared_dir, path[len("/shared/"):])
                 return
 
+            if handle_get_routing(self, state, path, parsed):
+                return
+
             if handle_get(self, state, path, parsed):
                 return
 
@@ -279,6 +321,9 @@ def make_handler(state: WorkbenchState):
                 return
 
             if handle_post_batch_schema(self, state, path, body):
+                return
+
+            if handle_post_routing(self, state, path, body):
                 return
 
             if handle_post_ops(self, state, path, body):

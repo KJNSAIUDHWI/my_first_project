@@ -10,8 +10,8 @@ from .split_plan import read_plan
 from . import box_log as events, split_plan as fixed_dataset
 from .records import read_csv, read_json, write_json, write_csv
 
-MAPS = {'m1':{0:0,1:1,4:2},'m2':{2:0,3:1},'m3':{5:0,6:1}}
-NAMES = {'m1':['info','choice','fill'],'m2':['num','option'],'m3':['block','number']}
+MAPS = {'m1':{0:0,1:1,4:2},'m2':{2:0,3:1},'m3':{5:0,6:1},'m4':{7:0,9:1}}
+NAMES = {'m1':['info','choice','fill'],'m2':['num','option'],'m3':['block','number'],'m4':['sub_no','blank']}
 
 # M3按已审val更新名单，配套元数据锁定本次数量与指纹；m1/m2沿用原基线。
 VALIDATION_BASELINES = {'m1': ('m1_20261023_164732_全学科累计140页每科最终候选', 147), 'm2': ('m2_20261023_181744_全学科首轮120裁图微调', 115), 'm3': ('data/m3/validation_baseline.csv', None)}

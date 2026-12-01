@@ -70,6 +70,9 @@ def main():
     parser.add_argument('--selection', type=Path, default=DEFAULT_SELECTION)
     parser.add_argument('--working-images', action='store_true', help='已转正工作图，保留像素，不再次旋转')
     parser.add_argument('--detect-only', action='store_true')
+    parser.add_argument('--filter-unmatched-m3', action='store_true', help='过滤未匹配到大题题号(cls=6)的 M3 单题框（可逆暂存，减少重框杂框）')
+    parser.add_argument('--transcribe-from-results', action='store_true', help='仅基于现有 results.json 中最新 M3 单题框执行手写识字 API')
+    parser.add_argument('--only-missing', action='store_true', help='配合 --transcribe-from-results，跳过位置未变且已成功转录的题块')
     parser.add_argument('--device', default='auto', help='推理设备：auto（默认优先GPU）/ cpu / cuda:0')
     parser.add_argument('--yolo-batch', type=int, default=0, help='YOLO 批大小（0=自动按硬件选择）')
     parser.add_argument('--workers', type=int, default=0, help='CPU 读图/纠偏/后处理线程数（0=自动）')
@@ -78,7 +81,18 @@ def main():
     parser.add_argument('--schema', type=Path, default=None, help='可选试卷结构与标准答案 exam_schema.json 路径')
     args = parser.parse_args()
     try:
-        run(args)
+        if args.transcribe_from_results:
+            from engine.recognizer_transcribe import transcribe_from_results
+            transcribe_from_results(
+                args.out,
+                schema_path=args.schema,
+                concurrency=args.concurrency,
+                only_missing=args.only_missing,
+                memory_crops=args.memory_crops,
+                filter_unmatched_m3=args.filter_unmatched_m3,
+            )
+        else:
+            run(args)
     except SystemExit:
         raise
     except Exception as exc:

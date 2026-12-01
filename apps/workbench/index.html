@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>自动改卷工作台</title>
 <link rel="stylesheet" href="/static/workbench.css">
+<link rel="stylesheet" href="/static/routing_panel.css">
 </head>
 <body data-work-mode="grading" data-view="overview">
 <div id="bgStage" class="bg-stage" aria-hidden="true">
@@ -244,6 +245,12 @@
               <option value="8">8（极速）</option>
             </select>
           </div>
+        </div>
+        <div class="row" style="margin:6px 0 10px;gap:8px">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;color:var(--text)" title="开启后在 M3 检测与识字阶段自动过滤未匹配到大题题号(cls=6)的杂框/重叠半框（可逆暂存，可在 Step 3 随时开关恢复）">
+            <input type="checkbox" id="chkFilterUnmatchedM3" style="accent-color:#2563eb;width:14px;height:14px;margin:0">
+            <span><b>过滤无题号 M3 框</b>（自动筛除未配到题号的重叠杂框，减少误框与识字花费）</span>
+          </label>
         </div>
         <div class="between">
           <div class="row">
@@ -652,6 +659,14 @@
                     </div>
                   </div>
                   <div class="an-foot"><span id="anM3Foot">送下游 0 块</span><b id="anM3Pct">0%</b></div>
+                  <div class="node-switch-row" title="可选规则：开启后即时过滤未匹配到大题题号(cls=6)的 M3 单题杂框（如宽留白区产生的重叠半框）；可逆，随时关闭可无损还原">
+                    <label class="node-switch-lbl"><input type="checkbox" id="swFilterUnmatchedM3"><span>过滤无题号框</span></label>
+                    <span class="node-switch-pill" id="swFilterUnmatchedPill">保留全部</span>
+                  </div>
+                  <div class="node-switch-row iter-only-switch" title="默认关闭（100% 免费本地 YOLO）；开启后可按版面簇只选困难区域调用 VLM API 补标 M3/可选 M4 框">
+                    <label class="node-switch-lbl"><input type="checkbox" id="swApiPrelabel"><span>API 标框蒸馏</span></label>
+                    <span class="node-switch-pill" id="swApiPrelabelPill">纯 YOLO</span>
+                  </div>
                 </div>
 
                 <div class="arch-node is-idle" id="nodeApi">
@@ -666,6 +681,13 @@
                     </div>
                   </div>
                   <div class="an-foot"><span id="anApiFoot">已转 0 处</span><b id="anApiPct">0%</b></div>
+                  <div class="node-switch-row iter-only-switch" title="迭代模式默认关闭（¥0）；开启后仅以当前最新 M3 单题框为唯一输入执行手写识字（不依赖 M4）">
+                    <label class="node-switch-lbl"><input type="checkbox" id="swHandwritingOcr"><span>手写识字</span></label>
+                    <div class="row" style="gap:4px">
+                      <span class="node-switch-pill" id="swHandwritingOcrPill">关闭 · ¥0</span>
+                      <button type="button" class="node-mini-btn hidden" id="btnRunTranscribeSwitch">识字</button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -701,6 +723,83 @@
           <div id="pipelineLogBox" class="log-box"></div>
         </details>
       </div>
+
+      <!-- 模型迭代专属：Step 3 版面聚类 & 代表页分层路由蒸馏画布（Switch 1 展开，改卷模式完全隐藏） -->
+      <div id="routingHubWrap" class="routing-hub-wrap hidden">
+        <div class="routing-summary-strip">
+          <div class="routing-summary-left">
+            <span class="badge ok">版面聚类路由</span>
+            <span id="routingSummaryText" class="muted">正在加载聚类结果...</span>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn xs ghost" id="btnRoutingRecluster" type="button" title="重新执行版面自动聚类">重新聚类</button>
+            <button class="btn sm" id="btnToggleRoutingPanel" type="button">打开 API 标框蒸馏画布 ▾</button>
+          </div>
+        </div>
+
+        <div id="routingHubBody" class="routing-body hidden">
+          <div class="routing-sidebar">
+            <div class="rt-sec-title">
+              <span>版面簇（自动聚类）</span>
+              <button class="btn xs soft" id="btnRoutingAutoPlan" type="button" title="让视觉大模型巡检每个版面簇的代表页，实时高亮标出本地 YOLO 切不好的区域">AI 自动选区</button>
+            </div>
+            <div id="rtClusterList" class="rt-cluster-list"></div>
+
+            <div class="rt-sec-title" style="margin-top:2px">
+              <span>当前簇非选答题区槽位</span>
+              <span class="muted" style="font-weight:500">点击右侧蓝框亦可切换</span>
+            </div>
+            <div id="rtSlotList" class="rt-slot-list"></div>
+
+            <div class="rt-cost-box">
+              <div class="rt-cost-line">
+                <span class="muted" id="rtEstCalls">M3 0 次</span>
+                <span class="rt-cost-num" id="rtEstCost">¥0.0000</span>
+              </div>
+              <div class="row" style="gap:6px;align-items:center;font-size:11.5px">
+                <span class="muted">预算上限(¥)</span>
+                <input id="rtMaxCostInput" type="number" min="0" step="0.5" value="5" class="input" style="width:72px;padding:3px 7px;font-size:12px" title="0 表示不限">
+                <span class="muted" style="margin-left:auto">仅改选中区</span>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn primary sm" id="btnRoutingExecute" type="button" style="flex:1" disabled>仅对选中区域执行 API 标框</button>
+                <button class="btn danger sm hidden" id="btnRoutingStop" type="button">停止</button>
+              </div>
+              <div id="rtExecMsg" class="muted" style="font-size:11px;line-height:1.4"></div>
+            </div>
+          </div>
+
+          <div class="routing-stage">
+            <div class="routing-toolbar">
+              <div class="rt-level-tabs" role="tablist" aria-label="框显示层级">
+                <button type="button" class="rt-level-tab" data-rt-level="m1">M1 版面</button>
+                <button type="button" class="rt-level-tab" data-rt-level="m2">M2 选择</button>
+                <button type="button" class="rt-level-tab active" data-rt-level="m3">M3 大题</button>
+                <button type="button" class="rt-level-tab" data-rt-level="m4">M4 细框</button>
+                <button type="button" class="rt-level-tab" data-rt-level="all">全部</button>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn xs" id="btnRtPrevPage" type="button">上一页</button>
+                <span id="rtPageLabel" class="muted" style="font-size:12px;font-weight:600">代表页</span>
+                <button class="btn xs" id="btnRtNextPage" type="button">下一页</button>
+              </div>
+            </div>
+            <div class="routing-canvas-wrap" id="rtCanvasWrap">
+              <div id="rtAiToast" class="rt-ai-toast hidden"></div>
+              <canvas id="rtCanvas" width="720" height="960"></canvas>
+            </div>
+            <div class="routing-foot-legend">
+              <div class="row" style="gap:10px;flex-wrap:wrap">
+                <span><i class="rt-lg-dot" style="background:#16a34a"></i>选择(绿浅→深)</span>
+                <span><i class="rt-lg-dot" style="background:#2563eb"></i>填空/大题(蓝浅→深)</span>
+                <span><i class="rt-lg-dot" style="background:#eab308"></i>M4细框(黄浅→深)</span>
+                <span><i class="rt-lg-dot" style="background:#d97706"></i>已选 API 补标区</span>
+              </div>
+              <span>提示：点击蓝框直接切换 YOLO / API · 作图题无蓝框属正常设计</span>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="overview-grid">
@@ -714,11 +813,12 @@
         </div>
         <div id="taskGrid" class="task-grid"></div>
         <details id="secondaryWrap" class="hidden" style="margin-top:12px;padding-top:9px;border-top:1px dashed var(--line)">
-          <summary class="muted" style="cursor:pointer;font-size:12px">更多可选工具：批量标框 (M1/M2/M3) 与涂卡审核（训练用）</summary>
+          <summary class="muted" style="cursor:pointer;font-size:12px">更多可选工具：批量标框 (M1/M2/M3/M4) 与涂卡审核（训练用）</summary>
           <div class="row" style="margin-top:9px">
             <button class="btn xs" type="button" data-open-annotate="m1">M1 版面</button>
             <button class="btn xs" type="button" data-open-annotate="m2">M2 选择</button>
             <button class="btn xs" type="button" data-open-annotate="m3">M3 大题</button>
+            <button class="btn xs" type="button" data-open-annotate="m4">M4 小题填空</button>
           </div>
           <div id="secondaryTaskGrid" class="task-grid" style="margin-top:9px"></div>
         </details>
@@ -765,26 +865,89 @@
     <div class="card">
       <div class="between">
         <div>
-          <h2>模型微调训练</h2>
-          <p class="lead">同步已审标框 → 选模块微调 → 核对后手动启用权重</p>
+          <h2>模型微调与 API 蒸馏</h2>
+          <p class="lead">① 同步或切图 → ② API 伪标注 (M3/M4) / YOLO 预标注 (M1/M2) → ③ 8900 核查转正 → ④ 微调与启用权重</p>
         </div>
         <div class="row">
           <button class="btn primary sm" id="btnSyncBatchTrain" type="button">① 同步已审标框</button>
+          <button class="btn sm" id="btnPrepareM4" type="button" title="从已有 data/m3 已审大题框批量切出 M4 单题图">切出 M4 单题图</button>
           <button class="btn sm" id="btnRefreshTrain" type="button">刷新</button>
         </div>
       </div>
       <div class="row" style="margin-top:10px">
         <span id="trainSyncMsg" class="muted"></span>
         <details style="margin-left:auto">
-          <summary class="muted" style="cursor:pointer;font-size:12px">标框工具 (M1/M2/M3)</summary>
+          <summary class="muted" style="cursor:pointer;font-size:12px">标框工具 (M1/M2/M3/M4)</summary>
           <div class="row" style="margin-top:6px">
             <button class="btn xs" type="button" data-open-annotate="m1">M1 标框</button>
             <button class="btn xs" type="button" data-open-annotate="m2">M2 标框</button>
             <button class="btn xs" type="button" data-open-annotate="m3">M3 标框</button>
+            <button class="btn xs" type="button" data-open-annotate="m4">M4 小题填空</button>
           </div>
         </details>
       </div>
     </div>
+
+    <details class="clean-drawer" id="drawerLegacyPrelabel" style="margin-bottom:14px">
+      <summary>
+        <span>存量训练库离线补标（高级 · 对已有 data/m1~m4 未审图批量预标）</span>
+        <span class="muted">推荐优先在「总览」Step 3 按版面簇选区蒸馏</span>
+      </summary>
+      <div class="drawer-body" style="padding:12px">
+    <div id="trainPrelabelCard">
+      <div class="between" style="gap:10px;flex-wrap:wrap">
+        <div>
+          <h3 style="margin:0;font-size:15px">② 预标注与 API 伪标注蒸馏</h3>
+          <div class="muted" style="margin-top:2px;font-size:12px">
+            API 生成的伪标注在 8900 中以<strong>虚线琥珀框</strong>标识，绝不覆盖已审图，只有人工在 8900 审核提交后才可入训。
+          </div>
+        </div>
+        <div class="row" style="flex-wrap:wrap">
+          <select id="prelabelTask" class="input" style="width:auto;padding:7px 10px;font-size:13px">
+            <option value="m4" selected>M4 小题号+填空行（VLM API 蒸馏 · 推荐）</option>
+            <option value="m3">M3 填空/实验大题框（VLM API 伪标注）</option>
+            <option value="m1">M1 版面分区（本地 YOLO 预标注）</option>
+            <option value="m2">M2 选择题框（本地 YOLO 预标注）</option>
+          </select>
+          <button class="btn primary sm" id="btnStartPrelabel" type="button"><i data-ico="sparkles" class="ui-ico-xs"></i><span>启动预标注</span></button>
+          <button class="btn danger sm hidden" id="btnStopPrelabel" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
+          <button class="btn sm" id="btnGoAnnotateFromPrelabel" type="button" title="打开 8900 直接筛选 API伪标注待审图">去 8900 核查 →</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;font-size:12.5px">
+        <label class="row" style="gap:6px">
+          <span class="muted">本次上限(张)</span>
+          <input id="prelabelLimit" type="number" min="0" max="50000" value="200" class="input" style="width:84px;padding:5px 8px" title="0 表示全部待处理图片">
+        </label>
+        <label class="row" style="gap:6px">
+          <span class="muted">费用上限(¥)</span>
+          <input id="prelabelMaxCost" type="number" min="0" max="1000" step="0.5" value="5" class="input" style="width:84px;padding:5px 8px" title="0 表示不限制费用">
+        </label>
+        <label class="row hidden" id="prelabelM3Opts" style="gap:10px">
+          <select id="prelabelM3Mode" class="input" style="width:auto;padding:5px 8px;font-size:12.5px">
+            <option value="block_only" selected>M3 仅标大题完整范围框（推荐）</option>
+            <option value="block_and_num">M3 大题框 + 大题号</option>
+          </select>
+          <label class="row" style="gap:4px;cursor:pointer"><input type="checkbox" id="prelabelUseGrid" checked><span>叠加参考网格</span></label>
+        </label>
+        <label class="row" style="gap:4px;cursor:pointer" title="仅重跑尚未审核的旧预标注，仍严格保护已审与特殊图">
+          <input type="checkbox" id="prelabelOverwrite">
+          <span class="muted">重跑未审旧框</span>
+        </label>
+      </div>
+
+      <div id="prelabelProgressWrap" class="hidden" style="margin-top:10px">
+        <div class="between" style="font-size:12.5px;margin-bottom:5px">
+          <span id="prelabelProgressLabel" style="font-weight:600"></span>
+          <span id="prelabelCostLabel" class="muted"></span>
+        </div>
+        <div class="prog-bar"><i id="prelabelProgBar" style="width:0%"></i></div>
+        <div id="prelabelMsgLine" class="muted" style="font-size:12px;margin-top:5px"></div>
+      </div>
+    </div>
+      </div>
+    </details>
 
     <div id="trainModuleGrid" class="train-grid"></div>
 
@@ -811,6 +974,7 @@
             <option value="m1">M1 版面分区</option>
             <option value="m2">M2 选择题框</option>
             <option value="m3">M3 填空大题框</option>
+            <option value="m4">M4 小题号与填空行（精细定位）</option>
             <optgroup label="可选模块（一般无需训练）">
               <option value="choice">选择题涂卡 CNN（可选）</option>
             </optgroup>
@@ -1145,10 +1309,14 @@
 <script src="/static/state.js"></script>
 <script src="/static/flow_graph.js"></script>
 <script src="/static/check_env.js"></script>
+<script src="/static/pipeline_dag.js"></script>
+<script src="/static/routing_panel.js"></script>
 <script src="/static/overview.js"></script>
 <script src="/static/ai_drawer.js"></script>
 <script src="/static/subject_brush.js"></script>
-<script src="/static/ingest_drop.js"></script>
+<script src="/static/ingest_paper.js"></script>
+<script src="/static/ingest_answer.js"></script>
+<script src="/static/vlm_modal.js"></script>
 <script src="/static/train.js"></script>
 <script src="/static/modes_schema.js"></script>
 </body>

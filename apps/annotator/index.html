@@ -161,6 +161,7 @@ canvas{display:block;background:#FAF9F6;cursor:crosshair}
 .badge.fixed{background:#DBEAFE;color:#1E40AF}
 .badge.warn{background:#FFEDD5;color:#9A3412}
 .badge.todo{background:#FEF3C7;color:#92400E}
+.badge.api-pseudo{background:#FEF3C7;color:#B45309;border:1px dashed #F59E0B}
 .badge.special{background:#EDE9FE;color:#5B21B6}
 .badge.locked{background:#FEE2E2;color:#B91C1C}
 
@@ -235,13 +236,15 @@ dialog::backdrop{background:rgba(28,25,23,.48);backdrop-filter:blur(3px)}
       <option value="m1">显示：M1 页面区域</option>
       <option value="m2">显示：M2 选择题</option>
       <option value="m3">显示：M3 填空与大题</option>
+      <option value="m4">显示：M4 小题与填空</option>
     </select>
     <div class="prog">
       <div class="legend">
         <span class="lf" data-filter="correct" title="只看预标注正确"><i style="background:#10B981"></i>正确 <b id="cCorrect">0</b></span>
         <span class="lf" data-filter="fixed" title="只看手动修改"><i style="background:#3B82F6"></i>已改 <b id="cFixed">0</b></span>
         <span class="lf" data-filter="special" title="只看特殊图"><i style="background:#8B5CF6"></i>特殊 <b id="cSpecial">0</b></span>
-        <span class="lf" data-filter="pending" title="只看未审"><i style="background:#CBD5E1"></i>未审 <b id="cPending">0</b></span>
+        <span class="lf" data-filter="pending" title="只看全部未审"><i style="background:#CBD5E1"></i>未审 <b id="cPending">0</b></span>
+        <span class="lf" data-filter="api_pending" title="只看 API 伪标注待审"><i style="background:#F59E0B"></i>API待审 <b id="cApiPending">0</b></span>
       </div>
       <div class="stack">
         <div class="seg correct" id="segCorrect"></div>
@@ -332,16 +335,31 @@ dialog::backdrop{background:rgba(28,25,23,.48);backdrop-filter:blur(3px)}
 </dialog>
 <script>
 'use strict';
-const CLASSES = [
-  ['姓名学号','#dc2626'],['选择题区','#16a34a'],['选择题号','#db2777'],['选择选项','#0891b2'],
-  ['非选答题区','#2563eb'],['单题框','#7c3aed'],['单题题号','#ea580c']
-];
-const LABEL_MODES = { all: CLASSES.map((_, i) => i), m1: [0, 1, 4], m2: [2, 3], m3: [5, 6] };
+const CLASS_DEFS = {
+  0: ['姓名学号', '#dc2626'],
+  1: ['选择题区', '#4ade80', '#15803d', '#052e16'],
+  2: ['选择题号', '#14532d'],
+  3: ['选择选项', '#16a34a'],
+  4: ['非选答题区', '#38bdf8', '#0369a1', '#082f49'],
+  5: ['单题框', '#2563eb'],
+  6: ['单题题号', '#1e3a8a'],
+  7: ['小题号', '#a16207'],
+  9: ['填空行', '#eab308', '#854d0e', '#422006'],
+};
+const ALL_CLASS_IDS = Object.keys(CLASS_DEFS).map(Number).sort((a, b) => a - b);
+const CLASSES = Object.values(CLASS_DEFS);
+const LABEL_MODES = {
+  all: ALL_CLASS_IDS,
+  m1: [0, 1, 4],
+  m2: [2, 3],
+  m3: [5, 6],
+  m4: [7, 9],
+};
 let labelMode = null;
 try { const saved = localStorage.getItem('annotationLabelMode'); if (LABEL_MODES[saved]) labelMode = saved; } catch (_) {}
-// 旧日志里的已停用类别仅保留显示，不能通过类别按钮新建。
-function classInfo(c) { return CLASSES[c] || ['旧类别 ' + c, '#64748b']; }
-function classVisible(c) { return LABEL_MODES[labelMode || 'all'].includes(c) || ((labelMode || 'all') === 'all' && c >= CLASSES.length); }
+// 旧日志里的已停用类别（如 8）仅保留兼容读取显示，不能通过类别按钮新建。
+function classInfo(c) { return CLASS_DEFS[c] || ['旧类别 ' + c, '#64748b']; }
+function classVisible(c) { return LABEL_MODES[labelMode || 'all'].includes(c) || ((labelMode || 'all') === 'all' && !CLASS_DEFS[c]); }
 function setLabelMode(mode) {
   if (!LABEL_MODES[mode]) return;
   labelMode = mode;
@@ -357,8 +375,8 @@ document.getElementById('labelMode').onchange = e => {
 let FILTER = new URLSearchParams(location.search).get('filter') || '';
 const state = { list: [], idx: 0, boxes: [], cls: 0, img: null, scale: 1, ox: 0, oy: 0,
                 drag: null, preview: null, selected: -1, undo: [], redo: [],
-                rotation: 0, special: false, original: '[]', drafts: new Map(),
-                counts: { correct: 0, fixed: 0, special: 0, pending: 0 },
+                rotation: 0, special: false, predSource: '', original: '[]', drafts: new Map(),
+                counts: { correct: 0, fixed: 0, special: 0, pending: 0, api_pending: 0 },
                 edits: { moved: 0, added: 0, deleted: 0, total: 0 } };
 const RATE = 0.09;
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
@@ -448,15 +466,17 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 1600);
 }
 function syncProgress() {
-  const c = state.counts || { correct: 0, fixed: 0, special: 0, pending: 0 };
-  document.getElementById('cCorrect').textContent = c.correct;
-  document.getElementById('cFixed').textContent = c.fixed;
-  document.getElementById('cSpecial').textContent = c.special;
-  document.getElementById('cPending').textContent = c.pending;
-  const total = c.correct + c.fixed + c.special + c.pending || 1;
-  document.getElementById('segCorrect').style.width = (c.correct / total * 100) + '%';
-  document.getElementById('segFixed').style.width = (c.fixed / total * 100) + '%';
-  document.getElementById('segSpecial').style.width = (c.special / total * 100) + '%';
+  const c = state.counts || { correct: 0, fixed: 0, special: 0, pending: 0, api_pending: 0 };
+  document.getElementById('cCorrect').textContent = c.correct || 0;
+  document.getElementById('cFixed').textContent = c.fixed || 0;
+  document.getElementById('cSpecial').textContent = c.special || 0;
+  document.getElementById('cPending').textContent = c.pending || 0;
+  const apiEl = document.getElementById('cApiPending');
+  if (apiEl) apiEl.textContent = c.api_pending || 0;
+  const total = (c.correct || 0) + (c.fixed || 0) + (c.special || 0) + (c.pending || 0) || 1;
+  document.getElementById('segCorrect').style.width = ((c.correct || 0) / total * 100) + '%';
+  document.getElementById('segFixed').style.width = ((c.fixed || 0) / total * 100) + '%';
+  document.getElementById('segSpecial').style.width = ((c.special || 0) / total * 100) + '%';
 }
 function recount() {
   syncProgress();
@@ -509,10 +529,11 @@ async function loadList() {
   else if (FILTER === 'fixed') items = items.filter(x => x.status === '已审-修正');
   else if (FILTER === 'special') items = items.filter(x => x.special);
   else if (FILTER === 'pending') items = items.filter(x => !x.reviewed && !x.special);
+  else if (FILTER === 'api_pending') items = items.filter(x => !x.reviewed && !x.special && x.pred_source === 'vlm_api' && (x.boxes || 0) > 0);
   state.list = items;
   state.counts = d.counts || state.counts;
   state.edits = d.edits || state.edits;
-  const names = { correct: '预标注正确', fixed: '手动修改', special: '特殊', pending: '未看' };
+  const names = { correct: '预标注正确', fixed: '手动修改', special: '特殊', pending: '未审', api_pending: 'API伪标注待审' };
   document.getElementById('dataName').textContent = d.data +
     (FILTER ? '  ·  筛选：' + (names[FILTER] || FILTER) + ' ' + items.length + ' 张' : '');
   syncProgress();
@@ -542,13 +563,14 @@ function renderClassBtns() {
   const visible = LABEL_MODES[labelMode || 'all'];
   document.getElementById('classKeyHelp').textContent = visible.length === 10 ? '1~9,0' : '1~' + visible.length;
   box.innerHTML = '';
-  CLASSES.forEach(([name, color], i) => {
+  ALL_CLASS_IDS.forEach(i => {
     if (!classVisible(i)) return;
+    const [name, color, inkText, activeText] = CLASS_DEFS[i];
     const b = document.createElement('button');
     b.className = 'cb' + (i === state.cls ? ' act' : '');
     b.style.borderColor = color;
-    b.style.background = i === state.cls ? color : color + '14';
-    b.style.color = i === state.cls ? '#fff' : color;
+    b.style.background = i === state.cls ? color : color + '18';
+    b.style.color = i === state.cls ? (activeText || '#fff') : (inkText || color);
     b.textContent = ((visible.indexOf(i) + 1) % 10) + ' ' + name;
     b.onclick = () => { state.cls = i; renderClassBtns(); };
     box.appendChild(b);
@@ -577,6 +599,7 @@ async function loadImage(i) {
   state.img = null; state.drag = null; state.preview = null;
   document.getElementById('predictionVersion').textContent = '';
   state.boxes = []; state.original = '[]'; state.selected = -1; state.undo = []; state.redo = [];
+  state.predSource = '';
   renderBoxList();
   document.getElementById('cancelBtn').disabled = true;
   document.getElementById('specialBtn').disabled = true;
@@ -590,7 +613,9 @@ async function loadImage(i) {
   if (!response.ok) throw new Error('标签加载失败');
   const lab = await response.json();
   if (loadId !== imageLoadId || state.list[state.idx] !== it) return;
-  document.getElementById('predictionVersion').textContent = '预标注版本：' + (lab.prediction_model || '未记录') + (lab.prediction_time ? ' · ' + lab.prediction_time : '');
+  state.predSource = String(lab.prediction_source || it.pred_source || '').trim();
+  const srcTag = state.predSource === 'vlm_api' ? ' [API伪标注]' : (state.predSource === 'yolo' ? ' [YOLO预标注]' : '');
+  document.getElementById('predictionVersion').textContent = '预标注版本：' + (lab.prediction_model || '未记录') + srcTag + (lab.prediction_time ? ' · ' + lab.prediction_time : '');
   state.boxes = parseLabel(lab.text);
   state.selected = -1; state.undo = []; state.redo = [];
   state.rotation = lab.rotation || it.rotation || 0;
@@ -723,6 +748,9 @@ function applyEdit(it, e) {
   }
   renderWork(state.list[state.idx] || null);
 }
+function isApiPseudoPending(it = state.list[state.idx]) {
+  return !!(it && !it.reviewed && !it.special && (state.predSource === 'vlm_api' || it.pred_source === 'vlm_api'));
+}
 function updateStatus(it) {
   const el = document.getElementById('curStatus');
   let html;
@@ -737,6 +765,8 @@ function updateStatus(it) {
            (fixed ? '手动修改' : '预标注正确') + (when ? ' · ' + when : '') + '</span>';
   } else if (it.edit && it.edit.total > 0) {
     html = '<span class="badge fixed">已改 · 待审核</span>';
+  } else if (isApiPseudoPending(it)) {
+    html = '<span class="badge api-pseudo">API伪标注 · 待人工确认</span>';
   } else {
     html = '<span class="badge todo">未审核</span>';
   }
@@ -765,21 +795,25 @@ function labelText() {
   return state.boxes.map(b => b[0] + ' ' + b.slice(1).map(v => v.toFixed(6)).join(' ')).join('\n') + (state.boxes.length ? '\n' : '');
 }
 function renderBoxList() {
-  const counts = CLASSES.map(() => 0);
+  const counts = {};
   state.boxes.forEach(b => counts[b[0]] = (counts[b[0]] || 0) + 1);
   const relevant = LABEL_MODES[labelMode || 'all'];
-  document.getElementById('classCounts').innerHTML = CLASSES.map(([name, color], c) =>
-    classVisible(c) && (counts[c] || relevant.includes(c)) ? '<span><span class="dot" style="background:' + color + '"></span>' + name + '</span><b>' + counts[c] + ' 个</b>' : ''
-  ).join('') || '<span>暂无框</span>';
+  document.getElementById('classCounts').innerHTML = ALL_CLASS_IDS.map(c => {
+    const [name, color] = CLASS_DEFS[c];
+    return classVisible(c) && (counts[c] || relevant.includes(c))
+      ? '<span><span class="dot" style="background:' + color + '"></span>' + name + '</span><b>' + (counts[c] || 0) + ' 个</b>'
+      : '';
+  }).join('') || '<span>暂无框</span>';
   const el = document.getElementById('bl');
   const visibleCount = state.boxes.filter(b => classVisible(b[0])).length;
   document.getElementById('boxCount').textContent = visibleCount === state.boxes.length ? '(' + visibleCount + ')' : '(' + visibleCount + ' / 全部 ' + state.boxes.length + ')';
   el.innerHTML = visibleCount ? '' : '<div class="empty">当前显示类别暂无框</div>';
+  const pseudoTag = isApiPseudoPending() ? '<small style="margin-left:5px;padding:1px 5px;border-radius:4px;background:#FEF3C7;color:#B45309;font-size:10.5px;font-weight:700">API伪</small>' : '';
   state.boxes.forEach((b, i) => {
     if (!classVisible(b[0])) return;
     const d = document.createElement('div');
     d.className = 'bi' + (i === state.selected ? ' hl' : '');
-    d.innerHTML = '<span><span class="dot" style="background:' + classInfo(b[0])[1] + '"></span>' + classInfo(b[0])[0] + '</span><span class="x">×</span>';
+    d.innerHTML = '<span><span class="dot" style="background:' + classInfo(b[0])[1] + '"></span>' + classInfo(b[0])[0] + pseudoTag + '</span><span class="x">×</span>';
     d.onclick = () => { state.selected = i; draw(); renderBoxList(); };
     d.querySelector('.x').onclick = e => { e.stopPropagation(); removeBox(i); };
     el.appendChild(d);
@@ -861,8 +895,8 @@ function draw() {
   ctx.shadowColor = 'rgba(15,23,42,.18)'; ctx.shadowBlur = 12 / state.scale;
   ctx.drawImage(state.img, 0, 0);
   ctx.shadowBlur = 0;
-  boxOrder().forEach(i => drawBox(state.boxes[i], i === state.selected, state.scale));
-  if (state.preview) drawBox(state.preview, false, state.scale);
+  boxOrder().forEach(i => drawBox(state.boxes[i], i === state.selected, state.scale, false));
+  if (state.preview) drawBox(state.preview, false, state.scale, true);
   ctx.restore();
 }
 function handlePoints(x, y, w, h) {
@@ -899,29 +933,54 @@ function redo() {
   state.boxes = state.redo.pop();
   state.selected = -1; markChanged();
 }
-function drawBox(b, hl, scale) {
+function drawBox(b, hl, scale, isPreview = false) {
   const [c, cx, cy, w, h] = b, W = state.img.width, H = state.img.height;
   const x = (cx - w / 2) * W, y = (cy - h / 2) * H;
+  const [clsName, clsColor, , activeText] = classInfo(c);
+  const apiPseudo = !isPreview && isApiPseudoPending();
+  ctx.save();
   ctx.lineWidth = (hl ? 3 : 2) / scale;
-  ctx.strokeStyle = classInfo(c)[1];
-  ctx.strokeRect(x, y, w * W, h * H);
+  if (apiPseudo) {
+    // API 伪标注：未审前保留本类层级色双虚线（本色 + 反相白段）+ 徽标左琥珀条，绝不与已确认实框混淆
+    ctx.setLineDash([7 / scale, 5 / scale]);
+    ctx.strokeStyle = clsColor;
+    ctx.lineWidth = (hl ? 3.8 : 2.8) / scale;
+    ctx.strokeRect(x, y, w * W, h * H);
+    ctx.setLineDash([7 / scale, 5 / scale]);
+    ctx.lineDashOffset = 6 / scale;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = (hl ? 1.8 : 1.3) / scale;
+    ctx.strokeRect(x, y, w * W, h * H);
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+  } else {
+    ctx.strokeStyle = clsColor;
+    ctx.strokeRect(x, y, w * W, h * H);
+  }
   if (hl) {
     const hs = 8 / scale;
     for (const pt of handlePoints(x, y, w * W, h * H)) {
       ctx.fillStyle = '#fff';
-      ctx.strokeStyle = classInfo(c)[1];
+      ctx.strokeStyle = clsColor;
       ctx.lineWidth = 2 / scale;
       ctx.fillRect(pt.x - hs / 2, pt.y - hs / 2, hs, hs);
       ctx.strokeRect(pt.x - hs / 2, pt.y - hs / 2, hs, hs);
     }
   }
-  const label = classInfo(c)[0];
+  const label = apiPseudo ? ('API伪·' + clsName) : clsName;
   ctx.font = (13 / scale) + 'px Microsoft YaHei';
   const tw = ctx.measureText(label).width + 8 / scale;
-  ctx.fillStyle = classInfo(c)[1];
-  ctx.fillRect(x, Math.max(0, y - 16 / scale), tw, 16 / scale);
-  ctx.fillStyle = '#fff';
-  ctx.fillText(label, x + 4 / scale, Math.max(11 / scale, y - 4 / scale));
+  const tagY = Math.max(0, y - 16 / scale);
+  const tagH = 16 / scale;
+  ctx.fillStyle = clsColor;
+  ctx.fillRect(x, tagY, tw, tagH);
+  if (apiPseudo) {
+    ctx.fillStyle = '#F59E0B';
+    ctx.fillRect(x, tagY, 4 / scale, tagH);
+  }
+  ctx.fillStyle = activeText || '#fff';
+  ctx.fillText(label, x + (apiPseudo ? 6 : 4) / scale, Math.max(11 / scale, y - 4 / scale));
+  ctx.restore();
 }
 function toImg(e) {
   const rect = cv.getBoundingClientRect();
@@ -1151,7 +1210,7 @@ function startAnnotatorTour() {
     {
       selector: '#dsSelect',
       title: '切换数据集与显示类别',
-      desc: '在这里切换 M1 / M2 / M3 训练集，右侧可按状态筛选（正确 / 已改 / 特殊 / 未审）并查看实时进度条。',
+      desc: '在这里切换 M1 / M2 / M3 / M4 训练集，右侧可按状态筛选（正确 / 已改 / 特殊 / 未审 / API待审）并查看实时进度条。',
     },
     {
       selector: '.coop-bar',

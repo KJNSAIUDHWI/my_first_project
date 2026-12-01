@@ -468,6 +468,7 @@ function syncPerfPanel(hw, infer) {
     if ($('selYoloBatch')) $('selYoloBatch').value = String(infer.yolo_batch || 0);
     if ($('selCpuWorkers')) $('selCpuWorkers').value = String(infer.cpu_workers || 0);
     if ($('selApiConc')) $('selApiConc').value = String(infer.api_concurrency || 4);
+    if ($('chkFilterUnmatchedM3')) $('chkFilterUnmatchedM3').checked = Boolean(infer.filter_unmatched_m3);
     const devTxt = infer.infer_device === 'cpu' ? '仅 CPU' : (infer.infer_device === 'cuda:0' ? '强制 GPU' : '自动 GPU');
     $('perfQuickTag').textContent = `${devTxt} · Batch ${infer.yolo_batch || '自动'} · 并发 ${infer.api_concurrency || 4}`;
     if ($('envBasePerfTag')) $('envBasePerfTag').textContent = `Batch ${infer.yolo_batch || '自动'} · 并发 ${infer.api_concurrency || 4}`;

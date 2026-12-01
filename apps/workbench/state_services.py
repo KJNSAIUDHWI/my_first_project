@@ -289,7 +289,7 @@ class WorkbenchServicesMixin:
                 extra = {**extra, "batch_id": active.get("batch_id", ""), "recognize_dir": str(rec_dir), "work_mode": work_mode}
             elif task_id == "annotate":
                 m = extra.get("m") or "m1"
-                if m not in ("m1", "m2", "m3"):
+                if m not in ("m1", "m2", "m3", "m4"):
                     m = "m1"
                 data_dir = self.root / "data" / m
                 (data_dir / "images").mkdir(parents=True, exist_ok=True)

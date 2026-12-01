@@ -450,3 +450,50 @@ def cmd_open(args, t0: float) -> int:
     if not args.no_browser:
         wb_serve.open_app_window(url)
     return _emit_output(args, command="open", ok=True, exit_code=0, data={**res, "url": url}, t0=t0, text_lines=[f"服务已就绪：{url}"])
+
+
+def cmd_prelabel(args, t0: float) -> int:
+    hub = _hub_url(args)
+    payload = {
+        "task": args.task,
+        "engine": args.engine,
+        "prepare_m4": bool(getattr(args, "prepare_m4", False)),
+        "limit": int(getattr(args, "limit", 0) or 0),
+        "max_cost_cny": float(getattr(args, "max_cost", 0.0) or 0.0),
+        "overwrite": bool(getattr(args, "overwrite", False)),
+        "m3_mode": getattr(args, "m3_mode", "block_only") or "block_only",
+    }
+    if getattr(args, "detach", False):
+        ok_h, _, res = _hub_request(hub, "POST", "/api/train/prelabel/start", payload, timeout=max(10.0, args.timeout))
+        if ok_h and res.get("ok"):
+            return _emit_output(
+                args, command="prelabel", ok=True, exit_code=0,
+                data={**res, "via_hub": True, "detached": True}, t0=t0,
+                text_lines=[f"已在工作台后台启动 {args.task.upper()} 预标注任务（{res.get('engine')}）"],
+            )
+        err = res.get("error") or f"工作台 Hub 未运行或启动失败（{hub}）"
+        return _emit_output(args, command="prelabel", ok=False, exit_code=1, data=res, error=str(err), t0=t0)
+
+    from training import vlm_prelabel  # noqa: E402
+    prep_res = None
+    if payload["prepare_m4"] and payload["task"] == "m4":
+        prep_res = vlm_prelabel.prepare_m4_crops_from_m3(root=ROOT)
+        if not prep_res.get("ok"):
+            return _emit_output(args, command="prelabel", ok=False, exit_code=1, data=prep_res, error=str(prep_res.get("error") or "切图失败"), t0=t0)
+    res = vlm_prelabel.run_prelabel(
+        payload["task"],
+        root=ROOT,
+        engine=payload["engine"],
+        overwrite_pred=payload["overwrite"],
+        limit=payload["limit"],
+        max_cost_cny=payload["max_cost_cny"],
+        m3_mode=payload["m3_mode"],
+    )
+    if prep_res:
+        res["prepare_m4"] = prep_res
+    ok = bool(res.get("ok"))
+    return _emit_output(
+        args, command="prelabel", ok=ok, exit_code=0 if ok else 1,
+        data=res, error="" if ok else str(res.get("error") or ""), t0=t0,
+        text_lines=[str(res.get("message") or res.get("error") or "")],
+    )

@@ -115,6 +115,8 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
             patch["work_mode"] = wm if wm in ("grading", "iteration") else "grading"
         if "memory_crops" in body:
             patch["memory_crops"] = bool(body["memory_crops"])
+        if "filter_unmatched_m3" in body:
+            patch["filter_unmatched_m3"] = bool(body["filter_unmatched_m3"])
         if "training_db_dir" in body:
             patch["training_db_dir"] = str(body["training_db_dir"] or "").strip()
         if "training_db_enabled" in body:
@@ -196,7 +198,7 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
         st = core.get_training_db_status(state.root, state.batches_root)
         if body.get("ensure_dirs"):
             base = Path(st["training_db_dir"])
-            for sub_d in ("m1/images", "m1/labels", "m2/images", "m2/labels", "m3/images", "m3/labels", "choice"):
+            for sub_d in ("m1/images", "m1/labels", "m2/images", "m2/labels", "m3/images", "m3/labels", "m4/images", "m4/labels", "m4/log", "choice"):
                 (base / sub_d).mkdir(parents=True, exist_ok=True)
             st = core.get_training_db_status(state.root, state.batches_root)
         self._send_json(200, {"ok": True, **st})

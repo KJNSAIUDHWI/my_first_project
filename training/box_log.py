@@ -33,9 +33,10 @@ CLASS_NAMES = {
     'm1': {0: '姓名学号', 1: '选择题区', 4: '填空题区'},
     'm2': {2: '题号', 3: '选项'},
     'm3': {5: '大题框', 6: '大题号'},
+    'm4': {7: '小题号', 9: '填空行'},
 }
 CLASS_IDS = {name: cid for table in CLASS_NAMES.values() for cid, name in table.items()}
-# 只为读取历史中文日志保留旧类别；不再注册对应任务或提供新建入口。
+# 保留历史中文日志别名与旧类别 8（小题填空区）兼容读取，新建 M4 仅使用 7(小题号) / 9(填空行)。
 CLASS_IDS.update({'小题号': 7, '填空小题号': 7, '小题填空区': 8, '填空行': 9})
 
 OLD_EVENTS = {'pred': '预标注', 'review': '审核', 'special': '特殊',
@@ -317,6 +318,17 @@ def append_event(m, stem, event):
         if kind == 'pred':
             boxes = event.get("boxes", [])
             ev["模型"] = event.get("model", "")
+            src = str(event.get("source") or event.get("来源") or "").strip()
+            if src:
+                ev["来源"] = src
+            if event.get("cost_cny") is not None:
+                ev["费用元"] = round(float(event["cost_cny"]), 6)
+            if event.get("prompt_tokens") is not None or event.get("completion_tokens") is not None:
+                ev["tokens"] = {
+                    "prompt": int(event.get("prompt_tokens") or 0),
+                    "completion": int(event.get("completion_tokens") or 0),
+                    "cached": int(event.get("cached_tokens") or 0),
+                }
             if event.get("model_path"):
                 try:
                     ev["模型路径"] = str(Path(event["model_path"]).resolve().relative_to(ROOT))
@@ -383,10 +395,19 @@ def _same_boxes(a, b, eps=0.001):
 def project(events, m=None):
     st = {"boxes": [], "reviewed": False, "review_count": 0, "kind": "",
           "special": False, "note": "", "rotation": 0, "last": "", "reviewed_at": "",
-          "reviewer": ""}
+          "reviewer": "", "pred_source": "", "pred_model": "", "pred_time": ""}
     for e in events:
         t = _event_of(e)
         st["last"] = _time_of(e) or st["last"]
+        if t == "pred":
+            src = str(e.get("来源") or e.get("source") or "").strip()
+            mod = str(e.get("模型") or e.get("model") or "").strip()
+            if not src and mod:
+                low_m = mod.lower()
+                src = "vlm_api" if any(k in low_m for k in ("vlm", "api", "doubao", "qwen", "mimo", "glm")) else "yolo"
+            st["pred_source"] = src
+            st["pred_model"] = mod
+            st["pred_time"] = _time_of(e)
         if t in ("pred", "save"):
             boxes = _boxes_of(m, e)
             if t == "pred" or boxes != st["boxes"]:
@@ -426,6 +447,14 @@ def project(events, m=None):
 
 def load_state(m, stem):
     return project(read_events(m, stem), m)
+
+
+def load_state_at(data_root, m, stem):
+    """从指定 data 根目录读取某图投影状态（兼容测试临时库与自定义训练库）。"""
+    lp = Path(data_root) / m / "log" / f"{stem}.log"
+    if not lp.is_file():
+        return project([], m)
+    return project(_read_lines(lp), m)
 
 
 def diff_boxes(old, new, iou_thr=0.3, eps=0.001):
@@ -474,14 +503,15 @@ def status_of(st, nboxes):
 
 
 PROGRESS_FIELDS = ["new_name", "status", "review_count", "last_review",
-                   "reviewer", "boxes", "note"]
+                   "reviewer", "boxes", "note", "pred_source"]
 
 
 def _progress_row(stem, st):
     return {"new_name": stem, "status": status_of(st, len(st["boxes"])),
             "review_count": str(st["review_count"]),
             "last_review": st["reviewed_at"] if st["reviewed"] else "",
-            "reviewer": st.get("reviewer", ""), "boxes": str(len(st["boxes"])), "note": st["note"]}
+            "reviewer": st.get("reviewer", ""), "boxes": str(len(st["boxes"])),
+            "note": st["note"], "pred_source": st.get("pred_source", "")}
 
 
 def rebuild_progress(m):

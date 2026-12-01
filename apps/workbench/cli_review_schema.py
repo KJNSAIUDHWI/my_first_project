@@ -146,6 +146,35 @@ def cmd_review(args, t0: float) -> int:
         ok_all = bool(ok and res.get("ok"))
         return _emit_output(args, command="review.re-ocr-subbox", ok=ok_all, exit_code=0 if ok_all else 1, data=res, error="" if ok_all else str(res.get("error") or ""), t0=t0, text_lines=[f"局部真子集小框重识别完成：{json.dumps(res.get('values') or {}, ensure_ascii=False)}"])
 
+    if action == "prelabel-child":
+        payload: dict = {
+            "page_id": str(getattr(args, "page", "") or ""),
+            "target": str(getattr(args, "target_level", "auto") or "auto"),
+            "reviewer": str(getattr(args, "reviewer", "AI助手") or "AI助手"),
+        }
+        if getattr(args, "box_index", None) is not None:
+            payload["box_index"] = int(args.box_index)
+        raw_box = str(getattr(args, "box", "") or "").strip()
+        if raw_box:
+            try:
+                vals = [float(x.strip()) for x in raw_box.split(",") if x.strip()]
+                if len(vals) == 4:
+                    payload["parent_box"] = vals
+            except ValueError:
+                return _emit_output(args, command="review.prelabel-child", ok=False, exit_code=2, data={}, error="无效 --box 坐标", t0=t0)
+        ok, _, res = _review_request(review_url, "POST", "/api/review/prelabel-child", payload, timeout=max(60.0, args.timeout))
+        ok_all = bool(ok and res.get("ok"))
+        return _emit_output(
+            args,
+            command="review.prelabel-child",
+            ok=ok_all,
+            exit_code=0 if ok_all else 1,
+            data=res,
+            error="" if ok_all else str(res.get("error") or ""),
+            t0=t0,
+            text_lines=[f"已完成 {str(res.get('target') or '').upper()} API 子框标注：+{len(res.get('added_boxes') or [])} 伪框（¥{float(res.get('cost_cny') or 0):.4f}）"],
+        )
+
     if action == "purge-unmatched":
         payload = {
             "scope": str(getattr(args, "scope", "page") or "page"),

@@ -71,6 +71,7 @@ from apps.workbench.cli_ops import (  # noqa: E402
     cmd_ingest,
     cmd_logs,
     cmd_open,
+    cmd_prelabel,
     cmd_repair_pip,
     cmd_retry,
     cmd_run,
@@ -84,6 +85,7 @@ from apps.workbench.cli_review_schema import (  # noqa: E402
     cmd_review,
     cmd_schema,
 )
+from apps.workbench.cli_routing import cmd_routing  # noqa: E402
 from engine import run_log  # noqa: E402
 
 def main():
@@ -168,8 +170,18 @@ def main():
 
     p_op = sub.add_parser("open", parents=[common], help="一键启动并打开指定审核页")
     p_op.add_argument("task", choices=["review", "annotate", "choice", "monitor"])
-    p_op.add_argument("--m", default="m1", choices=["m1", "m2", "m3"])
+    p_op.add_argument("--m", default="m1", choices=["m1", "m2", "m3", "m4"])
     p_op.add_argument("--no-browser", action="store_true")
+
+    p_pre = sub.add_parser("prelabel", parents=[common], help="执行训练数据 API 伪标注（M3/M4）或 YOLO 预标注（M1/M2）")
+    p_pre.add_argument("--task", default="m4", choices=["m1", "m2", "m3", "m4"])
+    p_pre.add_argument("--engine", default="auto", choices=["auto", "vlm_api", "yolo"])
+    p_pre.add_argument("--prepare-m4", action="store_true", help="M4 时先从已审 M3 大题框自动切出单题裁图")
+    p_pre.add_argument("--limit", type=int, default=0, help="最多处理张数（0=全部）")
+    p_pre.add_argument("--max-cost", type=float, default=0.0, help="预算上限（元 CNY，0=不限）")
+    p_pre.add_argument("--overwrite", action="store_true", help="重跑尚未审核的预标注（绝不覆盖已审）")
+    p_pre.add_argument("--m3-mode", default="block_only", choices=["block_only", "block_and_num"])
+    p_pre.add_argument("--detach", action="store_true", help="通过 Hub 后台运行并立即返回")
 
     p_cfg = sub.add_parser("config", parents=[common], help="查看/修改配置、导入 VLM 密钥或整包导入导出配置")
     p_cfg.add_argument("action", nargs="?", default="get", choices=["get", "set", "set-vlm", "import", "export"])
@@ -241,12 +253,13 @@ def main():
     p_ui.add_argument("--review-url", default="http://127.0.0.1:8904")
 
     p_rev = sub.add_parser("review", parents=[common], help="8904 审阅页同构数据操作（页级锁 + SSE 实时映射 GUI）")
-    p_rev.add_argument("action", nargs="?", default="status", choices=["status", "page", "set-text", "set-blank", "set-choice", "delete-box", "re-ocr", "re-ocr-subbox", "purge-unmatched", "judge-blank", "grading", "confirm", "nav"])
+    p_rev.add_argument("action", nargs="?", default="status", choices=["status", "page", "set-text", "set-blank", "set-choice", "delete-box", "re-ocr", "re-ocr-subbox", "prelabel-child", "purge-unmatched", "judge-blank", "grading", "confirm", "nav"])
     p_rev.add_argument("--page", default="")
     p_rev.add_argument("--item", default="")
     p_rev.add_argument("--sub", default="无小题号")
     p_rev.add_argument("--blank", default="1")
     p_rev.add_argument("--target-slot", action="append", default=[], help="多空联合重识别目标槽位，格式 sub:blank，可重复")
+    p_rev.add_argument("--target-level", default="auto", choices=["auto", "m3", "m4"], help="prelabel-child 目标子层级（默认按父框自动选择）")
     p_rev.add_argument("--box", default="", help="大框内真子集小框像素坐标 x1,y1,x2,y2")
     p_rev.add_argument("--scope", default="page", choices=["page", "batch"])
     p_rev.add_argument("--slot", default="choice", help="judge-blank 槽位（choice 或 sub:blank）")
@@ -272,6 +285,26 @@ def main():
     p_mem.add_argument("action", nargs="?", default="preflight", choices=["preflight"])
     p_mem.add_argument("--batch", default="")
 
+    p_rt = sub.add_parser("routing", parents=[common], help="Step 3 分层聚类路由、AI 自动选区、增量 API 标框与按需手写识字（CLI/GUI 同构）")
+    p_rt.add_argument("action", nargs="?", default="status", choices=["status", "cluster", "view", "select", "auto-plan", "execute", "transcribe", "filter-unmatched"])
+    p_rt.add_argument("--batch", default="")
+    p_rt.add_argument("--on", action="store_true", help="配合 filter-unmatched：开启过滤无题号 M3 框")
+    p_rt.add_argument("--off", action="store_true", help="配合 filter-unmatched：关闭过滤并还原无题号 M3 框")
+    p_rt.add_argument("--cluster", default="", help="版面簇 ID（如 c1）")
+    p_rt.add_argument("--page", default="", help="页面 ID（如 p000）")
+    p_rt.add_argument("--level", default="m3", choices=["m1", "m2", "m3", "m4", "all"], help="显示层级")
+    p_rt.add_argument("--slot", default="", help="槽位 ID（如 z1, z2）")
+    p_rt.add_argument("--m3", default=None, choices=["yolo", "vlm_api"], help="该槽位 M3 引擎")
+    p_rt.add_argument("--m4", default=None, choices=["skip", "vlm_api"], help="该槽位可选 M4 引擎")
+    p_rt.add_argument("--reason", default=None, help="选区理由（映射到 GUI 徽标）")
+    p_rt.add_argument("--actor", default="ai", help="操作者标识（ai / cli / gui）")
+    p_rt.add_argument("--message", default="", help="同步到前台横幅与画布的说明")
+    p_rt.add_argument("--max-cost", type=float, default=0.0, help="增量 API 标框预算上限（元 CNY）")
+    p_rt.add_argument("--m3-mode", default="block_and_num", choices=["block_only", "block_and_num"])
+    p_rt.add_argument("--only-missing", action="store_true", help="transcribe 时跳过位置未变且已转录的 M3 题块")
+    p_rt.add_argument("--reset", action="store_true", help="cluster 时重置已有选区为全本地 YOLO")
+    p_rt.add_argument("--detach", action="store_true", help="提交后台任务后立即返回")
+
     args = ap.parse_args()
     if args.cmd == "serve":
         wb_serve.run_server(port=args.port, open_browser=args.open)
@@ -292,6 +325,7 @@ def main():
         "runs": cmd_runs,
         "logs": cmd_logs,
         "open": cmd_open,
+        "prelabel": cmd_prelabel,
         "config": cmd_config,
         "weights": cmd_weights,
         "agents": cmd_agents,
@@ -300,6 +334,7 @@ def main():
         "review": cmd_review,
         "schema": cmd_schema,
         "memory": cmd_memory,
+        "routing": cmd_routing,
     }[args.cmd](args, t0)
 
 

@@ -28,12 +28,13 @@ TASK_DEFAULTS = {
     "m1": {"model": "yolo11n.pt", "batch": 8, "fliplr": 0.5, "epochs": 50},
     "m2": {"model": "yolo11s.pt", "batch": 4, "fliplr": 0.0, "epochs": 50},
     "m3": {"model": "yolo11s.pt", "batch": 4, "fliplr": 0.0, "epochs": 50},
+    "m4": {"model": "yolo11s.pt", "batch": 8, "fliplr": 0.0, "epochs": 60},
 }
 
 
 def main():
-    ap = argparse.ArgumentParser(description="YOLO 三级检测模型防 NaN 微调训练入口")
-    ap.add_argument("--task", choices=("m1", "m2", "m3"), required=True, help="检测阶段：m1/m2/m3")
+    ap = argparse.ArgumentParser(description="YOLO 四级检测模型防 NaN 微调训练入口")
+    ap.add_argument("--task", choices=("m1", "m2", "m3", "m4"), required=True, help="检测阶段：m1/m2/m3/m4")
     ap.add_argument("--data", required=True, help="快照 data.yaml 路径")
     ap.add_argument("--name", required=True, help="train/ 下的本次训练目录名")
     ap.add_argument("--model", default=None, help="微调起点权重路径")

@@ -69,6 +69,211 @@ def pair_fill(boxes):
     return [(big[i][0], nums[j][0], float(cost[i, j])) for i, j in zip(rows, cols) if j < len(nums) and cost[i, j] < 100]
 
 
+def _box_iou_xyxy(a, b) -> float:
+    ax1, ay1, ax2, ay2 = [float(v) for v in a]
+    bx1, by1, bx2, by2 = [float(v) for v in b]
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    ua = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    ub = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    return inter / max(1e-9, ua + ub - inter)
+
+
+def _center_in_rect(box, rect) -> bool:
+    cx = (float(box[0]) + float(box[2])) * 0.5
+    cy = (float(box[1]) + float(box[3])) * 0.5
+    return float(rect[0]) <= cx <= float(rect[2]) and float(rect[1]) <= cy <= float(rect[3])
+
+
+def _item_has_valid_qno(it: dict | None) -> bool:
+    if not isinstance(it, dict):
+        return False
+    num = it.get('number')
+    if num is not None and str(num).strip().isdigit():
+        return True
+    tr = it.get('transcription')
+    if isinstance(tr, dict):
+        qn = str(tr.get('question_number') or '').strip()
+        if qn.isdigit():
+            return True
+    return False
+
+
+def apply_unmatched_m3_filter_page(page: dict, enabled: bool) -> dict:
+    """可逆地过滤/恢复单页中未匹配到大题题号（cls=6）的 M3 单题框（cls=5）及对应 fill 条目。
+
+    安全守卫：绝不过滤人工框（manual）、已确认框（verified）、已配有效数字题号的框，
+    以及所在区没有任何 cls=6 的 vlm_api 框（如 block_only 模式）。
+    """
+    boxes = list(page.get('boxes') or [])
+    items = list(page.get('items') or [])
+    stashed_boxes = list(page.get('_filtered_unmatched_boxes') or [])
+    stashed_items = list(page.get('_filtered_unmatched_items') or [])
+
+    if not enabled:
+        if not stashed_boxes and not stashed_items:
+            return {'changed': False, 'filtered_boxes': 0, 'filtered_items': 0, 'restored_boxes': 0}
+        # 防止把旧 YOLO 杂框还原到已被 API 替换的新区里
+        zones = [b['box'] for b in boxes if int(b.get('cls', -1)) == 4 and len(b.get('box') or []) == 4]
+        api_zones = [
+            z for z in zones
+            if any(
+                int(b.get('cls', -1)) == 5 and b.get('source') == 'vlm_api'
+                and len(b.get('box') or []) == 4 and _center_in_rect(b['box'], z)
+                for b in boxes
+            )
+        ]
+        existing_5 = [b['box'] for b in boxes if int(b.get('cls', -1)) == 5 and len(b.get('box') or []) == 4]
+        restored_b = 0
+        for sb in stashed_boxes:
+            sbox = sb.get('box')
+            if not isinstance(sbox, list) or len(sbox) != 4:
+                continue
+            if sb.get('source', 'yolo') != 'vlm_api' and any(_center_in_rect(sbox, az) for az in api_zones):
+                continue
+            if any(_box_iou_xyxy(sbox, eb) >= 0.85 for eb in existing_5):
+                continue
+            boxes.append(sb)
+            existing_5.append(sbox)
+            restored_b += 1
+
+        existing_ids = {str(it.get('id') or '') for it in items if isinstance(it, dict)}
+        existing_fill_boxes = [it['box'] for it in items if it.get('kind') == 'fill' and len(it.get('box') or []) == 4]
+        restored_i = 0
+        for si in stashed_items:
+            sbox = si.get('box')
+            sid = str(si.get('id') or '')
+            if not isinstance(sbox, list) or len(sbox) != 4:
+                continue
+            if si.get('source_box', 'yolo') != 'vlm_api' and any(_center_in_rect(sbox, az) for az in api_zones):
+                continue
+            if sid and sid in existing_ids:
+                continue
+            if any(_box_iou_xyxy(sbox, fb) >= 0.85 for fb in existing_fill_boxes):
+                continue
+            items.append(si)
+            if sid:
+                existing_ids.add(sid)
+            existing_fill_boxes.append(sbox)
+            restored_i += 1
+
+        page['boxes'] = boxes
+        page['items'] = items
+        page['_filtered_unmatched_boxes'] = []
+        page['_filtered_unmatched_items'] = []
+        if isinstance(page.get('stage_counts'), dict):
+            page['stage_counts']['m3_unmatched_filtered'] = 0
+        return {
+            'changed': bool(restored_b or restored_i or stashed_boxes or stashed_items),
+            'filtered_boxes': 0,
+            'filtered_items': 0,
+            'restored_boxes': restored_b,
+        }
+
+    # enabled=True：按 cls=4 答题区分组运行 pair_fill（无 cls=4 则整页分组）
+    zones = [b['box'] for b in boxes if int(b.get('cls', -1)) == 4 and len(b.get('box') or []) == 4]
+    group_map: dict[int, list[int]] = {}
+    for bi, b in enumerate(boxes):
+        cid = int(b.get('cls', -1))
+        if cid not in (5, 6) or len(b.get('box') or []) != 4:
+            continue
+        gid = -1
+        for zi, zr in enumerate(zones):
+            if _center_in_rect(b['box'], zr):
+                gid = zi
+                break
+        group_map.setdefault(gid, []).append(bi)
+
+    matched_box_indices: set[int] = set()
+    zone_has_cls6: dict[int, bool] = {}
+    for gid, idxs in group_map.items():
+        sub = [boxes[i] for i in idxs]
+        zone_has_cls6[gid] = any(int(b.get('cls', -1)) == 6 for b in sub)
+        for loc_bi, _loc_ni, _cost in pair_fill(sub):
+            matched_box_indices.add(idxs[loc_bi])
+
+    fill_by_id = {str(it.get('id') or ''): it for it in items if it.get('kind') == 'fill' and it.get('id')}
+    fill_items = [it for it in items if it.get('kind') == 'fill' and len(it.get('box') or []) == 4]
+
+    def _find_bound_fill(b: dict) -> dict | None:
+        iid = str(b.get('item_id') or '')
+        if iid and iid in fill_by_id:
+            return fill_by_id[iid]
+        best, best_iou = None, 0.0
+        for it in fill_items:
+            ov = _box_iou_xyxy(b['box'], it['box'])
+            if ov > best_iou:
+                best_iou, best = ov, it
+        return best if best_iou >= 0.80 else None
+
+    drop_box_indices: set[int] = set()
+    drop_item_ids: set[str] = set()
+    drop_boxes_coords: list[list[float]] = []
+
+    for gid, idxs in group_map.items():
+        has6 = zone_has_cls6.get(gid, False)
+        for bi in idxs:
+            b = boxes[bi]
+            if int(b.get('cls', -1)) != 5:
+                continue
+            if bi in matched_box_indices:
+                continue
+            if b.get('manual') or b.get('verified'):
+                continue
+            if b.get('source') == 'vlm_api' and not has6:
+                continue
+            bound_it = _find_bound_fill(b)
+            if _item_has_valid_qno(bound_it):
+                continue
+            drop_box_indices.add(bi)
+            drop_boxes_coords.append(b['box'])
+            if bound_it and bound_it.get('id'):
+                drop_item_ids.add(str(bound_it['id']))
+
+    # 同步过滤与被删 cls=5 对应的无题号 fill 条目
+    kept_boxes: list[dict] = []
+    newly_stashed_boxes: list[dict] = []
+    for bi, b in enumerate(boxes):
+        if bi in drop_box_indices:
+            newly_stashed_boxes.append(b)
+        else:
+            kept_boxes.append(b)
+
+    kept_items: list[dict] = []
+    newly_stashed_items: list[dict] = []
+    for it in items:
+        is_drop = False
+        if it.get('kind') == 'fill' and not _item_has_valid_qno(it):
+            if str(it.get('id') or '') in drop_item_ids:
+                is_drop = True
+            elif len(it.get('box') or []) == 4 and any(_box_iou_xyxy(it['box'], db) >= 0.85 for db in drop_boxes_coords):
+                is_drop = True
+        if is_drop:
+            newly_stashed_items.append(it)
+        else:
+            kept_items.append(it)
+
+    all_stashed_boxes = stashed_boxes + newly_stashed_boxes
+    all_stashed_items = stashed_items + newly_stashed_items
+    changed = bool(newly_stashed_boxes or newly_stashed_items)
+    if changed:
+        page['boxes'] = kept_boxes
+        page['items'] = kept_items
+    page['_filtered_unmatched_boxes'] = all_stashed_boxes
+    page['_filtered_unmatched_items'] = all_stashed_items
+    if isinstance(page.get('stage_counts'), dict):
+        page['stage_counts']['m3_unmatched_filtered'] = len(all_stashed_boxes)
+    return {
+        'changed': changed,
+        'filtered_boxes': len(all_stashed_boxes),
+        'filtered_items': len(all_stashed_items),
+        'restored_boxes': 0,
+    }
+
+
 def bounds(box, width, height):
     return [
         max(0, math.floor(box[0])),
@@ -221,6 +426,7 @@ class Recognizer:
         zone_errors: dict[int, str],
         started_mono: float,
         save_crops: bool = True,
+        filter_unmatched_m3: bool = False,
     ) -> tuple[dict, list]:
         """在已知 M1/M2/M3 检测框后执行 CPU 后处理（批量 OCR + 涂卡 CNN + 可选内存暂存裁图）。"""
         from engine.choice_reader import read_choice_zone, _crop, crop_option_row, _box_px
@@ -245,7 +451,7 @@ class Recognizer:
             'width': image.width,
             'height': image.height,
             'orientation': orientation,
-            'boxes': list(m1_boxes),
+            'boxes': [{**b, 'source': b.get('source') or 'yolo', 'verified': bool(b.get('verified', False))} for b in m1_boxes],
             'items': [],
             'issues': [],
             'timings': {},
@@ -311,7 +517,6 @@ class Recognizer:
             task, area, local_image, local = info
             page['stage_counts'][task] += len(local)
             try:
-                page['boxes'].extend({**b, 'box': translated(b['box'], x, y), 'zone': zi} for b in local)
                 bgr = cv2.cvtColor(np.array(local_image), cv2.COLOR_RGB2BGR)
                 norm = [
                     [
@@ -324,6 +529,16 @@ class Recognizer:
                     for b in local
                 ]
                 if task == 'm2':
+                    page['boxes'].extend(
+                        {
+                            **b,
+                            'box': translated(b['box'], x, y),
+                            'zone': zi,
+                            'source': b.get('source') or 'yolo',
+                            'verified': bool(b.get('verified', False)),
+                        }
+                        for b in local
+                    )
                     page['stage_counts']['m2_zones'] += 1
                     rows = read_choice_zone(bgr, norm, self.numbers, self.choices, fix_no=True)
                     page['stage_counts']['m2_ocr'] += len(rows)
@@ -372,6 +587,24 @@ class Recognizer:
                     pairs = pair_fill(local)
                     number_for_big = {bi: ni for bi, ni, _ in pairs}
                     used_numbers = {ni for _, ni, _ in pairs}
+                    # 可选过滤无题号 M3 框：未配到 cls=6 的 cls=5 可逆暂存，不进入 page['boxes'] 与下游 VLM 拼图
+                    skipped_bi: set[int] = set()
+                    for bi, b in enumerate(local):
+                        full_b = {
+                            **b,
+                            'box': translated(b['box'], x, y),
+                            'zone': zi,
+                            'source': b.get('source') or 'yolo',
+                            'verified': bool(b.get('verified', False)),
+                        }
+                        if filter_unmatched_m3 and b['cls'] == 5 and bi not in number_for_big:
+                            skipped_bi.add(bi)
+                            page.setdefault('_filtered_unmatched_boxes', []).append(full_b)
+                        else:
+                            page['boxes'].append(full_b)
+                    if skipped_bi:
+                        page['stage_counts']['m3_unmatched_filtered'] = int(page['stage_counts'].get('m3_unmatched_filtered', 0)) + len(skipped_bi)
+
                     # 批量读取本填空区内所有配对题号，避免逐题号多次调 PaddleOCR
                     paired_bis = [bi for bi, b in enumerate(local) if b['cls'] == 5 and bi in number_for_big]
                     num_crops = []
@@ -388,7 +621,7 @@ class Recognizer:
                             details_by_bi[bi] = det
 
                     for bi, b in enumerate(local):
-                        if b['cls'] != 5:
+                        if b['cls'] != 5 or bi in skipped_bi:
                             continue
                         page['stage_counts']['m3_fills'] += 1
                         issues, number, number_detail = [], None, None

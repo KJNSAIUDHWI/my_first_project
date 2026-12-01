@@ -103,7 +103,8 @@ class WorkbenchPipelineMixin:
             stats.setdefault("identity_items", identity_items)
             stats.setdefault("tiles_queued", fill_items + identity_items)
 
-        failed_items = sum(
+        is_detect_only = bool(stats.get("detect_only"))
+        failed_items = 0 if is_detect_only else sum(
             1
             for p in pages
             for it in (p.get("items") or [])
@@ -126,9 +127,24 @@ class WorkbenchPipelineMixin:
         }
 
 
-    def start_pipeline(self, batch_id: str | None = None, source: str = "gui") -> dict:
+    def start_pipeline(
+        self,
+        batch_id: str | None = None,
+        source: str = "gui",
+        mode: str = "auto",
+        only_missing: bool = False,
+    ) -> dict:
         diag_mod = core._load_diag_module(self.root)
         src = source if source in ("gui", "cli", "ai") else "gui"
+        work_mode = core.get_work_mode(self.batches_root)
+        req_mode = str(mode or "auto").strip().lower()
+        if req_mode not in ("auto", "detect_only", "full", "transcribe_only"):
+            req_mode = "auto"
+        if req_mode == "auto":
+            eff_mode = "detect_only" if work_mode == "iteration" else "full"
+        else:
+            eff_mode = req_mode
+
         with self._lock:
             if self.pipeline_job["running"]:
                 return {"ok": False, "error": "已有自动识别任务正在运行，请等待完成"}
@@ -139,8 +155,10 @@ class WorkbenchPipelineMixin:
             active = core.set_active_batch(batch_id, self.batches_root) if batch_id else core.get_active_batch(self.batches_root)
             if not active:
                 return {"ok": False, "error": "请先导入一批试卷照片"}
+            if eff_mode == "transcribe_only" and not (Path(active["recognize_dir"]) / "results.json").is_file():
+                return {"ok": False, "error": "当前批次尚未完成本地 YOLO 检测（缺少 results.json），请先执行本地识别"}
             lease_res = core.acquire_pipeline_lease(
-                "recognize",
+                "transcribe" if eff_mode == "transcribe_only" else "recognize",
                 active["batch_id"],
                 owner=f"hub:{src}",
                 batches_root=self.batches_root,
@@ -152,7 +170,8 @@ class WorkbenchPipelineMixin:
             # 原子占位，防止双击在 3 秒深度环境检查窗口内拉起双份识别进程
             self.pipeline_job.update({
                 "running": True,
-                "kind": "recognize",
+                "kind": "transcribe" if eff_mode == "transcribe_only" else "recognize",
+                "mode": eff_mode,
                 "batch_id": active["batch_id"],
                 "source": src,
                 "status": "checking",
@@ -165,7 +184,8 @@ class WorkbenchPipelineMixin:
                 if self._pipeline_lease_token == lease_token:
                     self._pipeline_lease_token = ""
 
-        # 启动前强校验：依赖（含真实 import）、模型权重、有效 API Key
+        # 启动前强校验：依赖（含真实 import）、模型权重；仅在需要调用视觉 API 时强校验 API Key
+        need_api_key = eff_mode in ("full", "transcribe_only")
         try:
             rep = core.check_environment(self.root, self.batches_root, deep=True)
         except Exception as exc:
@@ -175,7 +195,7 @@ class WorkbenchPipelineMixin:
                 self.pipeline_job.update({"running": False, "status": "error", "error_report": diag})
             return {"ok": False, "error": diag["reason"], "diagnostic": diag}
         self.last_check = rep
-        if not rep.get("ok"):
+        if not rep.get("ok") and eff_mode != "transcribe_only":
             first_err = next((x for x in rep.get("items", []) if x.get("severity") == "error"), None)
             err_mod = (first_err or {}).get("module") or "运行环境"
             err_reason = (first_err or {}).get("detail") or "存在缺失的依赖库或模型权重"
@@ -202,7 +222,7 @@ class WorkbenchPipelineMixin:
                 "error": f"【{err_mod}】{err_reason}。修复建议：{err_fix}",
                 "diagnostic": err_report,
             }
-        if not rep.get("has_valid_api_key"):
+        if need_api_key and not rep.get("has_valid_api_key"):
             reason = (
                 ".env 中的 API Key 仍是模板占位文字（your_...），未配置真实密钥。"
                 if rep.get("placeholder_api_key")
@@ -232,13 +252,19 @@ class WorkbenchPipelineMixin:
             }
 
         infer_cfg = core.get_infer_settings(self.batches_root)
+        mode_desc = (
+            "纯本地 YOLO 检测 + 版面聚类（¥0，不调 API）"
+            if eff_mode == "detect_only"
+            else ("手写识字 API（仅以最新 M3 框为输入）" if eff_mode == "transcribe_only" else "完整识别 + 手写转录")
+        )
         with self._lock:
             self.pipeline_job = {
                 "running": True,
-                "kind": "recognize",
+                "kind": "transcribe" if eff_mode == "transcribe_only" else "recognize",
+                "mode": eff_mode,
                 "batch_id": active["batch_id"],
                 "logs": [
-                    f"[{core.now_str()}] 启动自动识别流水线：{active['batch_id']}（共 {active['total_images']} 张）",
+                    f"[{core.now_str()}] 启动流水线：{active['batch_id']}（共 {active['total_images']} 张 · {mode_desc}）",
                     f"[{core.now_str()}] 设备策略：{rep.get('effective_device_label')} | YOLO Batch：{infer_cfg['yolo_batch'] or '自动'} | 线程：{infer_cfg['cpu_workers'] or '自动'} | API 并发：{infer_cfg['api_concurrency']}",
                 ],
                 "status": "running",
@@ -287,21 +313,32 @@ class WorkbenchPipelineMixin:
             }
 
         def worker():
-            self.bus.publish({"source": "gui", "step": "recognize", "status": "running", "message": f"正在识别批次 {active['batch_id']}（共 {active['total_images']} 张）..."})
+            self.bus.publish({"source": src, "step": "recognize", "status": "running", "mode": eff_mode, "message": f"正在执行：{mode_desc}（{active['batch_id']}，共 {active['total_images']} 张）..."})
             cmd = [
                 sys.executable,
                 "-B",
                 str(self.root / "engine" / "run.py"),
                 "--recognize",
-                "--input", active.get("source_manifest") or active["images_dir"],
                 "--out", active["recognize_dir"],
-                "--device", str(infer_cfg["infer_device"]),
-                "--yolo-batch", str(infer_cfg["yolo_batch"]),
-                "--workers", str(infer_cfg["cpu_workers"]),
                 "--concurrency", str(infer_cfg["api_concurrency"]),
             ]
+            if eff_mode == "transcribe_only":
+                cmd.append("--transcribe-from-results")
+                if only_missing:
+                    cmd.append("--only-missing")
+            else:
+                cmd += [
+                    "--input", active.get("source_manifest") or active["images_dir"],
+                    "--device", str(infer_cfg["infer_device"]),
+                    "--yolo-batch", str(infer_cfg["yolo_batch"]),
+                    "--workers", str(infer_cfg["cpu_workers"]),
+                ]
+                if eff_mode == "detect_only":
+                    cmd.append("--detect-only")
             if infer_cfg.get("memory_crops"):
                 cmd.append("--memory-crops")
+            if infer_cfg.get("filter_unmatched_m3"):
+                cmd.append("--filter-unmatched-m3")
             batch_schema = core.batch_root_dir(active) / "exam_schema.json"
             if batch_schema.is_file():
                 cmd += ["--schema", str(batch_schema)]
@@ -441,6 +478,31 @@ class WorkbenchPipelineMixin:
                                 "exit_code": rc,
                             }
                     msg = f"自动识别失败：{last_error_diag.get('title') or exit_info['title']}（退出码 {rc}：{exit_info['title']}）"
+                elif eff_mode == "detect_only" and page_fail == 0:
+                    final_status = "done"
+                    cluster_note = ""
+                    try:
+                        from engine.layout_cluster import build_initial_routing_plan
+                        plan = build_initial_routing_plan(
+                            active["batch_id"],
+                            Path(active["recognize_dir"]),
+                            root=self.root,
+                            preserve_existing=True,
+                        )
+                        cluster_note = f" · 自动聚类 {len(plan.get('clusters') or [])} 个版面簇"
+                        if plan.get("outliers"):
+                            cluster_note += f"（已隔离异常/空白 {sum(int(o.get('count') or 0) for o in plan['outliers'])} 页）"
+                        self.bus.publish({
+                            "source": src,
+                            "step": "routing_plan",
+                            "status": "ready",
+                            "batch_id": active["batch_id"],
+                            "plan": plan,
+                            "message": f"版面自动聚类完成：{len(plan.get('clusters') or [])} 个主版面簇",
+                        })
+                    except Exception:
+                        pass
+                    msg = f"本地 YOLO 框检测完成（¥0，共 {pages_n} 页{cluster_note}）！可按需开启「API 标框蒸馏」或「手写识字 API」，也可直接进入人工审校。"
                 elif page_fail > 0 or api_fail > 0 or failed_items > 0:
                     final_status = "warn"
                     parts = []
@@ -453,7 +515,10 @@ class WorkbenchPipelineMixin:
                     msg = "自动识别已结束，但存在待补跑项：" + "，".join(parts) + "。可点击「补跑失败图块」仅重试失败项。"
                 else:
                     final_status = "done"
-                    msg = f"自动识别全部完成（共 {pages_n} 页，转录 {st.get('items_with_transcription', 0)} 处）！现在可以进入「人工复审」核对结果。"
+                    if eff_mode == "transcribe_only":
+                        msg = f"手写识字 API 全部完成（以当前最新 M3 框为输入，共转录 {st.get('items_with_transcription', 0)} 处）！现在可以进入「人工复审」核对结果。"
+                    else:
+                        msg = f"自动识别全部完成（共 {pages_n} 页，转录 {st.get('items_with_transcription', 0)} 处）！现在可以进入「人工复审」核对结果。"
 
                 with self._lock:
                     self.pipeline_job["running"] = False

@@ -5,17 +5,24 @@ const runSource = script.slice(0, script.lastIndexOf('resize();\nloadDatasets()'
 const base = [[5,.5,.5,.4,.3]], modified = [[5,.6,.5,.4,.3]];
 async function scenario(filter) {
   const elements = {}, handlers = {}, posts = [], urls=[];
-  const filterNodes=['correct','fixed','special','pending'].map(filter=>({dataset:{filter}}));
-  const ctx = new Proxy({}, {get:(_, key)=>key==='measureText'?()=>({width:20}):()=>{}});
+  const filterNodes=['correct','fixed','special','pending','api_pending'].map(filter=>({dataset:{filter}}));
+  const dashCalls = [];
+  const labelDraws = [];
+  const ctx = new Proxy({}, {get:(_, key)=>{
+    if (key==='measureText') return ()=>({width:20});
+    if (key==='setLineDash') return arr=>{ dashCalls.push(arr.slice()); };
+    if (key==='fillText') return t=>{ labelDraws.push(t); };
+    return ()=>{};
+  }});
   function element() {return {style:{},classList:{add(){},remove(){},toggle(){}},getContext:()=>ctx,
     getBoundingClientRect:()=>({width:1000,height:800}),appendChild(){},querySelector:()=>element(),
     addEventListener(){},blur(){},focus(){},showModal(){this.open=true;},close(){this.open=false;}};}
   const initial=filter==='fixed'?modified:base, target=filter==='fixed'?base:modified;
   const kind=boxes=>JSON.stringify(boxes)===JSON.stringify(base)?'已审-正确':'已审-修正';
-  const server = {A:{boxes:initial,reviewed:true,status:kind(initial)},B:{boxes:base,reviewed:false,status:'已标'}};
-  const list=()=>Object.entries(server).map(([stem,row])=>({stem,name:stem+'.jpg',reviewed:row.reviewed,status:row.status,special:!!row.special,note:row.note||''}));
+  const server = {A:{boxes:initial,reviewed:true,status:kind(initial),pred_source:'yolo'},B:{boxes:[[7,.2,.2,.08,.08],[9,.5,.5,.4,.15]],reviewed:false,status:'已标',pred_source:'vlm_api'}};
+  const list=()=>Object.entries(server).map(([stem,row])=>({stem,name:stem+'.jpg',reviewed:row.reviewed,status:row.status,pred_source:row.pred_source||'',boxes:(row.boxes||[]).length,special:!!row.special,note:row.note||''}));
   const counts=()=>({correct:Object.values(server).filter(r=>r.status==='已审-正确').length,
-    fixed:Object.values(server).filter(r=>r.status==='已审-修正').length,pending:1,special:0});
+    fixed:Object.values(server).filter(r=>r.status==='已审-修正').length,pending:1,api_pending:1,special:0});
   const sandbox = {console,URLSearchParams,location:{pathname:'/',search:filter?'?filter='+filter:''},Map,
     history:{replaceState:(_,__,url)=>{urls.push(url);sandbox.location.search=url.includes('?')?'?'+url.split('?')[1]:'';}},
     setTimeout:()=>{},window:{addEventListener:(k,f)=>handlers[k]=f,open:()=>{throw Error('Must not open another window');}},
@@ -38,7 +45,7 @@ async function scenario(filter) {
       }
       if(url.startsWith('/api/label')) {
         const row=server[new URLSearchParams(url.split('?')[1]).get('stem')];
-        return {ok:true,json:async()=>({text:row.boxes.map(b=>b.join(' ')).join('\n'),reviewed:row.reviewed})};
+        return {ok:true,json:async()=>({text:row.boxes.map(b=>b.join(' ')).join('\n'),reviewed:row.reviewed,prediction_source:row.pred_source||'',prediction_model:row.pred_source==='vlm_api'?'vlm_api:doubao':'yolo:m3'})};
       }
       if(url==='/api/list') return {ok:true,json:async()=>({data:'C:\\fake\\m3',items:list(),counts:counts(),edits:{}})};
       throw Error('Unexpected API '+url);
@@ -96,7 +103,7 @@ async function scenario(filter) {
   handlers.keydown({key:'2',target:{tagName:'BODY'}});assert.equal(exec('state.cls'),6);
   handlers.keydown({key:'7',target:{tagName:'BODY'}});assert.equal(exec('state.cls'),6);
   assert.equal(elements.classKeyHelp.textContent,'1~2');
-  for (const [mode, classes] of Object.entries({m1:[0,1,4],m2:[2,3],m3:[5,6],all:[0,1,2,3,4,5,6]})) {
+  for (const [mode, classes] of Object.entries({m1:[0,1,4],m2:[2,3],m3:[5,6],m4:[7,9],all:[0,1,2,3,4,5,6,7,9]})) {
     exec(`setLabelMode('${mode}')`);
     classes.forEach((cls,index)=>{
       handlers.keydown({key:String((index+1)%10),target:{tagName:'BODY'}});
@@ -114,12 +121,35 @@ async function scenario(filter) {
   exec("setLabelMode('m3')");
   await exec('saveReview(state.list[state.idx], JSON.stringify(state.boxes))');
   assert.equal(posts.at(-1).text.trim().split('\n').length,4);
-  assert.equal(exec('new Set(CLASSES.map(c=>c[1])).size'),7);
-  assert.equal(exec("Object.hasOwn(LABEL_MODES, 'm4')"),false);
+  assert.equal(exec('new Set(CLASSES.map(c=>c[1])).size'),9);
+  assert.equal(exec("Object.hasOwn(LABEL_MODES, 'm4')"),true);
+  assert.equal(exec("classInfo(7)[0]"),'小题号');
+  assert.equal(exec("classInfo(9)[0]"),'填空行');
   exec("state.boxes.push([8,.5,.5,.1,.1]); setLabelMode('all')");
   assert.equal(exec("classInfo(8)[0]"),'旧类别 8');
   assert.equal(exec('boxOrder().length'),5);
   exec("state.boxes.pop(); setLabelMode('m3')");
+  // API pseudo-label renders dashed boxes & API伪 status until human review turns it solid.
+  if (!filter || filter === 'pending') {
+    await exec("changeFilter('api_pending')");
+    assert.equal(exec('state.list.length'), 1);
+    assert.equal(exec('state.list[0].stem'), 'B');
+    exec("setLabelMode('m4')");
+    dashCalls.length = 0; labelDraws.length = 0;
+    exec('draw()');
+    assert.equal(exec('isApiPseudoPending()'), true);
+    assert(elements.curStatus.innerHTML.includes('API伪标注'));
+    assert(dashCalls.some(arr => arr.length > 0), 'API pseudo box must draw dashed stroke');
+    assert(labelDraws.some(t => String(t).startsWith('API伪·')), 'API pseudo box must draw API伪 label');
+    await exec('saveReview(state.list[0], JSON.stringify(state.boxes))');
+    assert.equal(exec('isApiPseudoPending()'), false);
+    labelDraws.length = 0; dashCalls.length = 0;
+    exec('draw()');
+    assert(!labelDraws.some(t => String(t).startsWith('API伪·')), 'Reviewed box must turn solid normal label');
+    await exec("changeFilter('')");
+    await exec("loadImage(0)");
+    exec("setLabelMode('m3')");
+  }
   // A special submission includes edited boxes and consumes its old ordinary draft.
   exec(`state.boxes=${JSON.stringify(modified)}; markChanged(); special()`);
   assert.equal(exec('state.drafts.size'),1);
@@ -137,5 +167,5 @@ async function scenario(filter) {
   return filter||'all';
 }
 (async()=>{const passed=[];for(const filter of ['', 'correct','fixed','pending'])passed.push(await scenario(filter));
-  console.log(JSON.stringify({passed,checks:['editing/undo/redo never submit','arrows preserve drafts without submitting','A/D saves and retains subset membership with latest label','last or only image saves at boundary','failed save preserves changes','refresh flushes all drafts then regroups','return-all and filters stay in same tab','M3 defaults and filters drawing/list/hits/shortcuts','common mode restores all labels; saves preserve hidden boxes','seven active class colors; legacy boxes preserved']},null,2));
+  console.log(JSON.stringify({passed,checks:['editing/undo/redo never submit','arrows preserve drafts without submitting','A/D saves and retains subset membership with latest label','last or only image saves at boundary','failed save preserves changes','refresh flushes all drafts then regroups','return-all and filters stay in same tab','M3 defaults and filters drawing/list/hits/shortcuts','common mode restores all labels; saves preserve hidden boxes','nine active class colors; API pseudo-label dashed/solid transition; legacy boxes preserved']},null,2));
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -36,7 +36,7 @@ def prepare_run_manifest(args, out: Path, sources: list[Path], run_settings: dic
         'sources': [{'path': str(p), 'sha256': digest(p.read_bytes()) if p.exists() else None} for p in sources],
         'models': model_info,
         'paddle': paddle_info,
-        'settings': {k: run_settings[k] for k in ('precision', 'imgsz', 'conf', 'iou', 'm3_rect')},
+        'settings': {k: run_settings.get(k) for k in ('precision', 'imgsz', 'conf', 'iou', 'm3_rect', 'filter_unmatched_m3')},
         'working_images': working,
         'detection_code_sha256': digest(inspect.getsource(Recognizer).encode()),
         'choice_matching_sha256': digest((Path(__file__).parent / 'choice_matcher.py').read_bytes()),
@@ -336,7 +336,8 @@ def finalize_and_save_result(
     superseded_grids = len(grids) - len(active_pairs)
     api_success = sum(bool(r.get('ok')) for _, r in active_pairs)
     api_failures = sum(not r.get('ok') for _, r in active_pairs)
-    remaining_failed_items = sum(
+    detect_only = bool(getattr(args, 'detect_only', False))
+    remaining_failed_items = 0 if detect_only else sum(
         1
         for p in pages
         for i in p['items']
@@ -346,6 +347,7 @@ def finalize_and_save_result(
         'pages': len(pages),
         'pages_total': total_pages,
         'page_failures': page_failures,
+        'detect_only': detect_only,
         'grids': len(active_pairs),
         'grids_total_history': len(grids),
         'superseded_grids': superseded_grids,
@@ -367,17 +369,20 @@ def finalize_and_save_result(
         'device': eff_device,
         'yolo_batch': yolo_batch,
         'workers': workers,
+        'm3_unmatched_filtered': sum(len(p.get('_filtered_unmatched_boxes') or []) for p in pages),
         'human_accuracy': None,
         'api_extra_ids': {g['id']: r['extra_ids'] for g, r in active_pairs if r.get('extra_ids')},
         **counters,
     }
 
-    # 结果级健康判定（绝不把全部失败伪装成“待人工验收”）
+    # 结果级健康判定（绝不把全部失败伪装成“待人工验收”；纯本地检测 detect_only 正常结束不报错）
     all_pages_failed = len(pages) > 0 and page_failures == len(pages)
     if all_pages_failed:
         final_status = '识别失败：全部页面本地检测失败'
     elif page_failures > 0:
         final_status = '部分页面本地失败，待补跑'
+    elif detect_only:
+        final_status = '本地检测完成（未调用视觉识字）'
     elif api_failures > 0 or remaining_failed_items > 0:
         final_status = '有未完成调用，待补跑'
     else:
@@ -407,12 +412,26 @@ def finalize_and_save_result(
         'stats': stats,
         'status': final_status,
         'note': (
-            '已结合试卷结构先验识别；可在审阅工作台查看自动判分与导出成绩。'
-            if schema_summary.get('configured')
-            else '未配置试卷标准答案与结构（通用模式，空位划分准确率可能略低且不自动判分）。'
+            '本地 YOLO 框检测已完成，未调用视觉大模型识字；可在工作台按需开启 API 标框或手写识字。'
+            if detect_only
+            else (
+                '已结合试卷结构先验识别；可在审阅工作台查看自动判分与导出成绩。'
+                if schema_summary.get('configured')
+                else '未配置试卷标准答案与结构（通用模式，空位划分准确率可能略低且不自动判分）。'
+            )
         ),
     }
     save_json(out / 'results.json', result)
+    # 同步生成前置过滤与版面结构指纹缓存（供工作台自动聚类直读，异常不阻断主流程）
+    try:
+        from engine.layout_cluster import build_prefilter_entry
+        pf_pages = [
+            build_prefilter_entry(p, img_path=(out / p['image']) if p.get('image') else None, compute_fp=True)
+            for p in pages
+        ]
+        save_json(out / 'prefilter.json', {'generated_at': finished_at, 'pages': pf_pages})
+    except Exception:
+        pass
     run_log.finish(
         'error' if all_pages_failed else ('warn' if (page_failures > 0 or api_failures > 0 or remaining_failed_items > 0) else 'ok'),
         stats=stats,

@@ -22,7 +22,8 @@ LABELS = ('已确认', '已订正', '正确', '识别错误', '漏题／漏空',
 M1_CLS = {0, 1, 4}
 M2_CLS = {2, 3}
 M3_CLS = {5, 6}
-ALL_BOX_CLS = M1_CLS | M2_CLS | M3_CLS
+M4_CLS = {7, 9}
+ALL_BOX_CLS = M1_CLS | M2_CLS | M3_CLS | M4_CLS
 VLM_RECOG_CLS = {0: 'identity', 5: 'fill'}
 VALID_ITEM_KINDS = {'choice', 'fill', 'identity', 'unmatched'}
 
