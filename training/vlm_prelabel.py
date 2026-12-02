@@ -24,7 +24,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from engine.api_pricing import lookup_model_price  # noqa: E402
-from engine.paths import ROOT  # noqa: E402
+from engine.paths import ROOT, ensure_training_db_layout, resolve_training_db_dir  # noqa: E402
 from engine.vlm_client import load_vlm_config  # noqa: E402
 from training import box_log  # noqa: E402
 from training.vlm_box_infer import (  # noqa: E402, F401
@@ -48,27 +48,17 @@ def default_engine_for_task(task: str) -> str:
     return "vlm_api" if task in ("m3", "m4") else "yolo"
 
 
-def _read_state_at(root: Path, task: str, stem: str) -> dict:
-    return box_log.load_state_at(root / "data", task, stem)
+def _read_state_at(root: Path, task: str, stem: str, data_root: Path | None = None) -> dict:
+    eff_data = resolve_training_db_dir(override=data_root, root_dir=root)
+    return box_log.load_state_at(eff_data, task, stem)
 
 
-def _append_pred_at(root: Path, task: str, stem: str, ev_data: dict) -> dict:
-    if root.resolve() == ROOT.resolve():
-        with box_log.LOCK:
-            ev = box_log.append_event(task, stem, ev_data)
-            box_log.sync_progress(task, stem)
-            return ev
-    old_m_dir, old_m_prog = box_log.m_dir, box_log.m_progress
+def _append_pred_at(root: Path, task: str, stem: str, ev_data: dict, data_root: Path | None = None) -> dict:
+    eff_data = resolve_training_db_dir(override=data_root, root_dir=root)
     with box_log.LOCK:
-        try:
-            box_log.m_dir = lambda m, _d=root / "data": _d / m
-            box_log.m_progress = lambda m, _d=root / "data": _d / m / "progress.csv"
-            ev = box_log.append_event(task, stem, ev_data)
-            box_log.sync_progress(task, stem)
-            return ev
-        finally:
-            box_log.m_dir = old_m_dir
-            box_log.m_progress = old_m_prog
+        ev = box_log.append_event(task, stem, ev_data, data_root=eff_data)
+        box_log.sync_progress(task, stem, data_root=eff_data)
+        return ev
 
 
 def prepare_m4_crops_from_m3(
@@ -77,22 +67,23 @@ def prepare_m4_crops_from_m3(
     only_reviewed: bool = True,
     min_w: int = 40,
     min_h: int = 14,
+    *,
+    data_root: Path | None = None,
 ) -> dict:
     """从已有 data/m3/ 中的大题框 (cls=5) 裁出独立单题图片到 data/m4/images/（极薄单行自动向上补白）。"""
-    m3_img_dir = root / "data" / "m3" / "images"
-    m4_img_dir = root / "data" / "m4" / "images"
-    m4_log_dir = root / "data" / "m4" / "log"
+    eff_data = resolve_training_db_dir(override=data_root, root_dir=root)
+    m3_img_dir = eff_data / "m3" / "images"
+    m4_img_dir = eff_data / "m4" / "images"
     if not m3_img_dir.is_dir():
         return {"ok": False, "error": f"未找到 M3 图片目录：{m3_img_dir}", "created": 0, "skipped_existing": 0, "total_m4_images": 0}
-    m4_img_dir.mkdir(parents=True, exist_ok=True)
-    m4_log_dir.mkdir(parents=True, exist_ok=True)
+    ensure_training_db_layout(eff_data, tasks=("m4",))
 
     created = 0
     skipped_existing = 0
     scanned_m3 = 0
     for img_path in sorted(m3_img_dir.glob("*.jpg")):
         stem = img_path.stem
-        st = _read_state_at(root, "m3", stem)
+        st = _read_state_at(root, "m3", stem, data_root=eff_data)
         if st.get("special"):
             continue
         if only_reviewed and not st.get("reviewed"):
@@ -146,6 +137,7 @@ def run_prelabel(
     task: str,
     *,
     root: Path = ROOT,
+    data_root: Path | None = None,
     engine: str = "auto",
     scope: str = "unboxed",
     overwrite_pred: bool = False,
@@ -170,7 +162,8 @@ def run_prelabel(
     if eff_engine == "vlm_api" and task not in ("m3", "m4"):
         raise ValueError("M1/M2 已具备高准确度本地 YOLO 权重，请用 --engine yolo 或默认自动模式")
 
-    img_dir = root / "data" / task / "images"
+    eff_data = resolve_training_db_dir(override=data_root, root_dir=root)
+    img_dir = eff_data / task / "images"
     if not img_dir.is_dir():
         return {"ok": False, "error": f"未找到图片目录：{img_dir}"}
 
@@ -183,7 +176,7 @@ def run_prelabel(
     skipped_reviewed = 0
     skipped_existing_pred = 0
     for stem in all_stems:
-        st = _read_state_at(root, task, stem)
+        st = _read_state_at(root, task, stem, data_root=eff_data)
         if st.get("reviewed") or st.get("special"):
             skipped_reviewed += 1
             continue
@@ -214,6 +207,8 @@ def run_prelabel(
             "message": f"{task.upper()} 当前没有待预标注图片（已审 {skipped_reviewed} 张、已有待审框 {skipped_existing_pred} 张均已保护跳过）",
         }
 
+    ensure_training_db_layout(eff_data, tasks=(task,))
+
     eff_grid = (task == "m3") if use_grid is None else bool(use_grid)
     res_summary = {
         "ok": True,
@@ -236,7 +231,7 @@ def run_prelabel(
         progress_cb(dict(res_summary, status="running"))
 
     if eff_engine == "yolo":
-        return _run_yolo_prelabel_loop(task, targets, img_dir, root, res_summary, progress_cb, cancel_event)
+        return _run_yolo_prelabel_loop(task, targets, img_dir, root, res_summary, progress_cb, cancel_event, data_root=eff_data)
 
     if transport is not None:
         cfg = {"provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
@@ -285,7 +280,7 @@ def run_prelabel(
                 "completion_tokens": int(usage.get("completion_tokens") or 0),
                 "cached_tokens": int(((usage.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0),
                 "boxes": yboxes,
-            })
+            }, data_root=eff_data)
             with state_lock:
                 res_summary["succeeded"] += 1
                 res_summary["total_boxes"] += len(yboxes)
@@ -335,9 +330,12 @@ def _run_yolo_prelabel_loop(
     res_summary: dict,
     progress_cb: Callable[[dict], None] | None,
     cancel_event: threading.Event | None,
+    *,
+    data_root: Path | None = None,
 ) -> dict:
     total = len(targets)
     skipped_reviewed = res_summary["skipped_reviewed"]
+    eff_data = resolve_training_db_dir(override=data_root, root_dir=root)
     if task == "m4":
         from ultralytics import YOLO  # noqa: E402
         from engine.model_registry import current as current_weight  # noqa: E402
@@ -364,7 +362,7 @@ def _run_yolo_prelabel_loop(
                 _append_pred_at(root, task, stem, {
                     "e": "pred", "model": f"yolo:{w_path.name}", "model_path": str(w_path),
                     "source": "yolo", "boxes": yboxes,
-                })
+                }, data_root=eff_data)
                 res_summary["succeeded"] += 1
                 res_summary["total_boxes"] += len(yboxes)
             except Exception as exc:
@@ -391,7 +389,7 @@ def _run_yolo_prelabel_loop(
                     bw, bh = round(max(0.0, bx2 - bx1) / pw, 6), round(max(0.0, by2 - by1) / ph, 6)
                     if bw > 1e-4 and bh > 1e-4:
                         yboxes.append([int(d["cls"]), round((bx1 + bx2) / (2.0 * pw), 6), round((by1 + by2) / (2.0 * ph), 6), bw, bh])
-                _append_pred_at(root, task, stem, {"e": "pred", "model": f"yolo:{task}", "source": "yolo", "boxes": yboxes})
+                _append_pred_at(root, task, stem, {"e": "pred", "model": f"yolo:{task}", "source": "yolo", "boxes": yboxes}, data_root=eff_data)
                 res_summary["succeeded"] += 1
                 res_summary["total_boxes"] += len(yboxes)
             except Exception as exc:

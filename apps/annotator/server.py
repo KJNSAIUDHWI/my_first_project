@@ -15,15 +15,17 @@ import csv
 import threading
 import webbrowser
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DATA = os.path.join(ROOT, "data")
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
+from engine.paths import ensure_training_db_layout, resolve_training_db_dir
 from training import box_log as events
 from engine.lan_collab import ClaimManager, resolve_host, print_access_urls, resolve_default_user_name
 
+DATA = str(resolve_training_db_dir())
 SHARED_DIR = os.path.abspath(os.path.join(os.path.dirname(TOOL_DIR), "shared"))
 
 STATE = {"data": os.path.join(DATA, "m1")}
@@ -34,16 +36,39 @@ EDIT_CACHE = {}
 SCOPE = None  # --subset只显示/编辑本批清单，避免跨轮误审核。
 
 
+def resolve_annotator_target_dir(raw_data_arg=None, *, root_dir=None) -> Path:
+    """解析 8900 标注服务目标任务目录，自动尊重 config.json 的自定义 training_db_dir。"""
+    base_root = Path(root_dir).resolve() if root_dir is not None else Path(ROOT).resolve()
+    resolved_db = resolve_training_db_dir(root_dir=base_root)
+    default_repo_data = (base_root / "data").resolve()
+    if raw_data_arg is None or not str(raw_data_arg).strip():
+        return (resolved_db / "m1").resolve()
+    cand = Path(str(raw_data_arg)).expanduser().resolve()
+    if (
+        resolved_db != default_repo_data
+        and cand.parent == default_repo_data
+        and cand.name in ("m1", "m2", "m3", "m4")
+    ):
+        return (resolved_db / cand.name).resolve()
+    return cand
+
+
+def _data_root() -> str:
+    if STATE.get("data"):
+        return os.path.dirname(os.path.abspath(STATE["data"]))
+    return str(resolve_training_db_dir())
+
+
 def edit_of(stem):
     """当前图相对预标注的改动量，进程内缓存。"""
-    key = (mname(), stem)
+    key = (STATE["data"], stem)
     if key not in EDIT_CACHE:
-        EDIT_CACHE[key] = events.edit_stats(mname(), stem)
+        EDIT_CACHE[key] = events.edit_stats(mname(), stem, data_root=_data_root())
     return EDIT_CACHE[key]
 
 
 def invalidate(stem):
-    EDIT_CACHE.pop((mname(), stem), None)
+    EDIT_CACHE.pop((STATE["data"], stem), None)
 
 
 def mname():
@@ -106,12 +131,12 @@ def _candidate_stems():
 
 def sync_progress(stem):
     with PROG_LOCK:
-        events.sync_progress(mname(), stem)
+        events.sync_progress(mname(), stem, data_root=_data_root())
 
 
 def api_stats():
     """轻量统计：顶部计数 + 工作量，供前端轮询。"""
-    by = events.read_progress(mname())
+    by = events.read_progress(mname(), data_root=_data_root())
     counts = {"correct": 0, "fixed": 0, "special": 0, "pending": 0, "api_pending": 0}
     edits = {"moved": 0, "added": 0, "deleted": 0, "total": 0}
     for stem, pr in by.items():
@@ -133,7 +158,7 @@ def api_stats():
 
 
 def api_list():
-    by = events.read_progress(mname())
+    by = events.read_progress(mname(), data_root=_data_root())
     rot = load_rot()
     locks = _locks_for_current()
     items = []
@@ -218,14 +243,16 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if u.path == "/api/datasets":
             out = []
-            for d in sorted(os.listdir(DATA)):
-                if SCOPE is not None and d != mname():
-                    continue
-                p = os.path.join(DATA, d)
-                img = os.path.join(p, "images")
-                if os.path.isdir(img) and any(f.lower().endswith(".jpg") for f in os.listdir(img)):
-                    out.append({"name": d,
-                                "current": os.path.abspath(p) == os.path.abspath(STATE["data"])})
+            base_dir = _data_root()
+            if os.path.isdir(base_dir):
+                for d in sorted(os.listdir(base_dir)):
+                    if SCOPE is not None and d != mname():
+                        continue
+                    p = os.path.join(base_dir, d)
+                    img = os.path.join(p, "images")
+                    if os.path.isdir(img) and any(f.lower().endswith(".jpg") for f in os.listdir(img)):
+                        out.append({"name": d,
+                                    "current": os.path.abspath(p) == os.path.abspath(STATE["data"])})
             return self._json({
                 "datasets": out,
                 "current": os.path.basename(STATE["data"]),
@@ -242,8 +269,9 @@ class Handler(SimpleHTTPRequestHandler):
             stem = q.get("stem", [""])[0]
             if SCOPE is not None and stem not in SCOPE:
                 return self._json({"error": "不在本批审核清单内"}, 403)
-            st = events.load_state(mname(), stem)
-            pred_event = next((e for e in reversed(events.read_events(mname(), stem))
+            dr = _data_root()
+            st = events.load_state(mname(), stem, data_root=dr)
+            pred_event = next((e for e in reversed(events.read_events(mname(), stem, data_root=dr))
                                if e.get("事件") == "预标注" or e.get("e") == "pred"), {})
             name = stem + ".jpg"
             if not os.path.isfile(os.path.join(images_dir(), name)):
@@ -291,7 +319,7 @@ class Handler(SimpleHTTPRequestHandler):
             user = str(body.get("user") or "成员").strip() or "成员"
             exclude = [_claim_key(s) for s in (body.get("exclude") or [])]
             with PROG_LOCK:
-                by = events.read_progress(mname())
+                by = events.read_progress(mname(), data_root=_data_root())
                 stems = _candidate_stems()
                 candidates = [_claim_key(s) for s in stems]
                 def is_done(k):
@@ -338,14 +366,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json({"ok": False, "error": "不在本批审核清单内"}, 403)
         if u.path == "/api/switch":
             name = body.get("name", "")
-            p = os.path.abspath(os.path.join(DATA, name))
-            if not p.startswith(os.path.abspath(DATA)) or not os.path.isdir(os.path.join(p, "images")):
+            base_dir = os.path.abspath(_data_root())
+            p = os.path.abspath(os.path.join(base_dir, name))
+            if not (p == base_dir or p.startswith(base_dir + os.sep)) or not os.path.isdir(os.path.join(p, "images")):
                 return self._json({"ok": False, "error": "无效目录"}, 400)
             STATE["data"] = p
             EDIT_CACHE.clear()
             if not os.path.exists(os.path.join(p, "progress.csv")):
                 with PROG_LOCK:
-                    events.rebuild_progress(mname())
+                    events.rebuild_progress(mname(), data_root=_data_root())
             return self._json({"ok": True, "data": p})
         if u.path == "/api/review":
             stem = body.get("stem", "")
@@ -357,12 +386,13 @@ class Handler(SimpleHTTPRequestHandler):
             ev_data = {"e": "review", "boxes": boxes}
             if reviewer:
                 ev_data["reviewer"] = reviewer
-            ev = events.append_event(mname(), stem, ev_data)
+            dr = _data_root()
+            ev = events.append_event(mname(), stem, ev_data, data_root=dr)
             sync_progress(stem)
             invalidate(stem)
             if client_id:
                 CLAIMS.release(client_id, _claim_key(stem))
-            st = events.load_state(mname(), stem)
+            st = events.load_state(mname(), stem, data_root=dr)
             return self._json({"ok": True, "unchanged": ev is None,
                                "review_count": st["review_count"],
                                "last_review": st["reviewed_at"],
@@ -381,7 +411,7 @@ class Handler(SimpleHTTPRequestHandler):
                 event["reviewer"] = reviewer
             if "text" in body:
                 event["boxes"] = events.from_text(body["text"])
-            events.append_event(mname(), stem, event)
+            events.append_event(mname(), stem, event, data_root=_data_root())
             sync_progress(stem)
             invalidate(stem)
             if client_id:
@@ -389,15 +419,16 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True})
         if u.path == "/api/unreview":
             stem = body.get("stem", "")
-            st = events.load_state(mname(), stem)
-            events.append_event(mname(), stem, {"e": "unreview", "n": st["review_count"]})
+            dr = _data_root()
+            st = events.load_state(mname(), stem, data_root=dr)
+            events.append_event(mname(), stem, {"e": "unreview", "n": st["review_count"]}, data_root=dr)
             sync_progress(stem)
             invalidate(stem)
             return self._json({"ok": True})
         if u.path == "/api/rotate":
             stem = body.get("stem", "")
             deg = int(body.get("rotation", 0)) % 360
-            events.append_event(mname(), stem, {"e": "rotate", "deg": deg})
+            events.append_event(mname(), stem, {"e": "rotate", "deg": deg}, data_root=_data_root())
             rot = load_rot()
             rot[stem] = deg
             save_rot(rot)
@@ -407,9 +438,9 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global SCOPE, CLAIMS
+    global SCOPE, CLAIMS, DATA
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=os.path.join(DATA, "m1"))
+    ap.add_argument("--data", default=None)
     ap.add_argument("--port", type=int, default=8910)
     ap.add_argument("--host", default=None, help="监听地址，默认 127.0.0.1；多人局域网协作传 --lan 或 --host 0.0.0.0")
     ap.add_argument("--lan", action="store_true", help="开启局域网监听（等价于 --host 0.0.0.0），供同一路由器下另一台电脑访问")
@@ -418,7 +449,9 @@ def main():
     ap.add_argument('--subset', help='只审核指定CSV的new_name列，不混入其他阶段或测试页')
     args = ap.parse_args()
     CLAIMS = ClaimManager(ttl_seconds=args.lock_ttl)
-    STATE["data"] = os.path.abspath(args.data)
+    target_dir = resolve_annotator_target_dir(args.data)
+    STATE["data"] = str(target_dir)
+    DATA = str(target_dir.parent)
     if args.subset:
         with open(args.subset, encoding='utf-8-sig', newline='') as f:
             SCOPE = {row['new_name'] for row in csv.DictReader(f)}
@@ -426,10 +459,13 @@ def main():
             raise ValueError('审核清单为空或有图片未入库')
         print('限定审核:', len(SCOPE), '张；清单:', args.subset)
     if not os.path.isdir(os.path.join(STATE["data"], "images")):
-        print("找不到 images 目录:", STATE["data"])
-        return 1
+        if target_dir.name in ("m1", "m2", "m3", "m4") and target_dir.parent == resolve_training_db_dir():
+            ensure_training_db_layout(target_dir.parent, tasks=(target_dir.name,))
+        else:
+            print("找不到 images 目录:", STATE["data"])
+            return 1
     if not os.path.exists(os.path.join(STATE["data"], "progress.csv")):
-        events.rebuild_progress(mname())
+        events.rebuild_progress(mname(), data_root=_data_root())
     host = resolve_host(args.host, args.lan)
     url = "http://127.0.0.1:%d/" % args.port
     print("数据目录:", STATE["data"])

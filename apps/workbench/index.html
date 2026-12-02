@@ -925,217 +925,366 @@
 
   <!-- ==================== 视图 4：精简模型微调训练（仅模型迭代模式 · 主机） ==================== -->
   <section id="viewTrain" class="view-pane hidden">
-    <div class="card train-db-card" id="trainDbCard">
-      <div class="between">
-        <div>
-          <h2 class="h-ico"><i data-ico="database" class="ui-ico-lg"></i><span>本地训练数据库（M1 / M2 / M3 / CNN 统一目录）</span></h2>
-          <p class="lead">默认存放在本项目 <code>data/</code> 下；协作者仅改卷时可切回「改试卷模式」完全不建训练库。</p>
+    <!-- 顶部单行存储摘要条（移除手动初始化按钮，迭代模式自动静默建库） -->
+    <div class="card train-db-card train-storage-bar" id="trainDbCard">
+      <div class="train-storage-row">
+        <div class="train-storage-left">
+          <span class="train-storage-brand"><i data-ico="database" class="ui-ico-sm"></i><span>训练库</span></span>
+          <code id="trainDbPathText" class="train-storage-path" title="当前本地训练库根目录">加载中...</code>
+          <span id="trainDbPathKind" class="badge muted train-storage-kind">默认</span>
+          <span class="train-storage-sep" aria-hidden="true"></span>
+          <span class="train-storage-stat" id="trainStorageSizePill" title="data / train / models 总磁盘占用">
+            <i data-ico="hardDrive" class="ui-ico-xs"></i>
+            <span id="trainStorageTotalSize">统计中...</span>
+          </span>
+          <span class="train-storage-stat" id="trainStorageReviewedPill" title="5 个模块累计已审可入训样本数">
+            <i data-ico="checkCircle" class="ui-ico-xs"></i>
+            <span id="trainStorageTotalReviewed">已审 --</span>
+          </span>
+          <span class="badge warn hidden" id="trainStorageReclaimTag" title="检测到可安全释放的失败记录或冗余中间权重"></span>
         </div>
-        <div class="row">
-          <button class="btn sm" id="btnOpenTrainDbDir" type="button"><i data-ico="folderOpen"></i><span>打开目录</span></button>
-          <button class="btn sm" id="btnPickTrainDbDir" type="button"><i data-ico="folder"></i><span>更改位置</span></button>
-          <button class="btn xs" id="btnInitTrainDbDir" type="button">初始化子目录</button>
+        <div class="train-storage-right">
+          <label class="train-sync-switch" title="开启后，在 8904 人工复审确认试卷时自动回流标框到训练库">
+            <input id="chkTrainDbEnabled" type="checkbox" checked>
+            <span>8904 自动回流</span>
+          </label>
+          <button class="btn xs ghost" id="btnRefreshTrain" type="button" title="刷新训练状态与存储统计"><i data-ico="refresh" class="ui-ico-xs"></i><span>刷新</span></button>
+          <button class="btn sm" id="btnOpenStorageManage" type="button"><i data-ico="hardDrive" class="ui-ico-xs"></i><span>存储与目录管理</span></button>
         </div>
       </div>
-      <div class="row" style="margin-top:9px;gap:8px">
-        <code id="trainDbPathText" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px 9px;font-size:12px;flex:1;min-width:220px;overflow:hidden;text-overflow:ellipsis">加载中...</code>
-        <label class="row" style="gap:5px;cursor:pointer;font-size:12.5px;font-weight:600">
-          <input id="chkTrainDbEnabled" type="checkbox" checked> 允许 8904 回流样本到训练库
-        </label>
-      </div>
-      <div class="db-stat-pills" id="trainDbCounts"></div>
     </div>
 
-    <div class="card">
-      <div class="between">
-        <div>
-          <h2>模型微调与 API 蒸馏</h2>
-          <p class="lead">① 同步或切图 → ② API 伪标注 (M3/M4) / YOLO 预标注 (M1/M2) → ③ 8900 核查转正 → ④ 微调与启用权重</p>
+    <!-- 唯一顶部模型切换栏（M1 / M2 / M3 / M4 / 涂卡 CNN，驱动下方三步联动） -->
+    <div id="trainModuleSwitcher" class="train-switcher" role="tablist" aria-label="选择训练模块">
+      <button type="button" class="train-mod-tab active" data-task="m1" role="tab" aria-selected="true">
+        <div class="train-mod-tab-top">
+          <span class="train-mod-name">M1 版面</span>
+          <span class="badge muted">加载中</span>
         </div>
-        <div class="row">
-          <button class="btn primary sm" id="btnSyncBatchTrain" type="button">① 同步已审标框</button>
-          <button class="btn sm" id="btnPrepareM4" type="button" title="从已有 data/m3 已审大题框批量切出 M4 单题图">切出 M4 单题图</button>
-          <button class="btn sm" id="btnRefreshTrain" type="button">刷新</button>
+        <div class="train-mod-role">姓名 / 选择 / 非选分区</div>
+        <div class="train-mod-tab-foot">
+          <span class="train-mod-count">已审 --</span>
+          <span class="train-mod-ver">--</span>
         </div>
+      </button>
+      <button type="button" class="train-mod-tab" data-task="m2" role="tab" aria-selected="false">
+        <div class="train-mod-tab-top">
+          <span class="train-mod-name">M2 选择框</span>
+          <span class="badge muted">加载中</span>
+        </div>
+        <div class="train-mod-role">题号与选项行定位</div>
+        <div class="train-mod-tab-foot">
+          <span class="train-mod-count">已审 --</span>
+          <span class="train-mod-ver">--</span>
+        </div>
+      </button>
+      <button type="button" class="train-mod-tab" data-task="m3" role="tab" aria-selected="false">
+        <div class="train-mod-tab-top">
+          <span class="train-mod-name">M3 大题框</span>
+          <span class="badge muted">加载中</span>
+        </div>
+        <div class="train-mod-role">填空 / 实验完整大题</div>
+        <div class="train-mod-tab-foot">
+          <span class="train-mod-count">已审 --</span>
+          <span class="train-mod-ver">--</span>
+        </div>
+      </button>
+      <button type="button" class="train-mod-tab" data-task="m4" role="tab" aria-selected="false">
+        <div class="train-mod-tab-top">
+          <span class="train-mod-name">M4 细框</span>
+          <span class="badge muted">加载中</span>
+        </div>
+        <div class="train-mod-role">小题号与填空行定位</div>
+        <div class="train-mod-tab-foot">
+          <span class="train-mod-count">已审 --</span>
+          <span class="train-mod-ver">--</span>
+        </div>
+      </button>
+      <button type="button" class="train-mod-tab" data-task="choice" role="tab" aria-selected="false">
+        <div class="train-mod-tab-top">
+          <span class="train-mod-name">涂卡 CNN</span>
+          <span class="badge muted">可选</span>
+        </div>
+        <div class="train-mod-role">多选涂黑识别（可选）</div>
+        <div class="train-mod-tab-foot">
+          <span class="train-mod-count">已审 --</span>
+          <span class="train-mod-ver">--</span>
+        </div>
+      </button>
+    </div>
+
+    <!-- 后台另一模块训练提示条（仅当运行中任务与当前选中模块不同时显示） -->
+    <div id="trainOtherJobBanner" class="train-other-job hidden">
+      <div class="row" style="gap:8px">
+        <i data-ico="loader" class="ui-ico-xs"></i>
+        <span id="trainOtherJobText">后台正在训练其他模块</span>
       </div>
-      <div class="row" style="margin-top:10px">
-        <span id="trainSyncMsg" class="muted"></span>
-        <details style="margin-left:auto">
-          <summary class="muted" style="cursor:pointer;font-size:12px">标框工具 (M1/M2/M3/M4)</summary>
-          <div class="row" style="margin-top:6px">
-            <button class="btn xs" type="button" data-open-annotate="m1">M1 标框</button>
-            <button class="btn xs" type="button" data-open-annotate="m2">M2 标框</button>
-            <button class="btn xs" type="button" data-open-annotate="m3">M3 标框</button>
-            <button class="btn xs" type="button" data-open-annotate="m4">M4 小题填空</button>
+      <div class="row" style="gap:6px">
+        <button class="btn xs soft" id="btnSwitchToRunningTask" type="button">切换到运行中模块</button>
+        <button class="btn xs" id="btnOpenMonitorOther" type="button"><i data-ico="externalLink" class="ui-ico-xs"></i><span>监控 (8901)</span></button>
+      </div>
+    </div>
+
+    <!-- 单模块三段式聚焦操作台 -->
+    <div id="trainWorkspace" class="train-workspace">
+      <!-- 第 ① 步：数据就绪 -->
+      <section class="card train-step-card" id="trainStepData" data-train-step="1" aria-label="第一步 数据就绪">
+        <div class="train-step-head">
+          <div class="train-step-title-wrap">
+            <span class="train-step-num">1</span>
+            <div style="min-width:0">
+              <div class="train-step-title-row">
+                <h3>数据就绪</h3>
+                <span class="badge muted" id="trainStep1ModBadge">M1 版面分区</span>
+              </div>
+              <div class="muted train-step-sub" id="trainStep1ModDesc">识别整页中的姓名学号区、选择题区、填空/实验大题区</div>
+            </div>
+          </div>
+          <span class="badge muted" id="trainDataReadyBadge">加载中...</span>
+        </div>
+
+        <div class="train-data-metrics" id="trainDataMetrics">
+          <div class="train-metric-box">
+            <span class="train-metric-lbl">已审可入训</span>
+            <strong class="train-metric-val" id="trainStatReviewed">--</strong>
+            <span class="train-metric-sub" id="trainStatTotalSub">共 -- 张</span>
+          </div>
+          <div class="train-metric-box" id="trainStatSplitBox">
+            <span class="train-metric-lbl">历史库 / 新增</span>
+            <strong class="train-metric-val" id="trainStatOldNew">-- / --</strong>
+            <span class="train-metric-sub" id="trainStatSplitSub">防遗忘回放划分</span>
+          </div>
+          <div class="train-metric-box" id="trainStatPendingBox">
+            <span class="train-metric-lbl">待核查</span>
+            <strong class="train-metric-val" id="trainStatPending">--</strong>
+            <span class="train-metric-sub" id="trainStatPendingSub">无待审项</span>
+          </div>
+          <div class="train-metric-box">
+            <span class="train-metric-lbl">当前线上权重</span>
+            <strong class="train-metric-val train-metric-file" id="trainStatWeight">--</strong>
+            <span class="train-metric-sub" id="trainStatWeightSub">状态检测中</span>
+          </div>
+        </div>
+
+        <div class="train-smart-bar" id="trainSmartBar">
+          <div class="train-smart-hint" id="trainDataHint">
+            <i data-ico="sparkles" class="ui-ico-xs"></i>
+            <span id="trainDataHintText">正在评估当前模块数据就绪状态...</span>
+          </div>
+          <div class="train-smart-actions">
+            <button class="btn sm" id="btnSyncBatchTrain" type="button"><i data-ico="upload" class="ui-ico-xs"></i><span>一键同步本批</span></button>
+            <button class="btn sm hidden" id="btnPrepareM4" type="button" title="从已有 data/m3 已审大题框批量切出 M4 单题图"><i data-ico="crop" class="ui-ico-xs"></i><span>从 M3 切出 M4 裁图</span></button>
+            <button class="btn sm" id="btnGoAnnotateSelected" type="button"><i data-ico="pen" class="ui-ico-xs"></i><span id="btnGoAnnotateLabel">去 8900 核查</span></button>
+            <button class="btn sm hidden" id="btnOpenChoiceFromTrain" type="button"><i data-ico="checkCircle" class="ui-ico-xs"></i><span>去 8905 核对涂卡</span></button>
+          </div>
+        </div>
+        <div id="trainSyncMsg" class="train-inline-msg hidden"></div>
+
+        <details class="clean-drawer train-sub-drawer" id="drawerLegacyPrelabel">
+          <summary>
+            <span class="row" style="gap:6px"><i data-ico="sparkles" class="ui-ico-xs"></i><span id="prelabelDrawerTitle">离线批量预标注（仅作用于当前模块 · 存量未审图）</span></span>
+            <span class="muted" id="prelabelEngineTag">本地 YOLO 预标注</span>
+          </summary>
+          <div class="drawer-body train-prelabel-body">
+            <div class="between" style="gap:10px;flex-wrap:wrap">
+              <div class="muted" style="font-size:12px" id="prelabelModeDesc">
+                API 伪标注在 8900 中以虚线琥珀框标识，绝不覆盖已审图，仅经 8900 人工审核后才可入训。
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <button class="btn primary sm" id="btnStartPrelabel" type="button"><i data-ico="sparkles" class="ui-ico-xs"></i><span>启动预标注</span></button>
+                <button class="btn danger sm hidden" id="btnStopPrelabel" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
+                <button class="btn sm" id="btnGoAnnotateFromPrelabel" type="button"><i data-ico="arrowRight" class="ui-ico-xs"></i><span>去 8900 核查</span></button>
+              </div>
+            </div>
+
+            <div class="row train-prelabel-fields">
+              <label class="row" style="gap:6px">
+                <span class="muted">本次上限(张)</span>
+                <input id="prelabelLimit" type="number" min="0" max="50000" value="200" class="input train-num-sm" title="0 表示全部待处理图片">
+              </label>
+              <label class="row" id="prelabelMaxCostWrap" style="gap:6px">
+                <span class="muted">费用上限(¥)</span>
+                <input id="prelabelMaxCost" type="number" min="0" max="1000" step="0.5" value="5" class="input train-num-sm" title="0 表示不限制费用">
+              </label>
+              <div class="row hidden" id="prelabelM3Opts" style="gap:10px">
+                <select id="prelabelM3Mode" class="input train-inline-sel" aria-label="M3 预标注类别范围">
+                  <option value="block_only" selected>M3 仅标大题完整范围框（推荐）</option>
+                  <option value="block_and_num">M3 大题框 + 大题号</option>
+                </select>
+                <label class="row" style="gap:4px;cursor:pointer"><input type="checkbox" id="prelabelUseGrid" checked><span>叠加参考网格</span></label>
+              </div>
+              <label class="row" style="gap:4px;cursor:pointer" title="仅重跑尚未审核的旧预标注，仍严格保护已审与特殊图">
+                <input type="checkbox" id="prelabelOverwrite">
+                <span class="muted">重跑未审旧框</span>
+              </label>
+            </div>
+
+            <div id="prelabelProgressWrap" class="hidden" style="margin-top:10px">
+              <div class="between" style="font-size:12.5px;margin-bottom:5px">
+                <span id="prelabelProgressLabel" style="font-weight:600"></span>
+                <span id="prelabelCostLabel" class="muted"></span>
+              </div>
+              <div class="prog-bar"><i id="prelabelProgBar" style="width:0%"></i></div>
+              <div id="prelabelMsgLine" class="muted" style="font-size:12px;margin-top:5px"></div>
+            </div>
           </div>
         </details>
-      </div>
-    </div>
+      </section>
 
-    <details class="clean-drawer" id="drawerLegacyPrelabel" style="margin-bottom:14px">
-      <summary>
-        <span>存量训练库离线补标（高级 · 对已有 data/m1~m4 未审图批量预标）</span>
-        <span class="muted">推荐优先在「总览」Step 3 按版面簇选区蒸馏</span>
-      </summary>
-      <div class="drawer-body" style="padding:12px">
-    <div id="trainPrelabelCard">
-      <div class="between" style="gap:10px;flex-wrap:wrap">
-        <div>
-          <h3 style="margin:0;font-size:15px">② 预标注与 API 伪标注蒸馏</h3>
-          <div class="muted" style="margin-top:2px;font-size:12px">
-            API 生成的伪标注在 8900 中以<strong>虚线琥珀框</strong>标识，绝不覆盖已审图，只有人工在 8900 审核提交后才可入训。
-          </div>
-        </div>
-        <div class="row" style="flex-wrap:wrap">
-          <select id="prelabelTask" class="input" style="width:auto;padding:7px 10px;font-size:13px">
-            <option value="m4" selected>M4 小题号+填空行（VLM API 蒸馏 · 推荐）</option>
-            <option value="m3">M3 填空/实验大题框（VLM API 伪标注）</option>
-            <option value="m1">M1 版面分区（本地 YOLO 预标注）</option>
-            <option value="m2">M2 选择题框（本地 YOLO 预标注）</option>
-          </select>
-          <button class="btn primary sm" id="btnStartPrelabel" type="button"><i data-ico="sparkles" class="ui-ico-xs"></i><span>启动预标注</span></button>
-          <button class="btn danger sm hidden" id="btnStopPrelabel" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
-          <button class="btn sm" id="btnGoAnnotateFromPrelabel" type="button" title="打开 8900 直接筛选 API伪标注待审图">去 8900 核查 →</button>
-        </div>
-      </div>
-
-      <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;font-size:12.5px">
-        <label class="row" style="gap:6px">
-          <span class="muted">本次上限(张)</span>
-          <input id="prelabelLimit" type="number" min="0" max="50000" value="200" class="input" style="width:84px;padding:5px 8px" title="0 表示全部待处理图片">
-        </label>
-        <label class="row" style="gap:6px">
-          <span class="muted">费用上限(¥)</span>
-          <input id="prelabelMaxCost" type="number" min="0" max="1000" step="0.5" value="5" class="input" style="width:84px;padding:5px 8px" title="0 表示不限制费用">
-        </label>
-        <label class="row hidden" id="prelabelM3Opts" style="gap:10px">
-          <select id="prelabelM3Mode" class="input" style="width:auto;padding:5px 8px;font-size:12.5px">
-            <option value="block_only" selected>M3 仅标大题完整范围框（推荐）</option>
-            <option value="block_and_num">M3 大题框 + 大题号</option>
-          </select>
-          <label class="row" style="gap:4px;cursor:pointer"><input type="checkbox" id="prelabelUseGrid" checked><span>叠加参考网格</span></label>
-        </label>
-        <label class="row" style="gap:4px;cursor:pointer" title="仅重跑尚未审核的旧预标注，仍严格保护已审与特殊图">
-          <input type="checkbox" id="prelabelOverwrite">
-          <span class="muted">重跑未审旧框</span>
-        </label>
-      </div>
-
-      <div id="prelabelProgressWrap" class="hidden" style="margin-top:10px">
-        <div class="between" style="font-size:12.5px;margin-bottom:5px">
-          <span id="prelabelProgressLabel" style="font-weight:600"></span>
-          <span id="prelabelCostLabel" class="muted"></span>
-        </div>
-        <div class="prog-bar"><i id="prelabelProgBar" style="width:0%"></i></div>
-        <div id="prelabelMsgLine" class="muted" style="font-size:12px;margin-top:5px"></div>
-      </div>
-    </div>
-      </div>
-    </details>
-
-    <div id="trainModuleGrid" class="train-grid"></div>
-
-    <details class="clean-drawer" id="drawerOptionalChoiceTrain" style="margin-top:0;margin-bottom:14px">
-      <summary>
-        <span>可选模块：选择题涂卡 CNN（涂卡一般无需重新训练）</span>
-        <span class="muted" id="choiceTrainTag">默认折叠 · 可选</span>
-      </summary>
-      <div class="drawer-body">
-        <div class="train-opt-row">
-          <div id="trainOptionalChoiceHost"></div>
-          <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
-            <div class="muted">涂卡 CNN 预训练泛化已较稳定，日常只需微调上方 M1/M2/M3 标框即可；如需微调涂卡，可先核对涂卡数据再选中左侧卡片训练。</div>
-            <button class="btn sm" id="btnOpenChoiceFromTrain" type="button">打开涂卡审核 (8905)</button>
-          </div>
-        </div>
-      </div>
-    </details>
-
-    <div class="card">
-      <div class="between">
-        <div class="row">
-          <select id="trainTaskSelect" class="input" style="width:auto;padding:7px 10px;font-size:13px">
-            <option value="m1">M1 版面分区</option>
-            <option value="m2">M2 选择题框</option>
-            <option value="m3">M3 填空大题框</option>
-            <option value="m4">M4 小题号与填空行（精细定位）</option>
-            <optgroup label="可选模块（一般无需训练）">
-              <option value="choice">选择题涂卡 CNN（可选）</option>
-            </optgroup>
-          </select>
-          <select id="trainDeviceSelect" class="input" style="width:auto;padding:7px 10px;font-size:13px">
-            <option value="0">GPU (CUDA)</option>
-            <option value="cpu">CPU</option>
-          </select>
-          <span class="muted" id="trainHwInfo">检测设备中...</span>
-        </div>
-        <div class="row">
-          <button class="btn primary sm" id="btnStartTrain" type="button"><i data-ico="play" class="ui-ico-xs"></i><span>开始微调</span></button>
-          <button class="btn danger sm hidden" id="btnStopTrain" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
-          <button class="btn sm" id="btnOpenMonitor" type="button">监控 (8901)</button>
-        </div>
-      </div>
-
-      <details class="clean-drawer" style="margin-top:12px">
-        <summary>
-          <span><i data-ico="sliders"></i><span>高级训练参数</span></span>
-          <span class="muted" id="trainParamPreview">默认推荐配置</span>
-        </summary>
-        <div class="drawer-body">
-          <div class="train-form">
-            <div>
-              <label class="muted" style="display:block;margin-bottom:4px;font-weight:600">轮数 (Epochs)</label>
-              <input id="trainEpochs" type="number" min="1" max="300" value="50" class="input" style="padding:7px 9px">
-            </div>
-            <div id="trainImgszWrap">
-              <label class="muted" style="display:block;margin-bottom:4px;font-weight:600">尺寸 (imgsz)</label>
-              <select id="trainImgsz" class="input" style="padding:7px 9px">
-                <option value="1024" selected>1024（推荐）</option>
-                <option value="640">640（更快）</option>
-                <option value="1280">1280（高精度）</option>
-              </select>
-            </div>
-            <div>
-              <label class="muted" style="display:block;margin-bottom:4px;font-weight:600">批大小 (Batch)</label>
-              <input id="trainBatch" type="number" min="1" max="128" value="8" class="input" style="padding:7px 9px">
-            </div>
-            <div>
-              <label class="muted" style="display:block;margin-bottom:4px;font-weight:600">学习率 (LR)</label>
-              <input id="trainLr" type="text" value="0.0001" class="input" style="padding:7px 9px">
-            </div>
-            <div>
-              <label class="muted" style="display:block;margin-bottom:4px;font-weight:600">训练备注</label>
-              <input id="trainPurpose" type="text" value="工作台微调" maxlength="24" class="input" style="padding:7px 9px">
+      <!-- 第 ② 步：启动训练 -->
+      <section class="card train-step-card" id="trainStepStart" data-train-step="2" aria-label="第二步 启动训练">
+        <div class="train-step-head">
+          <div class="train-step-title-wrap">
+            <span class="train-step-num">2</span>
+            <div style="min-width:0">
+              <div class="train-step-title-row">
+                <h3>启动训练</h3>
+                <span class="badge ok" id="trainStep2RegimeBadge">防遗忘微调</span>
+              </div>
+              <div class="muted train-step-sub" id="trainStrategyRecLine">默认从 current.pt 起步微调，兼顾新卷吸收与老版式防遗忘</div>
             </div>
           </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <select id="trainDeviceSelect" class="input train-inline-sel" aria-label="训练计算设备">
+              <option value="0">GPU (CUDA)</option>
+              <option value="cpu">CPU</option>
+            </select>
+            <span class="badge muted" id="trainHwInfo">检测设备中...</span>
+          </div>
         </div>
-      </details>
 
-      <div id="trainProgressWrap" class="hidden" style="margin-top:10px">
-        <div class="prog-nums" style="margin-bottom:5px">
-          <span id="trainProgLabel">准备中...</span>
-          <span id="trainProgMetrics" class="muted"></span>
+        <div class="train-strategy-grid" id="trainStrategySelector" role="radiogroup" aria-label="双模训练策略">
+          <button type="button" class="train-strategy-card active" id="strategyCardFinetune" data-train-mode="finetune" role="radio" aria-checked="true">
+            <div class="between" style="gap:8px">
+              <span class="train-strategy-title"><i data-ico="shieldCheck" class="ui-ico-sm"></i><span>快速微调（默认 · 防遗忘）</span></span>
+              <span class="badge ok" id="strategyBadgeFinetune">默认推荐</span>
+            </div>
+            <div class="train-strategy-summary" id="strategySummaryFinetune">从 current.pt 起步，自动启用老数据回放或低学习率冻结主干防遗忘。</div>
+            <div class="train-strategy-note hidden" id="strategyColdStartNote"></div>
+          </button>
+
+          <button type="button" class="train-strategy-card" id="strategyCardCoco" data-train-mode="coco_retrain" role="radio" aria-checked="false">
+            <div class="between" style="gap:8px">
+              <span class="train-strategy-title"><i data-ico="layers" class="ui-ico-sm"></i><span>从 COCO 底座全量重训（高级可选）</span></span>
+              <span class="badge muted" id="strategyBadgeCoco">可选</span>
+            </div>
+            <div class="train-strategy-summary" id="strategySummaryCoco">从 yolo11n/s.pt 预训练底座全量训练，解锁温和试卷安全几何增强（硬锁 flipud=0）。</div>
+            <div class="train-strategy-warn hidden" id="strategyCocoWarn"></div>
+          </button>
         </div>
-        <div class="prog-bar"><i id="trainProgBar" style="width:0%"></i></div>
-      </div>
-      <div id="trainLogBox" class="log-box hidden"></div>
-    </div>
 
-    <div class="card">
-      <div class="between" style="margin-bottom:8px">
-        <h2>训练记录与权重切换</h2>
-        <span class="muted">启用新权重自动备份旧版，可随时回退</span>
-      </div>
-      <div class="train-table-scroll">
-        <table class="train-table">
-          <thead>
-            <tr><th>模块</th><th>记录</th><th>样本</th><th>指标</th><th>状态</th><th>操作</th></tr>
-          </thead>
-          <tbody id="trainRunsBody">
-            <tr><td colspan="6" class="muted">暂无训练记录</td></tr>
-          </tbody>
-        </table>
-      </div>
+        <div class="train-launch-strip">
+          <div class="train-preview-line" id="trainPreviewSummary">
+            <i data-ico="gauge" class="ui-ico-xs"></i>
+            <span id="trainPreviewText">正在计算样本配比与推荐超参...</span>
+          </div>
+          <div class="train-launch-actions">
+            <button class="btn primary sm" id="btnStartTrain" type="button"><i data-ico="play" class="ui-ico-xs"></i><span>开始微调</span></button>
+            <button class="btn danger sm hidden" id="btnStopTrain" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
+            <button class="btn sm" id="btnOpenMonitor" type="button"><i data-ico="externalLink" class="ui-ico-xs"></i><span>监控 (8901)</span></button>
+          </div>
+        </div>
+
+        <details class="clean-drawer train-sub-drawer" id="drawerTrainAdvParams">
+          <summary>
+            <span class="row" style="gap:6px"><i data-ico="sliders" class="ui-ico-xs"></i><span>高级超参（按需覆盖策略预设）</span></span>
+            <span class="muted" id="trainParamPreview">沿用策略默认</span>
+          </summary>
+          <div class="drawer-body">
+            <div class="train-adv-grid">
+              <div>
+                <label for="trainEpochs">轮数 (Epochs)</label>
+                <input id="trainEpochs" type="number" min="1" max="300" value="25" class="input">
+              </div>
+              <div>
+                <label for="trainLr">学习率 (LR)</label>
+                <input id="trainLr" type="text" value="0.00005" class="input">
+              </div>
+              <div class="yolo-only-param" id="trainFreezeWrap">
+                <label for="trainFreeze">冻结层数 (Freeze)</label>
+                <input id="trainFreeze" type="number" min="0" max="24" value="10" class="input">
+              </div>
+              <div>
+                <label for="trainBatch">批大小 (Batch)</label>
+                <input id="trainBatch" type="number" min="1" max="128" value="4" class="input">
+              </div>
+              <div class="yolo-only-param" id="trainImgszWrap">
+                <label for="trainImgsz">输入尺寸 (imgsz)</label>
+                <select id="trainImgsz" class="input">
+                  <option value="1024" selected>1024（推荐）</option>
+                  <option value="640">640（更快）</option>
+                  <option value="1280">1280（高精度）</option>
+                </select>
+              </div>
+              <div class="yolo-only-param" id="trainReplayRatioWrap">
+                <label for="trainReplayRatio">老数据回放比 (Replay)</label>
+                <input id="trainReplayRatio" type="number" min="0" max="20" step="0.5" value="2" class="input">
+              </div>
+              <div class="yolo-only-param" id="trainNewRepeatWrap">
+                <label for="trainNewSampleRepeat">新样本过采样 (1~8×)</label>
+                <input id="trainNewSampleRepeat" type="number" min="1" max="8" step="1" value="1" class="input">
+              </div>
+              <div>
+                <label for="trainPurpose">训练备注</label>
+                <input id="trainPurpose" type="text" value="工作台微调" maxlength="24" class="input">
+              </div>
+            </div>
+            <div class="train-aug-bar yolo-only-param" id="trainAugRow">
+              <span class="train-aug-title">几何增强</span>
+              <label><span>缩放 scale</span><input id="trainScale" type="number" min="0" max="0.5" step="0.05" value="0" class="input train-num-xs"></label>
+              <label><span>平移 translate</span><input id="trainTranslate" type="number" min="0" max="0.2" step="0.01" value="0" class="input train-num-xs"></label>
+              <label><span>旋转 degrees</span><input id="trainDegrees" type="number" min="0" max="15" step="0.5" value="0" class="input train-num-xs"></label>
+              <span class="train-flip-lock" title="试卷版面有严格上下方向，后端硬锁 flipud=0"><i data-ico="lock" class="ui-ico-xs"></i><span>flipud 硬锁 0</span></span>
+              <button class="btn xs ghost" id="btnResetAdvParams" type="button" style="margin-left:auto">恢复策略默认</button>
+            </div>
+          </div>
+        </details>
+
+        <div id="trainProgressWrap" class="train-progress-wrap hidden">
+          <div class="prog-nums" style="margin-bottom:5px">
+            <span id="trainProgLabel">准备中...</span>
+            <span id="trainProgMetrics" class="muted"></span>
+          </div>
+          <div class="prog-bar"><i id="trainProgBar" style="width:0%"></i></div>
+        </div>
+        <div id="trainLogBox" class="log-box hidden"></div>
+      </section>
+
+      <!-- 第 ③ 步：版本对比与上线 -->
+      <section class="card train-step-card" id="trainStepCompare" data-train-step="3" aria-label="第三步 版本对比与上线">
+        <div class="train-step-head">
+          <div class="train-step-title-wrap">
+            <span class="train-step-num">3</span>
+            <div style="min-width:0">
+              <div class="train-step-title-row">
+                <h3>版本对比与上线</h3>
+                <span class="badge muted" id="trainStep3CountBadge">0 条记录</span>
+              </div>
+              <div class="muted train-step-sub" id="trainOnlineSummary">仅列出当前所选模块历史版本，并排对比老卷基线与新卷表现；启用新权重自动保留回退点</div>
+            </div>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn sm hidden" id="btnRollbackSelected" type="button" title="回退当前所选模块至上一版线上权重"><i data-ico="undo" class="ui-ico-xs"></i><span>回退上一版</span></button>
+          </div>
+        </div>
+
+        <div class="train-table-scroll">
+          <table class="train-table" id="trainRunsTable">
+            <thead>
+              <tr>
+                <th>版本与模式</th>
+                <th>样本</th>
+                <th>综合指标</th>
+                <th>防遗忘双验证（老卷 / 新卷）</th>
+                <th class="train-col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody id="trainRunsBody">
+              <tr><td colspan="5" class="muted train-empty-cell">当前模块暂无历史训练记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   </section>
   </div>
@@ -1462,6 +1611,112 @@
   <div class="row" style="justify-content:flex-end;margin-top:10px">
     <button class="btn sm" id="btnCancelStagedSchema" type="button">取消</button>
     <button class="btn primary sm" id="btnSaveStagedSchema" type="button">应用修改</button>
+  </div>
+</dialog>
+
+<!-- 训练库存储与目录管理弹窗 -->
+<dialog id="storageManageModal" class="storage-modal">
+  <div class="between storage-modal-head">
+    <div class="row" style="gap:8px">
+      <h3 class="h-ico" style="margin:0;font-size:16px"><i data-ico="hardDrive"></i><span>存储与目录管理</span></h3>
+      <span class="badge muted" id="storageModalTotalBadge">统计中...</span>
+    </div>
+    <button class="btn xs" id="btnCloseStorageModal" type="button"><i data-ico="x" class="ui-ico-xs"></i><span>关闭</span></button>
+  </div>
+
+  <div class="storage-section">
+    <div class="storage-sec-head">
+      <strong>训练库根目录（data/）</strong>
+      <span class="muted" id="storageDirModeTag">默认项目内目录</span>
+    </div>
+    <div class="storage-dir-row">
+      <input id="storageDirInput" class="input" placeholder="留空表示使用默认项目内 data/ 目录">
+      <button class="btn sm" id="btnPickTrainDbDir" type="button" title="选择本地文件夹"><i data-ico="folder" class="ui-ico-xs"></i><span>选目录</span></button>
+      <button class="btn sm" id="btnOpenTrainDbDir" type="button" title="在文件管理器中打开当前目录"><i data-ico="folderOpen" class="ui-ico-xs"></i><span>打开</span></button>
+      <button class="btn primary sm" id="btnSaveStorageDir" type="button">保存</button>
+      <button class="btn xs ghost" id="btnResetStorageDir" type="button" title="恢复为默认项目内 data/">恢复默认</button>
+    </div>
+    <div class="muted storage-dir-tip">迭代模式下首次回流、切图或训练会自动静默建库，无需手动初始化；改试卷模式严格零写入。</div>
+    <div id="storageDirStatus" class="storage-inline-status hidden"></div>
+  </div>
+
+  <div class="storage-section">
+    <div class="storage-sec-head">
+      <strong>空间占用分布</strong>
+      <button class="btn xs ghost" id="btnRefreshStorage" type="button"><i data-ico="refresh" class="ui-ico-xs"></i><span>重新统计</span></button>
+    </div>
+    <div id="storageFallbackNotice" class="storage-notice hidden"></div>
+    <div class="storage-breakdown-grid">
+      <div class="storage-stat-card">
+        <div class="storage-stat-top">
+          <span class="storage-stat-name"><i data-ico="database" class="ui-ico-xs"></i><span>data/ 训练数据</span></span>
+          <strong id="storageDataSize">--</strong>
+        </div>
+        <div class="muted storage-stat-meta" id="storageDataMeta">等待统计...</div>
+        <div class="storage-task-pills" id="storageDataTasks"></div>
+      </div>
+      <div class="storage-stat-card">
+        <div class="storage-stat-top">
+          <span class="storage-stat-name"><i data-ico="flask" class="ui-ico-xs"></i><span>train/ 训练记录</span></span>
+          <strong id="storageTrainSize">--</strong>
+        </div>
+        <div class="muted storage-stat-meta" id="storageTrainMeta">等待统计...</div>
+      </div>
+      <div class="storage-stat-card">
+        <div class="storage-stat-top">
+          <span class="storage-stat-name"><i data-ico="layers" class="ui-ico-xs"></i><span>models/ 权重资产</span></span>
+          <strong id="storageModelsSize">--</strong>
+        </div>
+        <div class="muted storage-stat-meta" id="storageModelsMeta">等待统计...</div>
+      </div>
+    </div>
+    <div class="storage-protect-strip" id="storageProtectedSummary">
+      <i data-ico="shieldCheck" class="ui-ico-xs"></i>
+      <span>强制保护当前线上权重与上一版回退点，清理绝不误删。</span>
+    </div>
+  </div>
+
+  <div class="storage-section storage-clean-section">
+    <div class="storage-sec-head">
+      <strong>一键安全清理</strong>
+      <span class="muted">仅清理选中的非受保护冗余产物</span>
+    </div>
+    <div class="storage-clean-list">
+      <label class="storage-clean-item">
+        <input type="checkbox" id="chkCleanFailedRuns" checked>
+        <div class="storage-clean-info">
+          <strong>失败 / 中止的训练记录</strong>
+          <span class="muted">清理未成功完成的废弃 train/ 记录目录</span>
+        </div>
+        <span class="storage-clean-meta" id="cleanFailedMeta">0 项 · 0 B</span>
+      </label>
+      <label class="storage-clean-item">
+        <input type="checkbox" id="chkCleanStaleLastPt" checked>
+        <div class="storage-clean-info">
+          <strong>冗余中间权重 last.pt</strong>
+          <span class="muted">保留已部署与最终 best.pt，清理过程残留的 last.pt</span>
+        </div>
+        <span class="storage-clean-meta" id="cleanLastPtMeta">0 项 · 0 B</span>
+      </label>
+      <label class="storage-clean-item">
+        <input type="checkbox" id="chkCleanDupCandidates">
+        <div class="storage-clean-info">
+          <strong>重复候补权重</strong>
+          <span class="muted">清理 models/ 下与受保护权重重复或无引用的旧候补文件</span>
+        </div>
+        <span class="storage-clean-meta" id="cleanDupMeta">0 项 · 0 B</span>
+      </label>
+    </div>
+    <div class="storage-clean-foot">
+      <div class="storage-reclaim-info">
+        <span class="muted">预计可安全释放</span>
+        <strong id="storageReclaimPreview">0 B</strong>
+      </div>
+      <div class="row" style="gap:8px">
+        <span id="storageCleanMsg" class="muted" style="font-size:12px"></span>
+        <button class="btn primary sm" id="btnRunStorageClean" type="button" disabled><i data-ico="trash" class="ui-ico-xs"></i><span>一键安全清理</span></button>
+      </div>
+    </div>
   </div>
 </dialog>
 

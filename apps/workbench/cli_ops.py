@@ -139,7 +139,7 @@ def cmd_capabilities(args, t0: float) -> int:
             {"name": "capture", "safety": "read_only", "args": ["--target workbench|review", "--mode auto|ui|canvas", "--page", "--item", "--view", "--work-mode", "--dialog", "--expand-arch", "--full-page", "--selector", "--crop", "--with-elements", "--som", "--json"], "desc": "后台离屏无遮挡截图并导出交互元素清单（支持只读视图/模式/弹窗覆盖）"},
             {"name": "ui", "safety": "mutating", "args": ["state|focus|navigate|click", "--target workbench|review", "--selector", "--page", "--item", "--view", "--json"], "desc": "查询前台 UI 焦点或向浏览器投送高亮焦点/跳转指令"},
             {"name": "review", "safety": "mutating", "args": ["status|page|set-text|set-choice|delete-box|re-ocr|confirm|nav", "--review-url", "--json"], "desc": "8904 审阅页同构 CRUD 操作（页级锁防竞争冒险并实时推给前端）"},
-            {"name": "train", "safety": "long_task", "args": ["plan|start", "--task m1|m2|m3|m4|choice", "--train-mode finetune|coco_retrain", "--epochs", "--lr", "--freeze", "--patience", "--replay-ratio", "--new-sample-repeat", "--detach", "--json"], "desc": "预览或启动模型双模训练（默认防遗忘微调 + 可选 COCO 全量重训）"},
+            {"name": "train", "safety": "long_task", "args": ["plan|start|storage|clean", "--task m1|m2|m3|m4|choice", "--train-mode finetune|coco_retrain", "--failed-runs", "--stale-last-pt", "--duplicate-candidates", "--run", "--detach", "--json"], "desc": "预览/启动模型双模训练，或统计/一键安全清理训练空间"},
             {"name": "update", "safety": "mutating", "args": ["check|apply", "--no-fetch", "--stash", "--json"], "desc": "检查并一键获取 GitHub 最新版本（Git 快进 / ZIP 安全增量双通道，保护本地数据）"},
         ],
         "agents": agent_providers.detect_all_agents(core.load_config(), deep=False),
@@ -519,6 +519,60 @@ def cmd_train(args, t0: float) -> int:
 
     hub = _hub_url(args)
     action = str(getattr(args, "action", "plan") or "plan").lower()
+
+    if action == "storage":
+        res = None
+        if _hub_alive(hub):
+            ok_h, _, body = _hub_request(hub, "GET", "/api/train/storage", timeout=min(15.0, args.timeout))
+            if ok_h and isinstance(body, dict) and body.get("ok"):
+                res = body
+        if res is None:
+            res = train_bridge.get_training_storage(ROOT)
+        mb = lambda b: f"{(int(b or 0) / (1024 * 1024)):.2f} MB"
+        bd = res.get("breakdown") or {}
+        cl = res.get("cleanable") or {}
+        lines = [
+            f"训练库目录：{res.get('training_db_dir')}（{'自定义' if res.get('is_custom_dir') else '默认'} · 回流{'开启' if res.get('training_db_enabled') else '关闭'}）",
+            f"总占用：{mb(res.get('total_bytes'))}（data {mb((bd.get('data') or {}).get('bytes'))} / train {mb((bd.get('train') or {}).get('bytes'))} / models {mb((bd.get('models') or {}).get('bytes'))}） · 总已审：{res.get('total_reviewed', 0)}",
+            f"可安全回收：{mb(cl.get('total_reclaimable_bytes'))}（失败 run {(cl.get('failed_runs') or {}).get('count', 0)} 个、冗余 last.pt {(cl.get('stale_last_pt') or {}).get('count', 0)} 个、重复/孤立候补 {(cl.get('duplicate_candidates') or {}).get('count', 0)} 个）",
+        ]
+        return _emit_output(args, command="train.storage", ok=True, exit_code=0, data=res, t0=t0, text_lines=lines)
+
+    if action == "clean":
+        clean_all = bool(getattr(args, "clean_all", False))
+        clean_req = {
+            "clean_failed_runs": clean_all or bool(getattr(args, "failed_runs", False)),
+            "clean_stale_last_pt": clean_all or bool(getattr(args, "stale_last_pt", False)),
+            "clean_duplicate_candidates": clean_all or bool(getattr(args, "duplicate_candidates", False)),
+            "run_ids": list(getattr(args, "run_ids", None) or []),
+        }
+        res = None
+        if _hub_alive(hub):
+            ok_h, _, body = _hub_request(hub, "POST", "/api/train/storage/clean", clean_req, timeout=max(20.0, args.timeout))
+            if isinstance(body, dict) and ("deleted_count" in body or "error" in body):
+                res = body
+                if not ok_h:
+                    return _emit_output(args, command="train.clean", ok=False, exit_code=1, data=res, error=str(res.get("error") or "清理失败"), t0=t0)
+        if res is None:
+            try:
+                res = train_bridge.clean_training_storage(
+                    ROOT,
+                    clean_failed_runs=clean_req["clean_failed_runs"],
+                    clean_stale_last_pt=clean_req["clean_stale_last_pt"],
+                    clean_duplicate_candidates=clean_req["clean_duplicate_candidates"],
+                    run_ids=clean_req["run_ids"],
+                )
+            except Exception as exc:
+                return _emit_output(args, command="train.clean", ok=False, exit_code=1, data={}, error=str(exc), t0=t0)
+        freed_mb = (int(res.get("freed_bytes") or 0)) / (1024 * 1024)
+        lines = [
+            f"训练空间清理完成：删除 {res.get('deleted_count', 0)} 项，释放 {freed_mb:.2f} MB（跳过 {len(res.get('skipped') or [])} 项）"
+        ]
+        return _emit_output(args, command="train.clean", ok=bool(res.get("ok")), exit_code=0 if res.get("ok") else 1, data=res, t0=t0, text_lines=lines)
+
+    if not getattr(args, "task", ""):
+        return _emit_output(args, command=f"train.{action}", ok=False, exit_code=2, data={}, error="train plan/start 需要指定 --task (m1/m2/m3/m4/choice)", t0=t0)
+
     payload = {
         "task": args.task,
         "train_mode": getattr(args, "train_mode", "finetune") or "finetune",

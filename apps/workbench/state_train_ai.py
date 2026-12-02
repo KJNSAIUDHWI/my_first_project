@@ -11,6 +11,7 @@ from pathlib import Path
 
 from apps.workbench import agent_providers, capture as capture_mod, core, train_bridge
 from apps.workbench.state_services import HERE, _load_run_log_mod
+from engine.paths import ensure_training_db_layout, resolve_training_db_dir
 
 
 def _opt_int(payload: dict, key: str) -> int | None:
@@ -89,7 +90,15 @@ class WorkbenchTrainAiMixin:
             "skip_dual_eval": bool(payload.get("skip_dual_eval", False)),
         }, ""
 
-    def _build_train_bridge_cmd(self, parsed: dict, run_name: str, eff_device: str, eff_batch: int, eff_imgsz: int) -> list[str]:
+    def _build_train_bridge_cmd(
+        self,
+        parsed: dict,
+        run_name: str,
+        eff_device: str,
+        eff_batch: int,
+        eff_imgsz: int,
+        data_root: Path | None = None,
+    ) -> list[str]:
         cmd = [
             sys.executable, "-B", str(HERE / "train_bridge.py"), "run-train",
             "--task", parsed["task"],
@@ -99,6 +108,8 @@ class WorkbenchTrainAiMixin:
             "--batch", str(eff_batch),
             "--device", eff_device,
         ]
+        if data_root is not None:
+            cmd += ["--data-root", str(data_root)]
         if parsed["epochs"] is not None:
             cmd += ["--epochs", str(parsed["epochs"])]
         if parsed["lr"] is not None:
@@ -138,6 +149,7 @@ class WorkbenchTrainAiMixin:
             return train_bridge.plan_training_preview(
                 parsed["task"],
                 root=self.root,
+                batches_root=self.batches_root,
                 train_mode=parsed["train_mode"],
                 epochs=parsed["epochs"],
                 lr=parsed["lr"],
@@ -203,7 +215,9 @@ class WorkbenchTrainAiMixin:
                 "returncode": None,
             }
 
-        cmd = self._build_train_bridge_cmd(parsed, run_name, eff_device, eff_batch, eff_imgsz)
+        data_root = resolve_training_db_dir(root_dir=self.root, batches_root=self.batches_root)
+        ensure_training_db_layout(data_root, tasks=(task,))
+        cmd = self._build_train_bridge_cmd(parsed, run_name, eff_device, eff_batch, eff_imgsz, data_root=data_root)
 
         def worker():
             run_dir = self.root / "train" / run_name
@@ -361,8 +375,10 @@ class WorkbenchTrainAiMixin:
         from training import vlm_prelabel  # noqa: E402
         limit = max(0, int(payload.get("limit") or 0))
         only_rev = not bool(payload.get("include_unreviewed", False))
+        data_root = resolve_training_db_dir(root_dir=self.root, batches_root=self.batches_root)
         res = vlm_prelabel.prepare_m4_crops_from_m3(
             root=self.root,
+            data_root=data_root,
             limit=limit,
             only_reviewed=only_rev,
         )
@@ -448,13 +464,15 @@ class WorkbenchTrainAiMixin:
 
         def _worker() -> None:
             try:
+                data_root = resolve_training_db_dir(root_dir=self.root, batches_root=self.batches_root)
                 if prepare_m4:
-                    prep = vlm_prelabel.prepare_m4_crops_from_m3(root=self.root, limit=0, only_reviewed=True)
+                    prep = vlm_prelabel.prepare_m4_crops_from_m3(root=self.root, data_root=data_root, limit=0, only_reviewed=True)
                     with self._lock:
                         self.prelabel_job["logs"].append(f"[{core.now_str()}] {prep.get('message') or 'M4 切图完成'}")
                 res = vlm_prelabel.run_prelabel(
                     task,
                     root=self.root,
+                    data_root=data_root,
                     engine=eff_engine,
                     overwrite_pred=overwrite,
                     limit=limit,

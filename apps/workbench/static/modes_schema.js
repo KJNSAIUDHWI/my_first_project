@@ -479,53 +479,15 @@ $('chkMemoryCrops').onchange = async () => {
 };
 
 function renderTrainingDbCard(db) {
-  if (!db || !$('trainDbPathText')) return;
+  if (!db) return;
+  if (typeof renderTrainStorageSummary === 'function') {
+    renderTrainStorageSummary(db);
+    return;
+  }
+  if (!$('trainDbPathText')) return;
   $('trainDbPathText').textContent = `${db.training_db_dir}${db.is_default ? ' （默认项目内 data/）' : ' （自定义路径）'}`;
   if ($('chkTrainDbEnabled')) $('chkTrainDbEnabled').checked = !!db.enabled;
-  const c = db.counts || {};
-  $('trainDbCounts').innerHTML = `
-    <span class="db-stat-pill">M1 版面<b>${c.m1 || 0}</b> 张</span>
-    <span class="db-stat-pill">M2 选择<b>${c.m2 || 0}</b> 张</span>
-    <span class="db-stat-pill">M3 大题<b>${c.m3 || 0}</b> 张</span>
-    <span class="db-stat-pill">M4 小题填空<b>${c.m4 || 0}</b> 张</span>
-    <span class="db-stat-pill">涂卡 CNN<b>${c.choice || 0}</b> 条</span>
-    <span class="db-stat-pill">8904 回流<b>${db.allow_sync_data ? '已开启' : '已关闭'}</b></span>
-  `;
 }
-$('btnOpenTrainDbDir').onclick = async () => {
-  try { await api('/api/training-db/open', { method: 'POST', body: '{}' }); }
-  catch (err) { alert(err.message); }
-};
-$('btnPickTrainDbDir').onclick = async () => {
-  try {
-    let chosen = '';
-    if (window.pywebview?.api?.pick_folder) {
-      const picked = await window.pywebview.api.pick_folder('');
-      if (picked && picked.path) chosen = picked.path;
-    } else {
-      const picked = await api('/api/pick-folder', { method: 'POST', body: '{}' });
-      if (picked && picked.path) chosen = picked.path;
-    }
-    if (chosen) {
-      const res = await api('/api/training-db', { method: 'POST', body: JSON.stringify({ training_db_dir: chosen }) });
-      renderTrainingDbCard(res);
-      showBanner('gui', '已更新本地训练数据库路径：' + chosen);
-    }
-  } catch (err) { alert(err.message); }
-};
-$('btnInitTrainDbDir').onclick = async () => {
-  try {
-    const res = await api('/api/training-db', { method: 'POST', body: JSON.stringify({ ensure_dirs: true }) });
-    renderTrainingDbCard(res);
-    showBanner('gui', '已初始化训练库子目录（m1 / m2 / m3 / m4 / choice）');
-  } catch (err) { alert(err.message); }
-};
-$('chkTrainDbEnabled').onchange = async () => {
-  try {
-    const res = await api('/api/training-db', { method: 'POST', body: JSON.stringify({ training_db_enabled: $('chkTrainDbEnabled').checked }) });
-    renderTrainingDbCard(res);
-  } catch (err) { alert(err.message); }
-};
 
 refreshOverview().then(async () => {
   await applyMirrorUiStateIfNeeded();

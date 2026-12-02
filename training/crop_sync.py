@@ -20,7 +20,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from engine.paths import ROOT  # noqa: E402
+from engine.paths import ROOT, ensure_training_db_layout, resolve_training_db_dir  # noqa: E402
 from training import box_log  # noqa: E402
 from training.vlm_box_infer import pad_thin_crop_bounds  # noqa: E402
 
@@ -71,25 +71,11 @@ def _write_review_event(data_dir: Path, stage: str, stem: str, boxes: list[list[
     ev = {"e": "review", "boxes": boxes}
     if reviewer:
         ev["reviewer"] = reviewer
-    default_data = (ROOT / "data").resolve()
     target_data = data_dir.resolve()
-    if target_data == default_data:
-        with box_log.LOCK:
-            res = box_log.append_event(stage, stem, ev)
-            box_log.sync_progress(stage, stem)
-            return res
-    # 兼容调用方在测试中 mock 了 box_log.m_dir，或显式传入独立 data_root
-    old_m_dir, old_m_prog = box_log.m_dir, box_log.m_progress
     with box_log.LOCK:
-        try:
-            box_log.m_dir = lambda m, _d=target_data: _d / m
-            box_log.m_progress = lambda m, _d=target_data: _d / m / "progress.csv"
-            res = box_log.append_event(stage, stem, ev)
-            box_log.sync_progress(stage, stem)
-            return res
-        finally:
-            box_log.m_dir = old_m_dir
-            box_log.m_progress = old_m_prog
+        res = box_log.append_event(stage, stem, ev, data_root=target_data)
+        box_log.sync_progress(stage, stem, data_root=target_data)
+        return res
 
 
 def sync_page_to_training_data(
@@ -112,15 +98,16 @@ def sync_page_to_training_data(
     if not src_img.is_file():
         return {"synced": False, "reason": "未找到工作图，跳过同步"}
 
-    base_data = Path(data_root) if data_root is not None else (Path(root_dir) / "data")
+    base_data = resolve_training_db_dir(override=data_root, root_dir=root_dir)
     created_dirs: list[str] = []
 
     def _ensure_stage_dirs(stage_name: str) -> tuple[Path, Path]:
         img_dir = base_data / stage_name / "images"
         lg_dir = base_data / stage_name / "log"
-        for d in (img_dir, lg_dir):
-            if not d.is_dir():
-                d.mkdir(parents=True, exist_ok=True)
+        missing = [d for d in (img_dir, lg_dir) if not d.is_dir()]
+        if missing:
+            ensure_training_db_layout(base_data, tasks=(stage_name,))
+            for d in missing:
                 try:
                     created_dirs.append(str(d.relative_to(root_dir)).replace("\\", "/"))
                 except ValueError:

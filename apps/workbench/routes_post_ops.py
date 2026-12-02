@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from apps.workbench import agent_providers, core, train_bridge, updater
+from engine.paths import ensure_training_db_layout, resolve_training_db_dir
 
 
 def handle_post_ops(self, state, path: str, body: dict) -> bool:
@@ -175,6 +176,70 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
             )
             state.bus.publish({"source": "gui", "step": "train", "status": "done", "message": res["message"]})
             self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/storage/clean":
+        try:
+            raw_rids = body.get("run_ids")
+            if raw_rids is not None and not isinstance(raw_rids, list):
+                self._send_json(400, {"ok": False, "error": "run_ids 必须是数组"})
+                return True
+            tj = state.train_job_snapshot()
+            active_runs = {tj["run"]} if (tj.get("running") and tj.get("run")) else set()
+            res = train_bridge.clean_training_storage(
+                state.root,
+                state.batches_root,
+                clean_failed_runs=bool(body.get("clean_failed_runs", False)),
+                clean_stale_last_pt=bool(body.get("clean_stale_last_pt", False)),
+                clean_duplicate_candidates=bool(body.get("clean_duplicate_candidates", False)),
+                run_ids=raw_rids,
+                active_run_ids=active_runs,
+            )
+            if res.get("deleted_count"):
+                freed_mb = res["freed_bytes"] / (1024 * 1024)
+                state.bus.publish({
+                    "source": "gui",
+                    "step": "train",
+                    "status": "done",
+                    "message": f"训练空间安全清理完成：删除 {res['deleted_count']} 项，释放 {freed_mb:.2f} MB",
+                })
+            self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/config":
+        try:
+            patch = {}
+            if "training_db_dir" in body:
+                patch["training_db_dir"] = str(body["training_db_dir"] or "").strip()
+            if "training_db_enabled" in body:
+                patch["training_db_enabled"] = bool(body["training_db_enabled"])
+            if patch:
+                core.save_config(patch, state.batches_root)
+            st = core.get_training_db_status(state.root, state.batches_root)
+            # 严格遵守改卷模式 0 创建约束：仅在迭代模式且启用回流时，保存目录/显式建库才静默原子初始化子目录
+            if (
+                st.get("work_mode") == "iteration"
+                and st.get("enabled")
+                and ("training_db_dir" in patch or bool(body.get("ensure_dirs")))
+            ):
+                ensure_training_db_layout(
+                    resolve_training_db_dir(root_dir=state.root, batches_root=state.batches_root),
+                )
+                st = core.get_training_db_status(state.root, state.batches_root)
+            tj = state.train_job_snapshot()
+            active_runs = {tj["run"]} if (tj.get("running") and tj.get("run")) else set()
+            storage = train_bridge.get_training_storage(state.root, state.batches_root, active_run_ids=active_runs)
+            self._send_json(200, {
+                "ok": True,
+                **st,
+                "is_custom_dir": not bool(st.get("is_default")),
+                "training_db_enabled": bool(st.get("enabled", True)),
+                "storage": storage,
+            })
         except Exception as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
         return True

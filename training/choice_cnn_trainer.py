@@ -28,7 +28,7 @@ import torch.nn.functional as F
 ROOT_DIR = str(Path(__file__).resolve().parents[1])
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
-from engine.paths import DATA, MODELS, TRAIN  # noqa: E402
+from engine.paths import DATA, MODELS, TRAIN, resolve_training_db_dir  # noqa: E402
 from training.cnn_dataset import load_frozen  # noqa: E402
 from training.records import write_json, read_json  # noqa: E402
 from training.cnn_helpers import initialize, guard, metrics  # noqa: E402

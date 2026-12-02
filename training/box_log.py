@@ -24,7 +24,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from engine.paths import m_dir, m_progress, ROOT
+from engine.paths import m_dir, m_progress, resolve_training_db_dir, ROOT
 
 VERSION = 2
 LOCK = threading.RLock()
@@ -45,16 +45,24 @@ OLD_EVENTS = {'pred': '预标注', 'review': '审核', 'special': '特殊',
 NEW_EVENTS = {v: k for k, v in OLD_EVENTS.items() if k != 'migrate'}
 
 
-def log_dir(m):
-    return m_dir(m) / "log"
+def _task_dir(m, data_root=None):
+    return (Path(data_root) / m) if data_root is not None else m_dir(m)
 
 
-def log_path(m, stem):
-    return log_dir(m) / (stem + ".log")
+def _progress_path(m, data_root=None):
+    return (Path(data_root) / m / "progress.csv") if data_root is not None else m_progress(m)
 
 
-def old_log_path(m, stem):
-    return log_dir(m) / (stem + ".jsonl")
+def log_dir(m, data_root=None):
+    return _task_dir(m, data_root=data_root) / "log"
+
+
+def log_path(m, stem, data_root=None):
+    return log_dir(m, data_root=data_root) / (stem + ".log")
+
+
+def old_log_path(m, stem, data_root=None):
+    return log_dir(m, data_root=data_root) / (stem + ".jsonl")
 
 
 def _now():
@@ -66,12 +74,12 @@ def _read_lines(path):
     return read_strict(path)
 
 
-def read_events(m, stem):
+def read_events(m, stem, data_root=None):
     """读当前日志；还没升级的旧 .jsonl 原样返回，升级由首次写入完成。"""
-    p = log_path(m, stem)
+    p = log_path(m, stem, data_root=data_root)
     if p.exists():
         return _read_lines(p)
-    return _read_lines(old_log_path(m, stem))
+    return _read_lines(old_log_path(m, stem, data_root=data_root))
 
 
 def _class_name(m, cid):
@@ -298,21 +306,22 @@ def _upgrade_events(m, events):
     return out
 
 
-def append_event(m, stem, event):
+def append_event(m, stem, event, data_root=None):
     """追加一条事件，返回实际写入的中文事件；无变化时不重复记账，返回 None。"""
     kind = event.get("e") or event.get("事件")
     kind = NEW_EVENTS.get(kind, kind)
     with LOCK:
-        p = log_path(m, stem)
-        old = old_log_path(m, stem)
-        os.makedirs(log_dir(m), exist_ok=True)
+        p = log_path(m, stem, data_root=data_root)
+        old = old_log_path(m, stem, data_root=data_root)
+        ld = log_dir(m, data_root=data_root)
+        os.makedirs(ld, exist_ok=True)
         if not p.exists() and old.exists():
             events = _upgrade_events(m, _read_lines(old))
             with open(p, "w", encoding="utf-8-sig", newline="\n") as f:
                 for e in events:
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
         else:
-            events = read_events(m, stem)
+            events = read_events(m, stem, data_root=data_root)
         st = project(events, m)
         ev = {"时间": _now(), "事件": OLD_EVENTS.get(kind, kind)}
         if kind == 'pred':
@@ -379,7 +388,7 @@ def append_event(m, stem, event):
             ev["说明"] = event.get("说明", "从旧格式转换，原值未改")
         else:
             ev.update({k: v for k, v in event.items() if k not in ('e', 't', 'v')})
-        os.makedirs(log_dir(m), exist_ok=True)
+        os.makedirs(ld, exist_ok=True)
         new = not p.exists() or p.stat().st_size == 0
         with open(p, "a", encoding="utf-8-sig" if new else "utf-8", newline="\n") as f:
             f.write(json.dumps(ev, ensure_ascii=False) + "\n")
@@ -445,16 +454,20 @@ def project(events, m=None):
     return st
 
 
-def load_state(m, stem):
-    return project(read_events(m, stem), m)
+def load_state(m, stem, data_root=None):
+    return project(read_events(m, stem, data_root=data_root), m)
 
 
 def load_state_at(data_root, m, stem):
     """从指定 data 根目录读取某图投影状态（兼容测试临时库与自定义训练库）。"""
-    lp = Path(data_root) / m / "log" / f"{stem}.log"
-    if not lp.is_file():
-        return project([], m)
-    return project(_read_lines(lp), m)
+    base = Path(data_root) if data_root is not None else resolve_training_db_dir()
+    lp = base / m / "log" / f"{stem}.log"
+    if lp.is_file():
+        return project(_read_lines(lp), m)
+    old_lp = base / m / "log" / f"{stem}.jsonl"
+    if old_lp.is_file():
+        return project(_read_lines(old_lp), m)
+    return project([], m)
 
 
 def diff_boxes(old, new, iou_thr=0.3, eps=0.001):
@@ -466,9 +479,9 @@ def diff_boxes(old, new, iou_thr=0.3, eps=0.001):
     return moved, added, deleted
 
 
-def edit_stats(m, stem, evs=None):
+def edit_stats(m, stem, evs=None, data_root=None):
     """相对最后一次预标注，人工改了多少：调整 / 新增 / 删除。"""
-    evs = read_events(m, stem) if evs is None else evs
+    evs = read_events(m, stem, data_root=data_root) if evs is None else evs
     base = _last_pred_boxes(evs)
     cur = project(evs, m)["boxes"]
     moved, added, deleted = diff_boxes(base, cur)
@@ -476,18 +489,19 @@ def edit_stats(m, stem, evs=None):
             "total": moved + added + deleted}
 
 
-def has_events(m, stem):
-    return log_path(m, stem).exists() or old_log_path(m, stem).exists()
+def has_events(m, stem, data_root=None):
+    return log_path(m, stem, data_root=data_root).exists() or old_log_path(m, stem, data_root=data_root).exists()
 
 
-def migrate_log(m, stem):
+def migrate_log(m, stem, data_root=None):
     """把旧 .jsonl 转成中文 .log；已有 .log 或旧文件不存在时返回 None。"""
-    p, old = log_path(m, stem), old_log_path(m, stem)
+    p = log_path(m, stem, data_root=data_root)
+    old = old_log_path(m, stem, data_root=data_root)
     if p.exists() or not old.exists():
         return None
     with LOCK:
         evs = _upgrade_events(m, _read_lines(old))
-        os.makedirs(log_dir(m), exist_ok=True)
+        os.makedirs(log_dir(m, data_root=data_root), exist_ok=True)
         with open(p, "w", encoding="utf-8-sig", newline="\n") as f:
             for e in evs:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
@@ -514,15 +528,16 @@ def _progress_row(stem, st):
             "note": st["note"], "pred_source": st.get("pred_source", "")}
 
 
-def rebuild_progress(m):
+def rebuild_progress(m, data_root=None):
     by = {}
-    paths = glob.glob(str(log_dir(m) / "*.log")) + glob.glob(str(log_dir(m) / "*.jsonl"))
+    ld = log_dir(m, data_root=data_root)
+    paths = glob.glob(str(ld / "*.log")) + glob.glob(str(ld / "*.jsonl"))
     for p in paths:
         stem = os.path.splitext(os.path.basename(p))[0]
         if stem in by and p.lower().endswith(".jsonl"):
             continue
-        by[stem] = _progress_row(stem, project(read_events(m, stem), m))
-    p = m_progress(m)
+        by[stem] = _progress_row(stem, project(read_events(m, stem, data_root=data_root), m))
+    p = _progress_path(m, data_root=data_root)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=PROGRESS_FIELDS)
@@ -532,17 +547,17 @@ def rebuild_progress(m):
     return by
 
 
-def sync_progress(m, stem):
-    st = load_state(m, stem)
-    by = read_progress(m)
+def sync_progress(m, stem, data_root=None):
+    st = load_state(m, stem, data_root=data_root)
+    by = read_progress(m, data_root=data_root)
     by[stem] = _progress_row(stem, st)
-    write_progress(m, by)
+    write_progress(m, by, data_root=data_root)
     return by[stem]
 
 
-def read_progress(m):
+def read_progress(m, data_root=None):
     by = {}
-    p = m_progress(m)
+    p = _progress_path(m, data_root=data_root)
     if os.path.exists(p):
         with open(p, encoding="utf-8-sig", errors="replace", newline="") as f:
             for r in csv.DictReader(f):
@@ -552,8 +567,8 @@ def read_progress(m):
     return by
 
 
-def write_progress(m, by):
-    p = str(m_progress(m))
+def write_progress(m, by, data_root=None):
+    p = str(_progress_path(m, data_root=data_root))
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8-sig", newline="") as f:

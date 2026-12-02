@@ -29,8 +29,18 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image  # noqa: E402
 from engine import model_registry  # noqa: E402
-from engine.paths import DATA, MODELS, TRAIN, pretrained  # noqa: E402
+from engine.paths import (  # noqa: E402
+    DATA,
+    MODELS,
+    TRAIN,
+    ensure_training_db_layout,
+    get_training_db_config,
+    pretrained,
+    resolve_training_db_dir,
+)
 from training import box_log as events, cnn_dataset as cnn_data, row_log, split_plan as fixed_dataset  # noqa: E402
+
+_DEFAULT_DATA_DIR = Path(DATA).resolve()
 from training.records import (  # noqa: E402
     now as now_iso,
     read_csv,
@@ -180,12 +190,29 @@ def _normalize_box(box: list[float], w: float, h: float) -> tuple[float, float, 
     return round(cx, 6), round(cy, 6), round(bw, 6), round(bh, 6)
 
 
+def _effective_data_root(
+    root: Path | None = None,
+    *,
+    data_root: Path | str | None = None,
+    batches_root: Path | None = None,
+) -> Path:
+    """统一解析训练库目录：显式 data_root > 兼容测试 patch 的 DATA > config.json[workbench][training_db_dir] > <root>/data。"""
+    eff_root = Path(root) if root is not None else Path(ROOT)
+    if data_root is not None and str(data_root).strip():
+        return resolve_training_db_dir(override=data_root, root_dir=eff_root, batches_root=batches_root)
+    if Path(DATA).resolve() != _DEFAULT_DATA_DIR:
+        return Path(DATA).resolve()
+    return resolve_training_db_dir(root_dir=eff_root, batches_root=batches_root)
+
+
 def sync_batch_to_training_data(
     root: Path = ROOT,
     batches_root: Path | None = None,
     batch_id: str | None = None,
+    *,
+    data_root: Path | str | None = None,
 ) -> dict:
-    """将当前批次中已确认审阅的页面框（M1/M2/M3）无损同步到 data/<task>/ 供微调训练。"""
+    """将当前批次中已确认审阅的页面框（M1/M2/M3）无损同步到训练数据库供微调训练。"""
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
     import core as wb_core
@@ -204,9 +231,8 @@ def sync_batch_to_training_data(
     fb_items = fb.get("items") or {}
     pages = results.get("pages") or []
 
-    for task in YOLO_TASKS:
-        (root / "data" / task / "images").mkdir(parents=True, exist_ok=True)
-        (root / "data" / task / "log").mkdir(parents=True, exist_ok=True)
+    eff_data = _effective_data_root(root, data_root=data_root, batches_root=b_root)
+    ensure_training_db_layout(eff_data, tasks=YOLO_TASKS)
 
     from training.crop_sync import sync_page_to_training_data  # noqa: E402
 
@@ -234,7 +260,7 @@ def sync_batch_to_training_data(
             stem,
             boxes,
             reviewer=reviewer,
-            data_root=root / "data",
+            data_root=eff_data,
             root_dir=root,
             only_verified=True,
             sync_empty_zones=True,
@@ -250,6 +276,7 @@ def sync_batch_to_training_data(
     return {
         "ok": True,
         "batch_id": active["batch_id"],
+        "training_db_dir": str(eff_data),
         **counts,
         "message": (
             f"已从批次 {active['batch_id']} 同步 {counts['pages_confirmed']} 页已确认审阅结果"
@@ -308,8 +335,15 @@ def _latest_prior_snapshot_names(train_root: Path, task: str, exclude_run_name: 
         return set()
 
 
-def _count_reviewed_yolo(root: Path, task: str) -> dict:
-    base = root / "data" / task
+def _count_reviewed_yolo(
+    root: Path,
+    task: str,
+    *,
+    data_root: Path | None = None,
+    batches_root: Path | None = None,
+) -> dict:
+    eff_data = _effective_data_root(root, data_root=data_root, batches_root=batches_root)
+    base = eff_data / task
     img_dir = base / "images"
     empty = {
         "total_images": 0, "reviewed": 0, "pending": 0,
@@ -332,8 +366,8 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
     log_dir = base / "log"
     def _tally_state(stem_name: str):
         nonlocal api_pending, yolo_pending, unboxed, special
-        if (log_dir / f"{stem_name}.log").is_file():
-            st = events.load_state_at(root / "data", task, stem_name)
+        if (log_dir / f"{stem_name}.log").is_file() or (log_dir / f"{stem_name}.jsonl").is_file():
+            st = events.load_state_at(eff_data, task, stem_name)
             if st.get("special"):
                 special += 1
             elif st.get("reviewed"):
@@ -378,12 +412,12 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
             unboxed = len(imgs)
 
     reviewed = len(reviewed_stems)
-    plan = fixed_dataset.read_plan_at(root / "data", task) or {}
+    plan = fixed_dataset.read_plan_at(eff_data, task) or {}
     if plan:
         old_reviewed = sum(1 for s in reviewed_stems if s in plan and plan[s].get("split") in ("train", "val"))
         new_reviewed = max(0, reviewed - old_reviewed)
     else:
-        bval = load_baseline_val_names(task, data_root=root / "data", root_dir=root)
+        bval = load_baseline_val_names(task, data_root=eff_data, root_dir=root)
         old_reviewed = sum(1 for s in reviewed_stems if s in bval) if bval else 0
         new_reviewed = max(0, reviewed - old_reviewed)
 
@@ -399,6 +433,102 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
         "ready": reviewed >= 2,
         "old_reviewed": old_reviewed,
         "new_reviewed": new_reviewed,
+    }
+
+
+def _count_choice_logs_fast(log_dir: Path) -> int:
+    """快速统计 choice 单个 log 目录已审数量（<=1500 精确读取，>1500 抽样估算，纯只读）。"""
+    if not log_dir.is_dir():
+        return 0
+    try:
+        entries = [e for e in os.scandir(log_dir) if e.is_file(follow_symlinks=False) and e.name.endswith(".log")]
+    except OSError:
+        return 0
+    if not entries:
+        return 0
+
+    def _is_reviewed_tail(path_str: str) -> bool:
+        try:
+            with open(path_str, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                sz = fh.tell()
+                fh.seek(max(0, sz - 512))
+                tail = fh.read().decode("utf-8", errors="ignore")
+            return ("审核" in tail) or ("确认" in tail)
+        except OSError:
+            return False
+
+    if len(entries) <= 1500:
+        return sum(1 for e in entries if _is_reviewed_tail(e.path))
+    step = max(1, len(entries) // 80)
+    sample = entries[::step][:80]
+    hit = sum(1 for e in sample if _is_reviewed_tail(e.path))
+    return round(len(entries) * (hit / len(sample))) if sample else 0
+
+
+def _count_choice_reviewed(data_root: Path) -> dict:
+    """只读统计指定训练库 data_root/choice 的样本总数与已审数（含合法 increments，绝不创建目录）。"""
+    base = Path(data_root) / "choice"
+    empty = {"total_images": 0, "reviewed": 0, "pending": 0, "ready": False, "available": False}
+    if not base.is_dir():
+        return empty
+
+    total = 0
+    reviewed = 0
+    bases_to_scan: list[Path] = [base]
+    inc_root = base / "increments"
+    if inc_root.is_dir():
+        try:
+            for sub in sorted(inc_root.iterdir()):
+                if not sub.is_dir():
+                    continue
+                meta = _read_dict(sub / "batch.json")
+                if meta.get("task") == "choice" and meta.get("complete") and meta.get("enabled") is not False:
+                    bases_to_scan.append(sub)
+        except OSError:
+            pass
+
+    found_manifest = False
+    for b in bases_to_scan:
+        manifest_p = b / "manifest.csv"
+        if manifest_p.is_file():
+            found_manifest = True
+            try:
+                with manifest_p.open("r", encoding="utf-8-sig", newline="") as fh:
+                    t_cnt = max(0, sum(1 for _ in fh) - 1)
+            except OSError:
+                t_cnt = 0
+            r_cnt = _count_choice_logs_fast(b / "log")
+            total += t_cnt
+            reviewed += min(r_cnt, t_cnt) if t_cnt > 0 else r_cnt
+
+    if not found_manifest:
+        labels_p = base / "labels.csv"
+        if labels_p.is_file():
+            try:
+                with labels_p.open("r", encoding="utf-8-sig", newline="") as fh:
+                    total = max(0, sum(1 for _ in fh) - 1)
+            except OSError:
+                total = 0
+            reviewed = min(_count_choice_logs_fast(base / "log"), total)
+        else:
+            img_dir = base / "images"
+            if img_dir.is_dir():
+                try:
+                    total = sum(
+                        1 for e in os.scandir(img_dir)
+                        if e.is_file(follow_symlinks=False) and e.name.lower().endswith((".png", ".jpg", ".jpeg"))
+                    )
+                except OSError:
+                    total = 0
+                reviewed = min(_count_choice_logs_fast(base / "log"), total)
+
+    return {
+        "total_images": total,
+        "reviewed": min(reviewed, total) if total > 0 else reviewed,
+        "pending": max(0, total - reviewed),
+        "ready": reviewed >= 50,
+        "available": total > 0,
     }
 
 
@@ -434,8 +564,8 @@ def create_yolo_workbench_snapshot(
     if task not in YOLO_TASKS:
         raise ValueError(f"不支持的 YOLO 任务：{task}")
     eff_mode = normalize_train_mode(train_mode)
-    eff_data_root = Path(data_root) if data_root is not None else Path(DATA)
     eff_root = Path(root_dir) if root_dir is not None else Path(ROOT)
+    eff_data_root = _effective_data_root(eff_root, data_root=data_root)
     img_dir = eff_data_root / task / "images"
     if not img_dir.is_dir():
         raise ValueError(f"未找到训练图片目录：{img_dir}，请先完成标注或同步已审页面")
@@ -456,13 +586,11 @@ def create_yolo_workbench_snapshot(
     if explicit_new is None and not plan:
         prior_names = _latest_prior_snapshot_names(Path(run_dir).resolve().parent, task, exclude_run_name=Path(run_dir).name)
 
-    use_direct_log = data_root is not None
-
     candidates = []
     skipped_invalid = []
     for img_path in sorted(img_dir.glob("*.jpg")):
         stem = img_path.stem
-        st = events.load_state_at(eff_data_root, task, stem) if use_direct_log else events.load_state(task, stem)
+        st = events.load_state_at(eff_data_root, task, stem)
         if not st.get("reviewed") or st.get("special"):
             continue
         row_plan = plan.get(stem)
@@ -601,10 +729,109 @@ def create_yolo_workbench_snapshot(
         raise
 
 
-def create_choice_workbench_snapshot(run_dir: Path) -> dict:
-    """为选择题涂卡 CNN 创建独立快照。"""
+def _collect_choice_rows_at(data_root: Path) -> list[dict]:
+    """从自定义训练库 data_root/choice 收集已审核涂卡样本（兼容自定义路径位于仓库外场景）。"""
+    eff_data = Path(data_root).resolve()
+    plans = [fixed_dataset.read_plan_at(eff_data, name) or {} for name in ("m2", "m1")]
+
+    def _parent_id(stem: str) -> tuple[str, str]:
+        parent = _parent_group(stem)
+        for plan in plans:
+            if stem in plan or parent in plan:
+                row = plan.get(stem, plan.get(parent))
+                return row["split"], row.get("group") or parent
+        return _deterministic_split(parent), parent
+
+    bases: list[tuple[Path, bool]] = [(eff_data / "choice", False)]
+    inc_root = eff_data / "choice" / "increments"
+    if inc_root.is_dir():
+        for sub in sorted(inc_root.iterdir()):
+            if not sub.is_dir():
+                continue
+            meta = read_json(sub / "batch.json", {}) or {}
+            if meta.get("task") != "choice" or not meta.get("complete"):
+                continue
+            if meta.get("enabled") is False:
+                continue
+            bases.append((sub, True))
+
+    out: list[dict] = []
+    for base, incremental in bases:
+        manifest_p = base / "manifest.csv"
+        if not manifest_p.is_file():
+            continue
+        manifest: dict[str, list[dict]] = {}
+        for r in read_csv(manifest_p):
+            manifest.setdefault(r["stem"], []).append(r)
+        for stem, rows in manifest.items():
+            for r in rows:
+                file_name = "%s_%03d.png" % (stem, int(r["row"]))
+                st = row_log.choice_state(row_log.read(base, file_name[:-4]))
+                if not st["reviewed"]:
+                    continue
+                weight = 1.0
+                if st["special"]:
+                    action = st["decision"]
+                    kind = cnn_data.special_kind(st["note"])
+                    if not action or action in ("排除", "暂缓"):
+                        continue
+                    if action != "纳入" or kind in ("illegible", "unknown"):
+                        continue
+                    weight = float(st["weight"] or 0)
+                    if not math.isfinite(weight) or weight <= 0 or st["status"] != "已确认":
+                        continue
+                answer = st["answer"]
+                if any(c not in "ABCDEF" for c in answer):
+                    continue
+                p = (base / "images" / file_name).resolve()
+                if not p.is_file():
+                    continue
+                split, group = _parent_id(stem)
+                if incremental and split != "train":
+                    continue
+                if split not in ("train", "val"):
+                    continue
+                out.append({
+                    "source": str(p),
+                    "file": file_name,
+                    "stem": stem,
+                    "answer": answer,
+                    "weight": weight,
+                    "split": split,
+                    "group": group,
+                })
+    if not any(r["split"] == "train" for r in out) or not any(r["split"] == "val" for r in out):
+        raise ValueError("涂卡训练和验证集均需非空")
+    return out
+
+
+def create_choice_workbench_snapshot(
+    run_dir: Path,
+    *,
+    data_root: Path | None = None,
+    root_dir: Path | None = None,
+) -> dict:
+    """为选择题涂卡 CNN 创建独立快照（支持默认库与自定义 training_db_dir）。"""
     output = run_dir / "dataset_snapshot"
-    rows = cnn_data.freeze("choice", output, allow_inferred=False)
+    eff_root = Path(root_dir) if root_dir is not None else Path(ROOT)
+    eff_data = _effective_data_root(eff_root, data_root=data_root)
+    if eff_data == Path(cnn_data.DATA).resolve() and eff_root.resolve() == Path(cnn_data.ROOT).resolve():
+        rows = cnn_data.freeze("choice", output, allow_inferred=False)
+    else:
+        if output.exists():
+            raise FileExistsError(str(output))
+        rows = _collect_choice_rows_at(eff_data)
+        for r in rows:
+            with Image.open(r["source"]) as image:
+                image.verify()
+        output.mkdir(parents=True)
+        write_json(output / "selection.json", {
+            "task": "choice",
+            "subject": None,
+            "allow_inferred": False,
+            "inferred_excluded": [],
+            "items": rows,
+        })
     counts = Counter(r["split"] for r in rows)
     if len(rows) < 50:
         raise ValueError(f"涂卡已审样本不足（当前 {len(rows)} 条，至少需要 50 条）")
@@ -672,6 +899,8 @@ def plan_training_preview(
     task: str,
     *,
     root: Path | None = None,
+    batches_root: Path | None = None,
+    data_root: Path | None = None,
     train_mode: str = DEFAULT_TRAIN_MODE,
     epochs: int | None = None,
     lr: float | None = None,
@@ -693,6 +922,7 @@ def plan_training_preview(
     if task not in ALL_TASKS:
         raise ValueError(f"不支持的训练模块：{task}")
     eff_root = Path(root) if root is not None else ROOT
+    eff_data = _effective_data_root(eff_root, data_root=data_root, batches_root=batches_root)
     meta = TASK_META[task]
     hw = detect_hardware()
     eff_device = str(device or hw["default_device"]).strip()
@@ -708,6 +938,7 @@ def plan_training_preview(
         if mode != "finetune":
             raise ValueError(f"不支持的训练模式：{train_mode}")
         cur_w, _ = _resolve_task_weights(task, root=eff_root)
+        choice_ds = _count_choice_reviewed(eff_data)
         eff_epochs = int(epochs or meta["default_epochs"])
         eff_lr = float(lr or meta["default_lr"])
         strategy = {
@@ -728,15 +959,16 @@ def plan_training_preview(
         return {
             "ok": True,
             "task": task,
+            "dataset": choice_ds,
             "strategy": strategy,
             "effective_device": eff_device,
             "effective_batch": eff_batch,
             "effective_imgsz": 0,
-            "recommendation": recommend_training_strategy(task, 0, bool(cur_w and cur_w.is_file())),
+            "recommendation": recommend_training_strategy(task, choice_ds["reviewed"], bool(cur_w and cur_w.is_file())),
         }
 
     eff_mode = normalize_train_mode(train_mode)
-    ds = _count_reviewed_yolo(eff_root, task)
+    ds = _count_reviewed_yolo(eff_root, task, data_root=eff_data)
     cur_w, pre_w = _resolve_task_weights(task, root=eff_root)
     est_old_train = int(round(ds["old_reviewed"] * 0.85))
     est_new_train = max(0, int(round(ds["new_reviewed"] * 0.85)))
@@ -807,6 +1039,9 @@ def run_supervised_training(
     new_sample_repeat: int | None = None,
     new_names: list[str] | set[str] | None = None,
     skip_dual_eval: bool = False,
+    data_root: Path | str | None = None,
+    root: Path | None = None,
+    batches_root: Path | None = None,
 ) -> dict:
     """一键执行：创建独立快照 → 双模策略解析（含回放/防遗忘/冷启动回退）→ 受监督防 NaN 训练 → 双验证集评估与留档。"""
     if task not in ALL_TASKS:
@@ -820,16 +1055,19 @@ def run_supervised_training(
         if eff_requested_mode != "finetune":
             raise ValueError(f"不支持的训练模式：{train_mode}")
 
+    eff_root = Path(root) if root is not None else Path(ROOT)
+    eff_train_root = Path(TRAIN) if (root is None or eff_root.resolve() == Path(ROOT).resolve()) else (eff_root / "train")
+    eff_data_root = _effective_data_root(eff_root, data_root=data_root, batches_root=batches_root)
+
     meta = TASK_META[task]
     hw = detect_hardware()
     clean_purpose = _sanitize_purpose(purpose)
     name = run_name or f"{task}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{clean_purpose}"
-    run_dir = (TRAIN / name).resolve()
-    if run_dir.parent != TRAIN.resolve():
+    run_dir = (eff_train_root / name).resolve()
+    if run_dir.parent != eff_train_root.resolve():
         raise ValueError("run 必须位于 train/ 下一级目录")
-    run_dir.mkdir(parents=True, exist_ok=True)
 
-    cur_weight, pre_weight = _resolve_task_weights(task)
+    cur_weight, pre_weight = _resolve_task_weights(task, root=eff_root if root is not None else None)
     if task in YOLO_TASKS:
         if eff_requested_mode == "coco_retrain":
             if not pre_weight or not pre_weight.is_file():
@@ -841,11 +1079,17 @@ def run_supervised_training(
         if cur_weight is None:
             raise FileNotFoundError("未找到涂卡 CNN 当前权重，请先在「运行环境」解压模型权重后再微调")
 
+    ensure_training_db_layout(eff_data_root, tasks=(task,))
+    run_dir.mkdir(parents=True, exist_ok=True)
+
     print(f"[工作台训练] 开始准备 {meta['name']} 独立快照：{name}", flush=True)
     if task in YOLO_TASKS:
         audit = create_yolo_workbench_snapshot(
             task,
             run_dir,
+            data_root=eff_data_root,
+            root_dir=eff_root,
+            train_root=eff_train_root,
             train_mode=eff_requested_mode,
             current_weight=cur_weight,
             pretrained_weight=pre_weight,
@@ -865,7 +1109,7 @@ def run_supervised_training(
         )
         strategy = audit["strategy"]
     else:
-        audit = create_choice_workbench_snapshot(run_dir)
+        audit = create_choice_workbench_snapshot(run_dir, data_root=eff_data_root, root_dir=eff_root)
         strategy = {
             "task": "choice",
             "requested_train_mode": "finetune",
@@ -992,12 +1236,19 @@ def _read_dict(path: Path) -> dict:
         return {}
 
 
-def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
-    """列出 train/ 下最近的训练记录，附带双验证指标、训练策略元数据、部署状态和可否一键启用。"""
-    train_root = root / "train"
+def list_training_runs(
+    root: Path = ROOT,
+    limit: int = 25,
+    *,
+    active_run_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> list[dict]:
+    """列出 train/ 下最近的训练记录，附带双验证指标、训练策略元数据、部署状态、受保护状态和可否一键启用。"""
+    train_root = Path(root) / "train"
     if not train_root.is_dir():
         return []
-    cur_map = _read_dict(root / "models" / "current.json")
+    active_set = {str(x).strip() for x in (active_run_ids or ()) if str(x).strip()}
+    cur_map = _read_dict(Path(root) / "models" / "current.json")
+    prev_map = _read_dict(Path(root) / "models" / "current.prev.json")
     runs = []
     for p in sorted(train_root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
         if not p.is_dir() or p.name.startswith("."):
@@ -1016,15 +1267,25 @@ def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
         candidate = raw_cand if isinstance(raw_cand, dict) else _read_dict(p / "candidate.json")
         cand_path = candidate.get("path") or ""
         cand_sha = candidate.get("sha256") or ""
-        cur_row = cur_map.get(task) or {}
-        is_deployed = bool(cand_sha and cur_row.get("sha256") == cand_sha)
+        cur_row = cur_map.get(task) if isinstance(cur_map.get(task), dict) else {}
+        prev_row = prev_map.get(task) if isinstance(prev_map.get(task), dict) else {}
+        cur_run_name = Path(str(cur_row.get("run") or "")).name if cur_row.get("run") else ""
+        prev_run_name = Path(str(prev_row.get("run") or "")).name if prev_row.get("run") else ""
+        is_deployed = bool(
+            (cand_sha and cur_row.get("sha256") == cand_sha)
+            or (cur_run_name and cur_run_name == p.name)
+        )
+        is_rollback = bool(
+            (cand_sha and prev_row.get("sha256") == cand_sha)
+            or (prev_run_name and prev_run_name == p.name)
+        )
         can_deploy = bool(
             comp.get("success")
             and cand_path
-            and (root / cand_path).is_file()
+            and (Path(root) / cand_path).is_file()
         )
         metrics = _read_latest_metrics(p)
-        if hb.get("status") == "running" and not exit_st:
+        if p.name in active_set or (hb.get("status") == "running" and not exit_st):
             status = "running"
         elif comp.get("success"):
             status = "success"
@@ -1032,6 +1293,7 @@ def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
             status = "failed"
         else:
             status = "incomplete"
+        is_protected = bool(status == "running" or is_deployed or is_rollback)
 
         strategy = summary.get("strategy") if isinstance(summary.get("strategy"), dict) else (
             audit.get("strategy") if isinstance(audit.get("strategy"), dict) else {}
@@ -1072,6 +1334,9 @@ def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
             "candidate_path": cand_path,
             "can_deploy": can_deploy,
             "is_deployed": is_deployed,
+            "is_rollback": is_rollback,
+            "is_protected": is_protected,
+            "can_delete": not is_protected,
         })
         if len(runs) >= limit:
             break
@@ -1156,34 +1421,40 @@ def rollback_model(task: str, root: Path = ROOT) -> dict:
     return {"ok": True, "task": task, "restored": restored, "message": f"已将 {TASK_META[task]['name']} 回退到上一版权重（{src.name}）"}
 
 
-def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -> dict:
+def get_training_overview(
+    root: Path = ROOT,
+    batches_root: Path | None = None,
+    *,
+    active_run_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> dict:
     """返回工作台「模型训练」面板所需的全部状态：硬件、各模块样本数、策略推荐、当前权重、可回退状态、历史训练列表。"""
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
     import core as wb_core
 
+    eff_root = Path(root).resolve()
+    b_root = batches_root or (eff_root / "batches")
+    db_cfg = get_training_db_config(root_dir=eff_root, batches_root=b_root)
+    eff_data = _effective_data_root(eff_root, batches_root=b_root)
+
     hw = detect_hardware()
-    cur_map = read_json(root / "models" / "current.json", {}) or {}
-    prev_map = read_json(root / "models" / "current.prev.json", {}) or {}
-    choice_stat = wb_core._count_choice_or_digit(root, "choice", "manifest.csv")
+    cur_map = read_json(eff_root / "models" / "current.json", {}) or {}
+    prev_map = read_json(eff_root / "models" / "current.prev.json", {}) or {}
+    choice_ds = _count_choice_reviewed(eff_data)
 
     modules = []
     for task in ALL_TASKS:
         meta = TASK_META[task]
         if task in YOLO_TASKS:
-            ds = _count_reviewed_yolo(root, task)
+            ds = _count_reviewed_yolo(eff_root, task, data_root=eff_data)
         else:
-            ds = {
-                "total_images": choice_stat["total"],
-                "reviewed": choice_stat["done"],
-                "ready": choice_stat["done"] >= 50,
-            }
+            ds = dict(choice_ds)
         cur_row = cur_map.get(task) or {}
         cur_path = cur_row.get("path") or ("models/" + model_registry.DEFAULTS[task])
-        cur_exists = (root / cur_path).is_file()
+        cur_exists = (eff_root / cur_path).is_file()
         pre_name = TASK_PRETRAINED.get(task, "")
-        pre_exists = bool(pre_name and (root / "models" / "pretrained" / pre_name).is_file())
-        has_rollback = bool((prev_map.get(task) or {}).get("path") and (root / prev_map[task]["path"]).is_file())
+        pre_exists = bool(pre_name and (eff_root / "models" / "pretrained" / pre_name).is_file())
+        has_rollback = bool((prev_map.get(task) or {}).get("path") and (eff_root / prev_map[task]["path"]).is_file())
         if cur_exists:
             cur_weight_label = Path(cur_path).name
         elif pre_exists:
@@ -1214,10 +1485,12 @@ def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -
             "strategy_recommendation": rec,
         })
 
-    b_root = batches_root or (root / "batches")
     active_batch = wb_core.get_active_batch(b_root)
     return {
         "ok": True,
+        "training_db_dir": str(eff_data),
+        "is_custom_dir": eff_data != (eff_root / "data").resolve(),
+        "training_db_enabled": bool(db_cfg["training_db_enabled"]),
         "hardware": hw,
         "train_modes": [
             {
@@ -1234,8 +1507,730 @@ def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -
             },
         ],
         "modules": modules,
-        "runs": list_training_runs(root),
+        "runs": list_training_runs(eff_root, active_run_ids=active_run_ids),
         "active_batch": active_batch,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 训练空间统计与一键安全清理（GET /api/train/storage & POST /api/train/storage/clean）
+# ---------------------------------------------------------------------------
+
+_PROTECTED_WEIGHT_FILENAMES = frozenset({
+    "current.pt",
+    "choice_mark_cnn.pt",
+    "choice.pt",
+    "m1.pt",
+    "m2.pt",
+    "m3.pt",
+    "m4.pt",
+    "orient_page.pt",
+    "prev.pt",
+})
+_PROTECTED_MODEL_SUBDIRS = ("pretrained", "对比")
+_CANDIDATE_MODEL_SUBDIRS = ("m1", "m2", "m3", "m4", "cnn", "orient")
+_RUN_MARKER_FILES = (
+    "launch.json",
+    "completion_check.json",
+    "exit_status.json",
+    "heartbeat.json",
+    "snapshot_audit.json",
+    "summary.json",
+    "results.csv",
+    "train.log",
+    "training_args.json",
+    "args.yaml",
+    "candidate.json",
+    "last.pt",
+    "best.pt",
+)
+
+
+def _dir_size_and_files(path: Path) -> tuple[int, int]:
+    """非递归迭代扫描目录体积与文件数（纯只读，不存在返回 (0, 0)，绝不创建目录）。"""
+    if not path.is_dir():
+        return 0, 0
+    total_bytes = 0
+    file_count = 0
+    stack = [str(path)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            file_count += 1
+                            total_bytes += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total_bytes, file_count
+
+
+def _rel_posix(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.resolve().as_posix()
+
+
+def _is_under_any(path: Path, roots: set[Path]) -> bool:
+    rp = path.resolve()
+    for base in roots:
+        try:
+            if rp == base or rp.is_relative_to(base):
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def _is_protected_weight_name(path: Path) -> bool:
+    name_low = path.name.lower()
+    if name_low in _PROTECTED_WEIGHT_FILENAMES:
+        return True
+    if not name_low.endswith(".pt"):
+        return False
+    stem_low = path.stem.lower()
+    if "rollback" in stem_low:
+        return True
+    if (
+        stem_low == "prev"
+        or stem_low.startswith("prev_")
+        or stem_low.startswith("prev.")
+        or stem_low.endswith("_prev")
+        or stem_low.endswith(".prev")
+        or stem_low.endswith("_prev_backup")
+        or stem_low.endswith("_backup")
+    ):
+        return True
+    return False
+
+
+def _resolve_model_pointer(raw_val: str, root: Path, models_root: Path) -> Path | None:
+    s = str(raw_val or "").strip()
+    if not s:
+        return None
+    p = Path(s)
+    if p.is_absolute():
+        return p.resolve()
+    cand_root = (root / p).resolve()
+    if cand_root.exists():
+        return cand_root
+    cand_models = (models_root / p).resolve()
+    if cand_models.exists():
+        return cand_models
+    return cand_root
+
+
+def _extract_pointer_records(
+    obj: object,
+    root: Path,
+    models_root: Path,
+    out_paths: set[Path],
+    out_runs: set[str],
+    out_shas: set[str],
+) -> None:
+    """递归提取 current.json / current.prev.json / rollback*.json 中的所有权重路径、run 名与 sha256。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if isinstance(v, str):
+                sv = v.strip()
+                if not sv:
+                    continue
+                if kl in ("path", "alias", "prev", "previous", "prev_path", "rollback", "rollback_path", "backup", "backup_path", "weight", "weights"):
+                    if sv.lower().endswith((".pt", ".onnx", ".pth")):
+                        resolved = _resolve_model_pointer(sv, root, models_root)
+                        if resolved is not None:
+                            out_paths.add(resolved)
+                elif kl in ("run", "prev_run", "rollback_run", "run_id"):
+                    rname = Path(sv).name
+                    if rname and rname not in (".", ".."):
+                        out_runs.add(rname)
+                elif kl == "sha256" and len(sv) >= 16:
+                    out_shas.add(sv.lower())
+            elif isinstance(v, (dict, list)):
+                _extract_pointer_records(v, root, models_root, out_paths, out_runs, out_shas)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, str) and item.strip().lower().endswith((".pt", ".onnx", ".pth")):
+                resolved = _resolve_model_pointer(item, root, models_root)
+                if resolved is not None:
+                    out_paths.add(resolved)
+            elif isinstance(item, (dict, list)):
+                _extract_pointer_records(item, root, models_root, out_paths, out_runs, out_shas)
+
+
+def _collect_weight_protection(
+    root: Path,
+    active_run_ids: set[str],
+) -> tuple[set[Path], set[str], set[Path], set[str]]:
+    """收集硬性安全锁保护集合：(protected_paths, protected_run_names, protected_subtrees, protected_shas)。"""
+    eff_root = Path(root).resolve()
+    models_root = (eff_root / "models").resolve()
+    protected_subtrees: set[Path] = {(models_root / sub).resolve() for sub in _PROTECTED_MODEL_SUBDIRS}
+    protected_paths: set[Path] = set()
+    protected_run_names: set[str] = set(active_run_ids)
+    protected_shas: set[str] = set()
+
+    # 1) 默认线上别名
+    for rel in model_registry.DEFAULTS.values():
+        protected_paths.add((models_root / rel).resolve())
+
+    # 2) current.json / current.prev.json / rollback*.json 中所有指针
+    pointer_files: list[Path] = [
+        models_root / "current.json",
+        models_root / "current.prev.json",
+    ]
+    if models_root.is_dir():
+        try:
+            for p in models_root.iterdir():
+                if p.is_file() and p.suffix.lower() == ".json" and "rollback" in p.name.lower():
+                    pointer_files.append(p)
+        except OSError:
+            pass
+    for pf in pointer_files:
+        data = _read_dict(pf)
+        if data:
+            _extract_pointer_records(data, eff_root, models_root, protected_paths, protected_run_names, protected_shas)
+
+    # 3) models/ 下受保护目录（pretrained/、对比/）与受保护文件名（current.pt、choice_mark_cnn.pt、prev.pt、rollback* 等）
+    if models_root.is_dir():
+        stack = [models_root]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        ep = Path(entry.path)
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(ep)
+                        elif entry.is_file(follow_symlinks=False):
+                            rp = ep.resolve()
+                            if _is_under_any(rp, protected_subtrees):
+                                if rp.suffix.lower() in (".pt", ".onnx", ".pth"):
+                                    protected_paths.add(rp)
+                            elif _is_protected_weight_name(rp):
+                                protected_paths.add(rp)
+            except OSError:
+                pass
+
+    return protected_paths, protected_run_names, protected_subtrees, protected_shas
+
+
+def _is_run_directory(p: Path) -> bool:
+    if any((p / marker).exists() for marker in _RUN_MARKER_FILES):
+        return True
+    if (p / "weights").is_dir() or (p / "dataset_snapshot").is_dir():
+        return True
+    prefix = p.name.split("_")[0].lower() if "_" in p.name else ""
+    return prefix in ("m1", "m2", "m3", "m4", "choice", "digit", "orient")
+
+
+def _classify_run_dir(
+    p: Path,
+    eff_root: Path,
+    active_run_ids: set[str],
+    protected_run_names: set[str],
+    protected_shas: set[str],
+) -> dict:
+    launch = _read_dict(p / "launch.json")
+    audit = _read_dict(p / "snapshot_audit.json")
+    comp = _read_dict(p / "completion_check.json")
+    exit_st = _read_dict(p / "exit_status.json")
+    hb = _read_dict(p / "heartbeat.json")
+    summary = _read_dict(p / "summary.json")
+    manual_stop = (p / "manual_stop.json").is_file() or bool(exit_st.get("manual_stop"))
+
+    raw_task = launch.get("task") or audit.get("task") or summary.get("task") or (p.name.split("_")[0] if "_" in p.name else "unknown")
+    task = str(raw_task or "unknown").strip().lower() or "unknown"
+
+    raw_cand = comp.get("candidate")
+    candidate = raw_cand if isinstance(raw_cand, dict) else _read_dict(p / "candidate.json")
+    cand_path_raw = str(candidate.get("path") or "").strip()
+    cand_sha = str(candidate.get("sha256") or "").strip().lower()
+    cand_resolved = (eff_root / cand_path_raw).resolve() if cand_path_raw else None
+
+    is_running = bool(p.name in active_run_ids or (hb.get("status") == "running" and not exit_st))
+    is_protected = bool(
+        is_running
+        or p.name in protected_run_names
+        or (cand_sha and cand_sha in protected_shas)
+    )
+    if is_running:
+        status = "running"
+    elif comp.get("success"):
+        status = "success"
+    elif manual_stop:
+        status = "aborted"
+    elif comp or exit_st:
+        status = "failed"
+    else:
+        status = "incomplete"
+
+    return {
+        "run_id": p.name,
+        "path": p,
+        "task": task,
+        "status": status,
+        "is_running": is_running,
+        "is_protected": is_protected,
+        "candidate_path": cand_resolved,
+        "candidate_sha": cand_sha,
+    }
+
+
+def _scan_storage_snapshot(
+    root: Path,
+    batches_root: Path | None = None,
+    *,
+    active_run_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> tuple[dict, dict]:
+    """内部核心扫描：返回 (公开 JSON storage 字典, 内部安全锁元信息)，纯只读绝不建目录。"""
+    eff_root = Path(root).resolve()
+    b_root = batches_root or (eff_root / "batches")
+    db_cfg = get_training_db_config(root_dir=eff_root, batches_root=b_root)
+    data_root = _effective_data_root(eff_root, batches_root=b_root)
+    default_data_dir = (eff_root / "data").resolve()
+    train_root = (eff_root / "train").resolve()
+    models_root = (eff_root / "models").resolve()
+
+    active_set = {str(x).strip() for x in (active_run_ids or ()) if str(x).strip()}
+    protected_paths, protected_run_names, protected_subtrees, protected_shas = _collect_weight_protection(eff_root, active_set)
+
+    # 1) data/ 统计（按任务 m1..m4, choice）
+    data_bytes, data_file_count = _dir_size_and_files(data_root)
+    tasks_breakdown: dict[str, dict] = {}
+    total_reviewed = 0
+    for task in ALL_TASKS:
+        t_bytes, _ = _dir_size_and_files(data_root / task)
+        if task in YOLO_TASKS:
+            ds = _count_reviewed_yolo(eff_root, task, data_root=data_root)
+        else:
+            ds = _count_choice_reviewed(data_root)
+        rev = int(ds.get("reviewed") or 0)
+        tot = int(ds.get("total_images") or 0)
+        total_reviewed += rev
+        tasks_breakdown[task] = {
+            "bytes": t_bytes,
+            "reviewed": rev,
+            "total": tot,
+        }
+
+    # 2) train/ 统计（run_count、failed_runs、stale_last_pt、存活候选引用）
+    train_bytes, _ = _dir_size_and_files(train_root)
+    run_count = 0
+    failed_runs_items: list[dict] = []
+    stale_last_pt_items: list[dict] = []
+    referenced_candidate_paths: set[Path] = set()
+    running_run_names: set[str] = set(active_set)
+    effective_protected_runs: set[str] = set(protected_run_names)
+
+    if train_root.is_dir():
+        try:
+            subdirs = sorted((p for p in train_root.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda x: x.name)
+        except OSError:
+            subdirs = []
+        for p in subdirs:
+            if not _is_run_directory(p):
+                continue
+            run_count += 1
+            info = _classify_run_dir(p, eff_root, active_set, protected_run_names, protected_shas)
+            if info["is_running"]:
+                running_run_names.add(p.name)
+            if info["is_protected"]:
+                effective_protected_runs.add(p.name)
+                if info["candidate_path"] is not None:
+                    protected_paths.add(info["candidate_path"])
+
+            if info["status"] in ("failed", "aborted", "incomplete") and not info["is_protected"]:
+                r_bytes, _ = _dir_size_and_files(p)
+                failed_runs_items.append({
+                    "run_id": p.name,
+                    "task": info["task"],
+                    "status": info["status"],
+                    "bytes": r_bytes,
+                })
+            elif info["status"] == "success":
+                if info["candidate_path"] is not None and info["candidate_path"].is_file():
+                    referenced_candidate_paths.add(info["candidate_path"])
+                if not info["is_running"]:
+                    for lp in (p / "weights" / "last.pt", p / "last.pt"):
+                        if lp.is_file() and not lp.is_symlink():
+                            lrp = lp.resolve()
+                            if lrp not in protected_paths:
+                                try:
+                                    lsz = lp.stat().st_size
+                                except OSError:
+                                    lsz = 0
+                                stale_last_pt_items.append({
+                                    "run_id": p.name,
+                                    "path": _rel_posix(lrp, eff_root),
+                                    "bytes": lsz,
+                                })
+
+    # 3) models/ 统计（protected_weights、candidate_count、duplicate_candidates）
+    models_bytes, _ = _dir_size_and_files(models_root)
+    existing_protected: list[Path] = sorted(p for p in protected_paths if p.is_file())
+    protected_weights_rel = [_rel_posix(p, eff_root) for p in existing_protected]
+
+    candidate_files: list[tuple[str, Path, int, float]] = []
+    if models_root.is_dir():
+        for sub_name in _CANDIDATE_MODEL_SUBDIRS:
+            sub_dir = models_root / sub_name
+            if not sub_dir.is_dir():
+                continue
+            try:
+                for entry in sorted(os.scandir(sub_dir), key=lambda e: e.name):
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    ep = Path(entry.path).resolve()
+                    if ep.suffix.lower() != ".pt":
+                        continue
+                    if ep in protected_paths or _is_under_any(ep, protected_subtrees) or _is_protected_weight_name(ep):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        fsize, fmtime = st.st_size, st.st_mtime
+                    except OSError:
+                        fsize, fmtime = 0, 0.0
+                    task_label = "choice" if (sub_name == "cnn" and ep.name.lower().startswith("choice")) else sub_name
+                    candidate_files.append((task_label, ep, fsize, fmtime))
+            except OSError:
+                pass
+
+    # 仅在文件大小碰撞时才计算 SHA-256（避免无意义大文件全量读盘）
+    protected_by_size: dict[int, list[Path]] = {}
+    for pp in existing_protected:
+        if pp.suffix.lower() != ".pt":
+            continue
+        try:
+            protected_by_size.setdefault(pp.stat().st_size, []).append(pp)
+        except OSError:
+            pass
+
+    cand_by_size: dict[int, list[tuple[str, Path, int, float]]] = {}
+    for item in candidate_files:
+        cand_by_size.setdefault(item[2], []).append(item)
+
+    sha_cache: dict[Path, str] = {}
+
+    def _file_sha(fp: Path) -> str:
+        if fp not in sha_cache:
+            try:
+                sha_cache[fp] = sha(fp)
+            except OSError:
+                sha_cache[fp] = ""
+        return sha_cache[fp]
+
+    dup_seen_paths: set[Path] = set()
+    duplicate_candidates_items: list[dict] = []
+
+    # 3a) 与受保护权重内容完全一致的冗余候补副本
+    for task_label, cp, csize, _ in candidate_files:
+        prot_same_size = protected_by_size.get(csize)
+        if not prot_same_size:
+            continue
+        c_sha = _file_sha(cp)
+        if not c_sha:
+            continue
+        if any(_file_sha(pp) == c_sha for pp in prot_same_size):
+            dup_seen_paths.add(cp)
+            duplicate_candidates_items.append({
+                "task": task_label,
+                "path": _rel_posix(cp, eff_root),
+                "bytes": csize,
+            })
+
+    # 3b) 同内容多份候补权重（保留最新一份，其余较旧副本归为可清理重复候补）
+    for csize, group in cand_by_size.items():
+        if len(group) < 2:
+            continue
+        by_sha: dict[str, list[tuple[str, Path, int, float]]] = {}
+        for item in group:
+            if item[1] in dup_seen_paths:
+                continue
+            h = _file_sha(item[1])
+            if h:
+                by_sha.setdefault(h, []).append(item)
+        for h, dup_group in by_sha.items():
+            if len(dup_group) < 2:
+                continue
+            dup_group.sort(key=lambda x: (x[3], x[1].name), reverse=True)
+            for task_label, cp, sz, _ in dup_group[1:]:
+                if cp not in dup_seen_paths:
+                    dup_seen_paths.add(cp)
+                    duplicate_candidates_items.append({
+                        "task": task_label,
+                        "path": _rel_posix(cp, eff_root),
+                        "bytes": sz,
+                    })
+
+    # 3c) 未被任何当前/回退指针或存活成功 run 引用的孤立候补权重
+    for task_label, cp, csize, _ in candidate_files:
+        if cp in dup_seen_paths:
+            continue
+        if cp not in referenced_candidate_paths:
+            dup_seen_paths.add(cp)
+            duplicate_candidates_items.append({
+                "task": task_label,
+                "path": _rel_posix(cp, eff_root),
+                "bytes": csize,
+            })
+
+    duplicate_candidates_items.sort(key=lambda x: x["path"])
+
+    failed_bytes = sum(int(x["bytes"]) for x in failed_runs_items)
+    stale_bytes = sum(int(x["bytes"]) for x in stale_last_pt_items)
+    dup_cand_bytes = sum(int(x["bytes"]) for x in duplicate_candidates_items)
+    train_reclaimable = failed_bytes + stale_bytes
+    total_reclaimable = train_reclaimable + dup_cand_bytes
+
+    payload = {
+        "ok": True,
+        "training_db_dir": str(data_root),
+        "is_custom_dir": data_root != default_data_dir,
+        "training_db_enabled": bool(db_cfg["training_db_enabled"]),
+        "total_bytes": data_bytes + train_bytes + models_bytes,
+        "total_reviewed": total_reviewed,
+        "breakdown": {
+            "data": {
+                "path": str(data_root),
+                "bytes": data_bytes,
+                "file_count": data_file_count,
+                "tasks": tasks_breakdown,
+            },
+            "train": {
+                "path": str(train_root),
+                "bytes": train_bytes,
+                "run_count": run_count,
+                "failed_run_count": len(failed_runs_items),
+                "stale_last_pt_count": len(stale_last_pt_items),
+                "reclaimable_bytes": train_reclaimable,
+            },
+            "models": {
+                "path": str(models_root),
+                "bytes": models_bytes,
+                "candidate_count": len(candidate_files),
+                "protected_count": len(protected_weights_rel),
+                "reclaimable_bytes": dup_cand_bytes,
+            },
+        },
+        "cleanable": {
+            "failed_runs": {
+                "count": len(failed_runs_items),
+                "bytes": failed_bytes,
+                "items": failed_runs_items,
+            },
+            "stale_last_pt": {
+                "count": len(stale_last_pt_items),
+                "bytes": stale_bytes,
+                "items": stale_last_pt_items,
+            },
+            "duplicate_candidates": {
+                "count": len(duplicate_candidates_items),
+                "bytes": dup_cand_bytes,
+                "items": duplicate_candidates_items,
+            },
+            "total_reclaimable_bytes": total_reclaimable,
+        },
+        "protected_weights": protected_weights_rel,
+    }
+    meta = {
+        "root": eff_root,
+        "train_root": train_root,
+        "models_root": models_root,
+        "running_run_names": running_run_names,
+        "protected_run_names": effective_protected_runs,
+        "protected_paths": protected_paths,
+        "protected_subtrees": protected_subtrees,
+        "protected_shas": protected_shas,
+    }
+    return payload, meta
+
+
+def get_training_storage(
+    root: Path = ROOT,
+    batches_root: Path | None = None,
+    *,
+    active_run_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> dict:
+    """精确统计训练库 data/、train/、models/ 空间占用与可安全清理项（纯只读，零建目录）。"""
+    payload, _ = _scan_storage_snapshot(root, batches_root, active_run_ids=active_run_ids)
+    return payload
+
+
+def _is_safe_run_id(raw_id: object, train_root: Path) -> tuple[bool, Path | None, str]:
+    if not isinstance(raw_id, str):
+        return False, None, "非法 run_id（类型错误）"
+    rid = raw_id.strip()
+    if not rid or rid in (".", "..") or "/" in rid or "\\" in rid or ":" in rid or Path(rid).name != rid:
+        return False, None, "非法路径（禁止路径穿越或包含路径分隔符）"
+    try:
+        cand = (train_root / rid).resolve()
+    except OSError:
+        return False, None, "非法路径（无法解析）"
+    if cand.parent != train_root.resolve():
+        return False, None, "非法路径（目标超出 train/ 目录边界）"
+    return True, cand, ""
+
+
+def clean_training_storage(
+    root: Path = ROOT,
+    batches_root: Path | None = None,
+    *,
+    clean_failed_runs: bool = False,
+    clean_stale_last_pt: bool = False,
+    clean_duplicate_candidates: bool = False,
+    run_ids: list[str] | tuple[str, ...] | None = None,
+    active_run_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> dict:
+    """按请求安全清理失败 run、冗余 last.pt、重复/未引用候补权重或指定废弃 run_ids。
+
+    硬性安全锁：严禁删除运行中训练目录、线上 current.pt/choice_mark_cnn.pt、回退备份权重、
+    models/pretrained/*、models/对比/*，并拦截一切路径穿越。
+    """
+    if run_ids is not None and not isinstance(run_ids, (list, tuple, set)):
+        raise ValueError("run_ids 必须是字符串数组")
+
+    snapshot, meta = _scan_storage_snapshot(root, batches_root, active_run_ids=active_run_ids)
+    eff_root: Path = meta["root"]
+    train_root: Path = meta["train_root"]
+    models_root: Path = meta["models_root"]
+    running_runs: set[str] = set(meta["running_run_names"])
+    protected_runs: set[str] = set(meta["protected_run_names"])
+    protected_paths: set[Path] = set(meta["protected_paths"])
+    protected_subtrees: set[Path] = set(meta["protected_subtrees"])
+    protected_shas: set[str] = set(meta["protected_shas"])
+
+    deleted: list[dict] = []
+    skipped: list[dict] = []
+    deleted_run_ids: set[str] = set()
+
+    # 1) 清理失败/中止/未完成 run
+    if clean_failed_runs:
+        for item in snapshot["cleanable"]["failed_runs"]["items"]:
+            rid = item["run_id"]
+            ok_id, rdir, reason = _is_safe_run_id(rid, train_root)
+            if not ok_id or rdir is None:
+                skipped.append({"label": str(rid), "reason": reason})
+                continue
+            if rid in running_runs:
+                skipped.append({"label": rid, "reason": "训练任务运行中，禁止删除"})
+                continue
+            if rid in protected_runs:
+                skipped.append({"label": rid, "reason": "该训练记录受线上权重或回退备份保护，禁止删除"})
+                continue
+            if not rdir.is_dir():
+                continue
+            r_bytes, _ = _dir_size_and_files(rdir)
+            try:
+                shutil.rmtree(rdir)
+                deleted_run_ids.add(rid)
+                deleted.append({"kind": "failed_run", "label": rid, "bytes": r_bytes})
+            except OSError as exc:
+                skipped.append({"label": rid, "reason": f"删除失败：{exc}"})
+
+    # 2) 按显式 run_ids 清理废弃 run（严格路径穿越 + 运行中 + 线上/回退保护）
+    for raw_rid in (run_ids or ()):
+        ok_id, rdir, reason = _is_safe_run_id(raw_rid, train_root)
+        label = str(raw_rid)
+        if not ok_id or rdir is None:
+            skipped.append({"label": label, "reason": reason})
+            continue
+        rid = raw_rid.strip()
+        if rid in deleted_run_ids:
+            continue
+        if not rdir.is_dir():
+            skipped.append({"label": rid, "reason": "训练目录不存在"})
+            continue
+        info = _classify_run_dir(rdir, eff_root, running_runs, protected_runs, protected_shas)
+        if info["is_running"] or rid in running_runs:
+            skipped.append({"label": rid, "reason": "该训练任务正在运行中，禁止删除"})
+            continue
+        if info["is_protected"] or rid in protected_runs:
+            skipped.append({"label": rid, "reason": "该训练记录关联当前线上权重或回退备份点，禁止删除"})
+            continue
+        r_bytes, _ = _dir_size_and_files(rdir)
+        try:
+            shutil.rmtree(rdir)
+            deleted_run_ids.add(rid)
+            deleted.append({"kind": "run", "label": rid, "bytes": r_bytes})
+        except OSError as exc:
+            skipped.append({"label": rid, "reason": f"删除失败：{exc}"})
+
+    # 3) 清理已完成 run 内的冗余中间权重 last.pt
+    if clean_stale_last_pt:
+        for item in snapshot["cleanable"]["stale_last_pt"]["items"]:
+            rid = item["run_id"]
+            rel_p = item["path"]
+            if rid in deleted_run_ids:
+                continue
+            if rid in running_runs:
+                skipped.append({"label": rel_p, "reason": "训练任务运行中，禁止删除 last.pt"})
+                continue
+            target = (eff_root / rel_p).resolve()
+            if (
+                not target.is_relative_to(train_root)
+                or target.name.lower() != "last.pt"
+                or target in protected_paths
+                or not target.is_file()
+            ):
+                skipped.append({"label": rel_p, "reason": "目标不满足安全清理条件，已跳过"})
+                continue
+            try:
+                fbytes = target.stat().st_size
+                target.unlink()
+                deleted.append({"kind": "stale_last_pt", "label": rel_p, "bytes": fbytes})
+            except OSError as exc:
+                skipped.append({"label": rel_p, "reason": f"删除失败：{exc}"})
+
+    # 4) 清理 models/ 下重复或未引用的候补权重（二次强校验硬性安全锁）
+    if clean_duplicate_candidates:
+        # 若上面刚删了部分 run，重新扫描获取最新未引用候补集合（仍保持全部安全锁）
+        if deleted_run_ids:
+            cand_snap, cand_meta = _scan_storage_snapshot(root, batches_root, active_run_ids=active_run_ids)
+            dup_items = cand_snap["cleanable"]["duplicate_candidates"]["items"]
+            protected_paths = set(cand_meta["protected_paths"])
+            protected_subtrees = set(cand_meta["protected_subtrees"])
+        else:
+            dup_items = snapshot["cleanable"]["duplicate_candidates"]["items"]
+
+        for item in dup_items:
+            rel_p = item["path"]
+            target = (eff_root / rel_p).resolve()
+            if (
+                not target.is_relative_to(models_root)
+                or target.suffix.lower() != ".pt"
+                or _is_under_any(target, protected_subtrees)
+                or target in protected_paths
+                or _is_protected_weight_name(target)
+            ):
+                skipped.append({"label": rel_p, "reason": "命中受保护权重安全锁，禁止删除"})
+                continue
+            if not target.is_file():
+                continue
+            try:
+                fbytes = target.stat().st_size
+                target.unlink()
+                deleted.append({"kind": "duplicate_candidate", "label": rel_p, "bytes": fbytes})
+            except OSError as exc:
+                skipped.append({"label": rel_p, "reason": f"删除失败：{exc}"})
+
+    freed_bytes = sum(int(d["bytes"]) for d in deleted)
+    refreshed = get_training_storage(root, batches_root, active_run_ids=active_run_ids)
+    return {
+        "ok": True,
+        "freed_bytes": freed_bytes,
+        "deleted_count": len(deleted),
+        "deleted": deleted,
+        "skipped": skipped,
+        "storage": refreshed,
     }
 
 
@@ -1248,6 +2243,7 @@ def main():
     p_run.add_argument("--train-mode", default=DEFAULT_TRAIN_MODE, choices=TRAIN_MODES)
     p_run.add_argument("--purpose", default="工作台微调")
     p_run.add_argument("--run", default=None)
+    p_run.add_argument("--data-root", default=None, help="显式指定训练数据库根目录（默认读取 config.json training_db_dir）")
     p_run.add_argument("--epochs", type=int, default=None)
     p_run.add_argument("--imgsz", type=int, default=None)
     p_run.add_argument("--batch", type=int, default=None)
@@ -1288,6 +2284,7 @@ def main():
             replay_max_old=args.replay_max_old,
             new_sample_repeat=args.new_sample_repeat,
             skip_dual_eval=bool(args.skip_dual_eval),
+            data_root=args.data_root,
         )
         ok = bool(res.get("result", {}).get("success"))
         sys.exit(0 if ok else 1)

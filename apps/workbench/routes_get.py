@@ -208,14 +208,40 @@ def handle_get(self, state, path: str, parsed) -> bool:
         if not self._require_host():
             return True
         try:
-            data = train_bridge.get_training_overview(state.root, state.batches_root)
+            tj = state.train_job_snapshot()
+            active_runs = {tj["run"]} if (tj.get("running") and tj.get("run")) else set()
+            data = train_bridge.get_training_overview(state.root, state.batches_root, active_run_ids=active_runs)
             svcs = state.service_snapshot()
-            data["train_job"] = state.train_job_snapshot()
+            data["train_job"] = tj
             data["prelabel_job"] = state.prelabel_job_snapshot()
             data["monitor_running"] = bool(svcs.get("monitor", {}).get("running"))
             self._send_json(200, data)
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/storage":
+        if not self._require_host():
+            return True
+        try:
+            tj = state.train_job_snapshot()
+            active_runs = {tj["run"]} if (tj.get("running") and tj.get("run")) else set()
+            data = train_bridge.get_training_storage(state.root, state.batches_root, active_run_ids=active_runs)
+            self._send_json(200, data)
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/train/config":
+        if not self._require_host():
+            return True
+        st = core.get_training_db_status(state.root, state.batches_root)
+        self._send_json(200, {
+            "ok": True,
+            **st,
+            "is_custom_dir": not bool(st.get("is_default")),
+            "training_db_enabled": bool(st.get("enabled", True)),
+        })
         return True
 
     if path == "/api/training-db":
