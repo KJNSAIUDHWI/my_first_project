@@ -157,25 +157,47 @@ function syncFocusHighlightClasses(scrollOverview = false) {
 }
 function pinFillItem(itemId) {
   clearHoverTimer();
+  const hadOtherInlineEdit = Boolean(state.inlineBlankEdit && state.inlineBlankEdit.itemId !== itemId);
+  if (hadOtherInlineEdit) state.inlineBlankEdit = null;
+  state.inlineChipEdit = null;
   state.pinnedItemId = itemId;
   state.selectedItemId = itemId;
   state.hoverItemId = itemId;
   state.hoverSource = "canvas";
+  state.hoverInPopover = false;
+  if (hadOtherInlineEdit) refreshOverviewPanel();
   syncHoverPopoverOnly();
   if (state.fillDisplayMode === "margin") {
     centerOverviewCard(itemId, 0);
   }
 }
-function unpinFillItem() {
+function unpinFillItem(opts = {}) {
+  const keepHover = Boolean(opts && opts.keepHover);
+  const prevId = state.pinnedItemId || (state.inlineBlankEdit && state.inlineBlankEdit.itemId) || state.hoverItemId || null;
+  const hadInlineEdit = Boolean(state.inlineBlankEdit);
   clearHoverTimer();
   clearTimeout(_ovCenterTimer);
   state.pinnedItemId = null;
   state.selectedItemId = null;
-  state.hoverItemId = null;
-  state.hoverSource = null;
   state.hoverInPopover = false;
   state.inlineBlankEdit = null;
+  if (keepHover && prevId) {
+    state.hoverItemId = prevId;
+    state.hoverSource = "canvas";
+  } else {
+    state.hoverItemId = null;
+    state.hoverSource = null;
+  }
+  if (hadInlineEdit) refreshOverviewPanel();
   syncHoverPopoverOnly();
+}
+function togglePinFillItem(itemId) {
+  if (!itemId) return;
+  if (getLockedFillItemId() === itemId) {
+    unpinFillItem({ keepHover: true });
+    return;
+  }
+  pinFillItem(itemId);
 }
 function findCanvasHoverItemAt(ix, iy) {
   const p = currentPage();
@@ -194,36 +216,6 @@ function findCanvasHoverItemAt(ix, iy) {
     }
   }
   return hitItem;
-}
-function isInPopoverBridge(sx, sy) {
-  if (!state.hoverItemId || state.hoverSource !== "canvas") return false;
-  const pop = overlayLayer.querySelector(".fill-hover-pop");
-  if (!pop) return false;
-  const p = currentPage();
-  if (!p) return false;
-  const it = getPageItems(p).find(x => x.id === state.hoverItemId && x.kind === "fill");
-  if (!it || !it.box || it.box.length !== 4) return false;
-  const [x1, y1, x2, y2] = it.box;
-  const sx1 = x1 * state.scale + state.tx;
-  const sy1 = y1 * state.scale + state.ty;
-  const sx2 = x2 * state.scale + state.tx;
-  const sy2 = y2 * state.scale + state.ty;
-  const pl = parseFloat(pop.style.left);
-  const pt = parseFloat(pop.style.top);
-  if (!Number.isFinite(pl) || !Number.isFinite(pt)) return false;
-  const pr = pl + (pop.offsetWidth || 0);
-  const pb = pt + (pop.offsetHeight || 0);
-  // 仅覆盖当前题框与悬浮气泡之间 8~10px 的狭长桥接走廊；离开该走廊立即退出蒙版
-  if (pop.classList.contains("pos-above")) {
-    return sy >= pb - 2 && sy <= sy1 + 2 && sx >= Math.min(sx1, pl) && sx <= Math.max(sx2, pr);
-  }
-  if (pop.classList.contains("pos-below")) {
-    return sy >= sy2 - 2 && sy <= pt + 2 && sx >= Math.min(sx1, pl) && sx <= Math.max(sx2, pr);
-  }
-  if (pop.classList.contains("pos-right")) {
-    return sx >= sx2 - 2 && sx <= pl + 2 && sy >= Math.min(sy1, pt) && sy <= Math.max(sy2, pb);
-  }
-  return false;
 }
 function clearHoverCanvasImmediate() {
   clearHoverTimer();
@@ -266,7 +258,7 @@ function handleOverlayBadgeLeave(it, ev) {
   if (getLockedFillItemId()) return;
   if (ev) {
     const rel = ev.relatedTarget;
-    if (rel && rel.closest && rel.closest(".fill-hover-pop, .overlay-chip, .fill-mini-tag")) return;
+    if (rel && rel.closest && rel.closest(".fill-hover-pop.pinned, .overlay-chip, .fill-mini-tag")) return;
     const rect = getHostMetrics();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
@@ -275,10 +267,6 @@ function handleOverlayBadgeLeave(it, ev) {
       const nextHit = findCanvasHoverItemAt(ix, iy);
       if (nextHit) {
         setHoverCanvasItem(nextHit.id);
-        return;
-      }
-      if (isInPopoverBridge(sx, sy)) {
-        clearHoverTimer();
         return;
       }
     }
@@ -345,6 +333,8 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   const isReuse = Boolean(reuseEl);
   const pop = reuseEl || document.createElement("div");
   pop.innerHTML = "";
+  pop.dataset.itemId = it.id;
+  pop.dataset.popState = isPinned ? "pinned" : "ghost";
   pop.className = "fill-hover-pop"
     + popGradeCls
     + (edited ? " edited" : "")
@@ -370,14 +360,20 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   const hint = document.createElement("span");
   hint.className = "fill-hover-pop-hint";
   const itG = (gradingOn && pgG && pgG.items) ? pgG.items[it.id] : null;
-  if (itG) {
-    hint.textContent = `${fmtScoreNum(itG.earned)}/${fmtScoreNum(itG.possible)}分 · 单击改字`;
+  if (isPinned) {
+    if (itG) {
+      hint.textContent = `${fmtScoreNum(itG.earned)}/${fmtScoreNum(itG.possible)}分 · 单击改字`;
+    } else if (gradingOn) {
+      hint.textContent = "未配参考答案 · 单击改字";
+    } else {
+      hint.textContent = edited ? "已订正 · 单击改字" : "单击改字 · 双击重识";
+    }
+  } else if (itG) {
+    hint.textContent = `${fmtScoreNum(itG.earned)}/${fmtScoreNum(itG.possible)}分 · 单击题框固定`;
   } else if (gradingOn) {
-    hint.textContent = "未配参考答案 · 单击改字";
-  } else if (isPinned) {
-    hint.textContent = edited ? "已订正 · 单击改字" : "单击改字 · 双击重识";
+    hint.textContent = "未配参考答案 · 单击题框固定";
   } else {
-    hint.textContent = "点框固定 · 单击改字";
+    hint.textContent = "单击题框固定改字";
   }
   headRight.appendChild(hint);
   if (isPinned) {
@@ -399,21 +395,22 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   renderFillMarginInto(ansEl, it, "pop");
   pop.appendChild(ansEl);
 
-  pop.onmouseenter = () => {
-    clearHoverTimer();
-    state.hoverInPopover = true;
-  };
-  pop.onmouseleave = (ev) => {
-    state.hoverInPopover = false;
-    if (!getLockedFillItemId()) handleOverlayBadgeLeave(it, ev);
-  };
-  pop.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
-  pop.onclick = (e) => {
-    e.stopPropagation();
-    if (!isPinned) {
-      pinFillItem(it.id);
-    }
-  };
+  if (isPinned) {
+    pop.onmouseenter = () => {
+      clearHoverTimer();
+      state.hoverInPopover = true;
+    };
+    pop.onmouseleave = () => {
+      state.hoverInPopover = false;
+    };
+    pop.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
+    pop.onclick = (e) => { e.stopPropagation(); };
+  } else {
+    pop.onmouseenter = null;
+    pop.onmouseleave = null;
+    pop.onmousedown = null;
+    pop.onclick = null;
+  }
 
   // 新建时先就位再淡入；复用切题时保持旧坐标，测完新宽高后平滑滑向新题位
   if (!isReuse) {
@@ -665,6 +662,8 @@ function renderOverlays() {
       chip.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
       chip.onclick = (e) => {
         e.stopPropagation();
+        state.pinnedItemId = null;
+        state.hoverInPopover = false;
         state.inlineBlankEdit = null;
         state.inlineChipEdit = { itemId: it.id, kind: "choice" };
         draw();
@@ -723,6 +722,8 @@ function renderOverlays() {
       chip.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
       chip.onclick = (e) => {
         e.stopPropagation();
+        state.pinnedItemId = null;
+        state.hoverInPopover = false;
         state.inlineBlankEdit = null;
         state.inlineChipEdit = { itemId: it.id, kind: "identity" };
         draw();
@@ -796,11 +797,11 @@ function renderOverlays() {
         tag.appendChild(dot);
       }
       const gradeTip = fSum.total > 0 ? ` · 对${fSum.correct}/共${fSum.total}空` : (gradingOn ? " · 未配标准答案" : "");
-      tag.title = `第 ${qno} 题${gradeTip}（悬停预览，点击固定改字）`;
+      tag.title = `第 ${qno} 题${gradeTip}（悬停穿透预览，单击固定/取消固定）`;
       tag.onmousedown = (e) => { if (e.button === 0 && !spaceDown) e.stopPropagation(); };
       tag.onmouseenter = () => setHoverCanvasItem(it.id);
       tag.onmouseleave = (ev) => handleOverlayBadgeLeave(it, ev);
-      tag.onclick = (e) => { e.stopPropagation(); pinFillItem(it.id); };
+      tag.onclick = (e) => { e.stopPropagation(); togglePinFillItem(it.id); };
       frag.appendChild(tag);
       tagEntries.push({ tag, row });
     });
@@ -1054,6 +1055,8 @@ function openInlineEditor(it) {
   state.hoverSource = "canvas";
   state.editingPopItemId = null;
   if (it.kind === "choice" || it.kind === "identity") {
+    state.pinnedItemId = null;
+    state.hoverInPopover = false;
     state.inlineBlankEdit = null;
     state.inlineChipEdit = { itemId: it.id, kind: it.kind };
   } else if (it.kind === "fill") {

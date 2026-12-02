@@ -180,13 +180,15 @@ function processHoverMove(ev) {
   }
   if (state.mode !== "view") return;
 
-  // 鼠标位于悬停/固定气泡（或其透明桥接区）内时直接忽略底层画布命中，绝不穿透切题！
-  const overPop = ev.target && ev.target.closest && ev.target.closest(".fill-hover-pop");
+  // 仅已固定（实态）气泡承接鼠标交互；未固定气泡为虚态（pointer-events: none）直接穿透到底层画布，上下扫题绝不卡顿
+  const overPop = ev.target && ev.target.closest && ev.target.closest(".fill-hover-pop.pinned");
   if (overPop) {
     clearHoverTimer();
     state.hoverInPopover = true;
+    host.style.cursor = "default";
     return;
   }
+  state.hoverInPopover = false;
   const overRightDock = ev.target && ev.target.closest && ev.target.closest("#sidebarRight");
   if (overRightDock) {
     if (!getLockedFillItemId() && state.hoverItemId && state.hoverSource === "canvas" && !state.hoverInPopover) {
@@ -202,8 +204,7 @@ function processHoverMove(ev) {
       if (hitItem) {
         setHoverCanvasItem(hitItem.id);
       } else if (state.hoverItemId && state.hoverSource === "canvas" && !state.hoverInPopover) {
-        if (isInPopoverBridge(sx, sy)) clearHoverTimer();
-        else scheduleHoverClear();
+        scheduleHoverClear();
       }
     }
   } else {
@@ -326,8 +327,8 @@ window.addEventListener("mouseup", () => {
   if (d.type === "view_pending") {
     if (d.hitItem) {
       if (d.hitItem.kind === "fill") {
-        // 无论右侧总览栏是否开启，点击大题框均立即固定气泡并联动高亮右侧对应题卡
-        pinFillItem(d.hitItem.id);
+        // 无论右侧总览栏是否开启，单击大题框均切换固定/取消固定气泡（虚/实两态）并联动高亮右侧对应题卡
+        togglePinFillItem(d.hitItem.id);
       } else {
         openInlineEditor(d.hitItem);
       }
@@ -422,7 +423,7 @@ host.addEventListener("mouseleave", (ev) => {
     scheduleFxOnly();
   }
   const rel = ev && ev.relatedTarget;
-  if (rel && rel.closest && rel.closest(".fill-hover-pop")) return;
+  if (rel && rel.closest && rel.closest(".fill-hover-pop.pinned")) return;
   if (!getLockedFillItemId() && state.hoverItemId && state.hoverSource === "canvas" && !state.hoverInPopover) {
     scheduleHoverClear();
   }

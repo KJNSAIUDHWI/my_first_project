@@ -62,7 +62,7 @@ const TOUR_STEPS = [
   {
     selector: "#canvasHost",
     title: "核对原卷、改字与低置诊断",
-    desc: "滑过题框自动提饱和聚焦并弹出气泡，<b>点框固定</b>后再按行按空改字或 0/1 改判；开启低置信度后<b>右键低置框</b>可直查出错环节并一键信任，按住 <kbd>Alt</kbd> 透视原图。",
+    desc: "滑过题框自动穿透预览答案，<b>单击题框固定</b>后再移入卡片改字或 0/1 改判，再点 / <kbd>Esc</kbd> 取消固定；开启低置信度后<b>右键低置框</b>可直查出错环节并一键信任，按住 <kbd>Alt</kbd> 透视原图。",
     onEnter: () => { if (state.mode !== "view") setMode("view"); },
   },
   {

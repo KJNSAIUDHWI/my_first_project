@@ -27,6 +27,12 @@ def handle_post(self, ctx):
     path = unquote(parsed.path)
     origin = self.headers.get('Origin')
     if origin and origin != 'http://' + self.headers.get('Host', ''):
+        try:
+            drain_len = int(self.headers.get('Content-Length', '0'))
+            if 0 < drain_len <= 65536:
+                self.rfile.read(drain_len)
+        except (ValueError, OSError):
+            pass
         return self.reply({'error': '禁止跨站修改'}, 403)
     try:
         size = int(self.headers.get('Content-Length', '0'))

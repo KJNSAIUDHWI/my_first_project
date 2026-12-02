@@ -665,37 +665,33 @@
   .mini-grade-ratio {
     font-size: 11px; font-weight: 700; opacity: 0.95; font-variant-numeric: tabular-nums;
   }
+  /* 悬停未选中默认虚态（穿透预览）：显示完整答案但不承接鼠标事件，向上滑过题框永不卡顿 */
   .fill-hover-pop {
-    position: absolute; z-index: 48; pointer-events: auto;
+    position: absolute; z-index: 48; pointer-events: none; user-select: none;
     min-width: 0; width: max-content; max-width: min(680px, 90vw);
     background: #ffffff;
-    border: 1.5px solid var(--accent-bright);
+    border: 1.5px dashed var(--accent-bright);
     border-radius: 11px;
     padding: 8px 11px;
-    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.10);
     color: #0f172a;
     font-size: 16px; line-height: 1.45;
+    opacity: 0.94;
     cursor: default;
-    transition: left 0.18s cubic-bezier(0.22, 1, 0.36, 1), top 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease, border-color 0.14s ease;
+    transition: left 0.18s cubic-bezier(0.22, 1, 0.36, 1), top 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
   .fill-hover-pop.no-anim { transition: none !important; }
-  .fill-hover-pop.pop-enter { opacity: 0; }
-  /* 透明 hover 桥接区：消除气泡与题框之间 8px 断层，鼠标移向气泡时绝不断链 */
-  .fill-hover-pop.pos-above::after {
-    content: ""; position: absolute; left: 0; right: 0; bottom: -14px; height: 14px;
-  }
-  .fill-hover-pop.pos-below::after {
-    content: ""; position: absolute; left: 0; right: 0; top: -14px; height: 14px;
-  }
-  .fill-hover-pop.pos-right::after {
-    content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 14px;
-  }
+  /* 单击题框后转为实态（锁定交互）：开启 pointer-events 允许移入改字、改判、悬停看标准答案与双击重识 */
   .fill-hover-pop.pinned {
+    pointer-events: auto; user-select: auto;
+    opacity: 1;
     border-width: 2px;
+    border-style: solid;
     border-color: var(--accent-strong);
     box-shadow: 0 14px 34px var(--accent-shadow), 0 0 0 3px var(--accent-ring);
     z-index: 52;
   }
+  .fill-hover-pop.pop-enter, .fill-hover-pop.pinned.pop-enter { opacity: 0; }
   .fill-hover-pop.edited:not(.grade-correct):not(.grade-wrong):not(.grade-mixed):not(.grade-pending):not(.grade-unkeyed) {
     border-color: #16a34a; background: #f8fefb;
   }
@@ -748,6 +744,10 @@
   .fill-hover-pop.grade-pending {
     background: #e0f2fe; border-color: #0284c7;
   }
+  .fill-hover-pop.grade-pending.pinned {
+    border-color: #0369a1;
+    box-shadow: 0 14px 34px rgba(2, 132, 199, 0.22), 0 0 0 3px rgba(2, 132, 199, 0.20);
+  }
   .fill-hover-pop.grade-pending .margin-qno {
     background: #0284c7; box-shadow: 0 0 0 2.5px rgba(2, 132, 199, 0.22), 0 2px 8px rgba(2, 132, 199, 0.22);
   }
@@ -756,6 +756,11 @@
 
   .fill-hover-pop.grade-unkeyed {
     background: #f1f5f9; border-style: dashed; border-color: var(--grade-unkeyed);
+  }
+  .fill-hover-pop.grade-unkeyed.pinned {
+    border-style: solid;
+    border-color: var(--grade-unkeyed-hover);
+    box-shadow: 0 14px 34px rgba(100, 116, 139, 0.22), 0 0 0 3px rgba(100, 116, 139, 0.20);
   }
   .fill-hover-pop.grade-unkeyed .margin-qno {
     background: var(--grade-unkeyed); box-shadow: 0 0 0 2.5px rgba(100, 116, 139, 0.22);
