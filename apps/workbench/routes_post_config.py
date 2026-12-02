@@ -245,40 +245,28 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
         return True
 
     if path == "/api/config/import":
-        # 一键导入整包配置（工作台参数 + Agent 路径 + VLM 密钥/模型 + 可选自定义单价），自动脱敏返回
-        applied: list[str] = []
-        wb_part = body.get("workbench") if isinstance(body.get("workbench"), dict) else {}
-        if wb_part:
-            allowed_keys = {
-                "opencode_path", "zcode_exe", "zcode_cli", "agent_paths", "agent_custom_cmd",
-                "ai_helper_provider", "ai_default_mode", "ai_default_screenshot",
-                "infer_device", "yolo_batch", "cpu_workers", "api_concurrency",
-            }
-            clean_wb = {k: wb_part[k] for k in wb_part if k in allowed_keys}
-            if clean_wb:
-                core.save_config(clean_wb, state.batches_root)
-                applied.append(f"工作台配置({len(clean_wb)}项)")
+        # 一键导入整包配置（工作台参数 + Agent 路径 + VLM 多档案/密钥 + 可选自定义单价），自动脱敏返回
         vlm_part = body.get("vlm") if isinstance(body.get("vlm"), dict) else {}
-        vlm_res = None
-        if vlm_part and any(str(vlm_part.get(k) or "").strip() for k in ("provider", "base_url", "api_key", "model")):
-            vlm_res = core.save_vlm_settings(
-                provider=str(vlm_part.get("provider") or "doubao"),
-                base_url=str(vlm_part.get("base_url") or ""),
-                api_key=str(vlm_part.get("api_key") or ""),
-                model=str(vlm_part.get("model") or ""),
-                root=state.root,
-            )
-            if not vlm_res.get("ok"):
-                self._send_json(400, {"ok": False, "error": vlm_res.get("error") or "导入 VLM 密钥失败"})
-                return True
-            applied.append("大模型 API 配置与密钥")
         env_part = body.get("env") if isinstance(body.get("env"), dict) else {}
-        if env_part:
-            env_res = core.save_env_keys({str(k): str(v) for k, v in env_part.items() if str(v or "").strip()}, root=state.root)
-            if not env_res.get("ok"):
-                self._send_json(400, env_res)
+        touches_vlm = bool(vlm_part) or any(
+            k in env_part for k in ("VLM_PROVIDER", "VLM_BASE_URL", "VLM_MODEL", "VLM_API_KEY", "ARK_API_KEY")
+        )
+        if touches_vlm:
+            vlm_lock = state.get_vlm_lock_status()
+            if vlm_lock.get("locked"):
+                self._send_json(409, {
+                    "ok": False,
+                    "locked": True,
+                    "vlm_lock": vlm_lock,
+                    "error": f"当前有任务运行中（{vlm_lock.get('reason')}），运行过程中禁止修改或切换大模型配置，请等任务结束后再导入",
+                })
                 return True
-            applied.append(f".env 键值({len(env_part)}项)")
+        app_cfg = core._load_app_config_module(state.root)
+        imp_res = app_cfg.import_config_bundle(body, root=state.root, batches_root=state.batches_root)
+        if not imp_res.get("ok"):
+            self._send_json(400, imp_res)
+            return True
+        applied = list(imp_res.get("applied") or [])
         pricing_part = body.get("pricing_overrides") if isinstance(body.get("pricing_overrides"), list) else []
         if pricing_part:
             pricing_mod = _load_pricing_mod(state.root)
@@ -294,12 +282,21 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
             applied.append(f"自定义模型单价({len(pricing_part)}项)")
         state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
         msg = "配置导入完成：" + ("、".join(applied) if applied else "无变更")
-        state.bus.publish({"source": str(body.get("source") or "ai"), "step": "check", "status": "done", "message": msg})
+        vlm_safe = core.get_vlm_settings(state.root)
+        state.bus.publish({
+            "source": str(body.get("source") or "ai"),
+            "step": "vlm" if touches_vlm else "check",
+            "status": "done",
+            "vlm": vlm_safe,
+            "vlm_lock": state.get_vlm_lock_status(),
+            "message": msg,
+        })
         self._send_json(200, {
             "ok": True,
             "applied": applied,
             "message": msg,
-            "vlm": core.get_vlm_settings(state.root),
+            "vlm": vlm_safe,
+            "vlm_lock": state.get_vlm_lock_status(),
             "config": core.load_config(state.batches_root),
         })
         return True
@@ -340,25 +337,104 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
         self._send_json(200 if res["ok"] else 400, res)
         return True
 
+    if path == "/api/vlm/select":
+        vlm_lock = state.get_vlm_lock_status()
+        if vlm_lock.get("locked"):
+            self._send_json(409, {
+                "ok": False,
+                "locked": True,
+                "vlm_lock": vlm_lock,
+                "error": f"当前有任务运行中（{vlm_lock.get('reason')}），严禁在运行过程中切换大模型，请等待任务结束或先停止任务后再切换",
+            })
+            return True
+        pid = str(body.get("profile_id") or body.get("id") or "").strip()
+        res = core.select_vlm_profile(pid, root=state.root)
+        if res.get("ok"):
+            state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
+            state.bus.publish({
+                "source": str(body.get("source") or "gui"),
+                "step": "vlm",
+                "status": "done",
+                "vlm": res.get("config"),
+                "vlm_lock": state.get_vlm_lock_status(),
+                "message": res.get("message") or "",
+            })
+        self._send_json(200 if res.get("ok") else 400, {**res, "vlm_lock": state.get_vlm_lock_status()})
+        return True
+
+    if path == "/api/vlm/profile/delete":
+        pid = str(body.get("profile_id") or body.get("id") or "").strip()
+        vlm_lock = state.get_vlm_lock_status()
+        cur_vlm = core.get_vlm_settings(state.root)
+        if vlm_lock.get("locked") and pid and pid == cur_vlm.get("active"):
+            self._send_json(409, {
+                "ok": False,
+                "locked": True,
+                "vlm_lock": vlm_lock,
+                "error": f"当前正在使用该模型执行任务（{vlm_lock.get('reason')}），无法删除运行中的模型档案",
+            })
+            return True
+        res = core.delete_vlm_profile(pid, root=state.root)
+        if res.get("ok"):
+            state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
+            state.bus.publish({
+                "source": str(body.get("source") or "gui"),
+                "step": "vlm",
+                "status": "done",
+                "vlm": res.get("config"),
+                "vlm_lock": state.get_vlm_lock_status(),
+                "message": res.get("message") or "",
+            })
+        self._send_json(200 if res.get("ok") else 400, {**res, "vlm_lock": state.get_vlm_lock_status()})
+        return True
+
     if path == "/api/vlm/config":
+        vlm_lock = state.get_vlm_lock_status()
+        cur_vlm = core.get_vlm_settings(state.root)
+        req_pid = str(body.get("profile_id") or body.get("id") or "").strip()
+        req_activate = bool(body.get("activate", True))
+        if vlm_lock.get("locked"):
+            # 运行中允许仅保存一个非当前运行中的备用档案（activate=False 且非 active）；其余切换或修改运行中档案一律 409 拦截
+            if req_activate or not req_pid or req_pid == cur_vlm.get("active"):
+                self._send_json(409, {
+                    "ok": False,
+                    "locked": True,
+                    "vlm_lock": vlm_lock,
+                    "error": f"当前有任务运行中（{vlm_lock.get('reason')}），运行过程中禁止切换或改动当前运行模型，请等任务结束后再操作",
+                })
+                return True
         res = core.save_vlm_settings(
             provider=str(body.get("provider") or "doubao"),
             base_url=str(body.get("base_url") or ""),
             api_key=str(body.get("api_key") or ""),
             model=str(body.get("model") or ""),
             root=state.root,
+            profile_id=req_pid,
+            label=str(body.get("label") or ""),
+            clear_api_key=bool(body.get("clear_api_key", False)),
+            activate=req_activate,
         )
-        state.bus.publish({"source": "gui", "step": "check", "status": "done" if res.get("ok") else "error", "message": res.get("message") or res.get("error") or ""})
-        self._send_json(200 if res.get("ok") else 400, res)
+        if res.get("ok"):
+            state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
+        state.bus.publish({
+            "source": str(body.get("source") or "gui"),
+            "step": "vlm",
+            "status": "done" if res.get("ok") else "error",
+            "vlm": res.get("config"),
+            "vlm_lock": state.get_vlm_lock_status(),
+            "message": res.get("message") or res.get("error") or "",
+        })
+        self._send_json(200 if res.get("ok") else 400, {**res, "vlm_lock": state.get_vlm_lock_status()})
         return True
 
     if path == "/api/vlm/test":
         res = core.test_vlm_settings(
-            provider=str(body.get("provider") or "doubao"),
+            provider=str(body.get("provider") or ""),
             base_url=str(body.get("base_url") or ""),
             api_key=str(body.get("api_key") or ""),
             model=str(body.get("model") or ""),
             root=state.root,
+            profile_id=str(body.get("profile_id") or body.get("id") or ""),
         )
         self._send_json(200 if res.get("ok") else 400, res)
         return True
@@ -408,8 +484,18 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
     if path == "/api/repair/env":
         key = str(body.get("key") or "VLM_API_KEY")
         val = str(body.get("value") or "")
+        if key in ("VLM_PROVIDER", "VLM_BASE_URL", "VLM_MODEL", "VLM_API_KEY", "ARK_API_KEY"):
+            vlm_lock = state.get_vlm_lock_status()
+            if vlm_lock.get("locked"):
+                self._send_json(409, {
+                    "ok": False,
+                    "locked": True,
+                    "vlm_lock": vlm_lock,
+                    "error": f"当前有任务运行中（{vlm_lock.get('reason')}），运行过程中禁止修改大模型密钥配置",
+                })
+                return True
         res = core.save_env_key(key, val, root=state.root)
-        state.bus.publish({"source": "gui", "step": "check", "status": "done" if res["ok"] else "error", "message": res.get("message") or res.get("error") or ""})
+        state.bus.publish({"source": "gui", "step": "vlm", "status": "done" if res["ok"] else "error", "vlm": core.get_vlm_settings(state.root), "message": res.get("message") or res.get("error") or ""})
         self._send_json(200 if res["ok"] else 400, res)
         return True
 

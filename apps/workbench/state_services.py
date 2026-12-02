@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -123,6 +124,124 @@ class WorkbenchServicesMixin:
             PYTHONIOENCODING="utf-8",
             PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True",
         )
+
+
+    def _resolve_frozen_vlm(self, profile_id: str | None = None) -> tuple[dict, dict]:
+        """任务启动瞬间冻结本次所选 VLM 配置，返回 (完整内部配置, 对外脱敏摘要)。"""
+        app_cfg = core._load_app_config_module(self.root)
+        pid = str(profile_id or "").strip() or None
+        full = app_cfg.resolve_vlm_profile(self.root, profile_id=pid, respect_env=True)
+        summary = {
+            "id": str(full.get("profile_id") or full.get("provider") or ""),
+            "label": str(full.get("profile_label") or full.get("provider_label") or ""),
+            "provider": str(full.get("provider") or ""),
+            "model": str(full.get("model") or ""),
+        }
+        return full, summary
+
+
+    def get_vlm_lock_status(self) -> dict:
+        """检查当前是否有任何识别/补跑/蒸馏/答案解析任务正在运行（运行中严禁热切大模型）。"""
+        active_jobs: list[dict] = []
+        running_profile: dict | None = None
+        with self._lock:
+            pj = self.pipeline_job
+            if pj.get("running"):
+                kind = str(pj.get("kind") or "recognize")
+                lbl = (
+                    "手写识字 API"
+                    if kind == "transcribe"
+                    else ("失败图块补跑" if kind == "retry" else "自动识别流水线")
+                )
+                active_jobs.append({
+                    "kind": f"pipeline:{kind}",
+                    "label": lbl,
+                    "batch_id": str(pj.get("batch_id") or ""),
+                })
+                if isinstance(pj.get("vlm_profile"), dict):
+                    running_profile = dict(pj["vlm_profile"])
+            rj = self.routing_job
+            if rj.get("running"):
+                rk = str(rj.get("kind") or "execute")
+                lbl = "AI 自动选区" if rk == "auto_plan" else "API 标框蒸馏"
+                active_jobs.append({
+                    "kind": f"routing:{rk}",
+                    "label": lbl,
+                    "batch_id": str(rj.get("batch_id") or ""),
+                })
+                if running_profile is None and isinstance(rj.get("vlm_profile"), dict):
+                    running_profile = dict(rj["vlm_profile"])
+            pre = self.prelabel_job
+            if pre.get("running") and str(pre.get("engine") or "") == "vlm_api":
+                active_jobs.append({
+                    "kind": "prelabel:vlm_api",
+                    "label": f"{str(pre.get('task') or '').upper()} API 伪标注",
+                    "batch_id": "",
+                })
+                if running_profile is None and isinstance(pre.get("vlm_profile"), dict):
+                    running_profile = dict(pre["vlm_profile"])
+            if int(getattr(self, "_schema_parse_active", 0) or 0) > 0:
+                active_jobs.append({
+                    "kind": "schema_parse",
+                    "label": "标准答案流式解析",
+                    "batch_id": "",
+                })
+                if running_profile is None and isinstance(getattr(self, "_schema_parse_profile", None), dict):
+                    running_profile = dict(self._schema_parse_profile)
+
+        # 同时检查跨进程租约（例如通过独立 CLI 启动的识别/补跑任务）
+        if not active_jobs:
+            lease = core.read_pipeline_lease(self.batches_root)
+            if isinstance(lease, dict) and lease.get("active"):
+                l_kind = str(lease.get("kind") or "recognize")
+                lbl = "外部 CLI 补跑任务" if l_kind == "retry" else "外部 CLI 识别任务"
+                active_jobs.append({
+                    "kind": f"lease:{l_kind}",
+                    "label": lbl,
+                    "batch_id": str(lease.get("batch_id") or ""),
+                })
+
+        reasons = [
+            f"{j['label']}" + (f"（{j['batch_id']}）" if j.get("batch_id") else "")
+            for j in active_jobs
+        ]
+        return {
+            "locked": bool(active_jobs),
+            "reason": "、".join(reasons),
+            "reasons": reasons,
+            "active_jobs": active_jobs,
+            "running_profile": running_profile,
+        }
+
+
+    @contextmanager
+    def track_schema_parse(self, vlm_summary: dict | None = None):
+        """追踪标准答案 VLM 解析运行区间，使解析期间同样触发运行中防热切锁并推送 SSE。"""
+        with self._lock:
+            self._schema_parse_active = int(getattr(self, "_schema_parse_active", 0) or 0) + 1
+            if vlm_summary:
+                self._schema_parse_profile = dict(vlm_summary)
+        self.bus.publish({
+            "source": "gui",
+            "step": "vlm_lock",
+            "status": "running",
+            "vlm_lock": self.get_vlm_lock_status(),
+            "message": "",
+        })
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._schema_parse_active = max(0, int(getattr(self, "_schema_parse_active", 1) or 1) - 1)
+                if self._schema_parse_active == 0:
+                    self._schema_parse_profile = None
+            self.bus.publish({
+                "source": "gui",
+                "step": "vlm_lock",
+                "status": "done",
+                "vlm_lock": self.get_vlm_lock_status(),
+                "message": "",
+            })
 
 
     def pipeline_job_snapshot(self) -> dict:

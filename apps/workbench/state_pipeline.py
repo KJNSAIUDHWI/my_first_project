@@ -133,8 +133,10 @@ class WorkbenchPipelineMixin:
         source: str = "gui",
         mode: str = "auto",
         only_missing: bool = False,
+        vlm_profile: str | None = None,
     ) -> dict:
         diag_mod = core._load_diag_module(self.root)
+        app_cfg = core._load_app_config_module(self.root)
         src = source if source in ("gui", "cli", "ai") else "gui"
         work_mode = core.get_work_mode(self.batches_root)
         req_mode = str(mode or "auto").strip().lower()
@@ -144,6 +146,12 @@ class WorkbenchPipelineMixin:
             eff_mode = "detect_only" if work_mode == "iteration" else "full"
         else:
             eff_mode = req_mode
+
+        req_profile = str(vlm_profile or "").strip() or None
+        try:
+            frozen_vlm, vlm_summary = self._resolve_frozen_vlm(req_profile)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
         with self._lock:
             if self.pipeline_job["running"]:
@@ -167,13 +175,14 @@ class WorkbenchPipelineMixin:
                 return {"ok": False, "error": lease_res.get("error") or "已有任务运行中"}
             lease_token = str(lease_res["lease"]["token"])
             self._pipeline_lease_token = lease_token
-            # 原子占位，防止双击在 3 秒深度环境检查窗口内拉起双份识别进程
+            # 原子占位，防止双击在 3 秒深度环境检查窗口内拉起双份识别进程，同时锁定本次 VLM 模型档案
             self.pipeline_job.update({
                 "running": True,
                 "kind": "transcribe" if eff_mode == "transcribe_only" else "recognize",
                 "mode": eff_mode,
                 "batch_id": active["batch_id"],
                 "source": src,
+                "vlm_profile": vlm_summary,
                 "status": "checking",
                 "error_report": None,
             })
@@ -222,17 +231,17 @@ class WorkbenchPipelineMixin:
                 "error": f"【{err_mod}】{err_reason}。修复建议：{err_fix}",
                 "diagnostic": err_report,
             }
-        if need_api_key and not rep.get("has_valid_api_key"):
+        if need_api_key and not frozen_vlm.get("api_key"):
             reason = (
-                ".env 中的 API Key 仍是模板占位文字（your_...），未配置真实密钥。"
-                if rep.get("placeholder_api_key")
-                else "尚未配置视觉大模型 API Key，无法转录填空题和姓名学号。"
+                f"config.json 中档案「{vlm_summary['label']}」的 API Key 仍是模板占位文字（your_...），未配置真实密钥。"
+                if frozen_vlm.get("placeholder_detected")
+                else f"档案「{vlm_summary['label']}」尚未配置视觉大模型 API Key，无法转录填空题和姓名学号。"
             )
             err_report = {
                 "module": "视觉大模型 API 配置",
                 "title": "请先配置有效的视觉大模型 API Key",
                 "reason": reason,
-                "fix": "请点击右上角「⚙ 大模型 API」，选择服务商、填入真实密钥并点击「测试连通性」通过后再启动识别。",
+                "fix": "请点击右上角「API」，选择服务商档案、填入真实密钥并点击「测试连通性」通过后再启动识别。",
                 "exit_code": diag_mod.EXIT_API_CONFIG_ERROR,
             }
             _abort_lease()
@@ -247,7 +256,7 @@ class WorkbenchPipelineMixin:
                 })
             return {
                 "ok": False,
-                "error": f"【视觉大模型 API】{reason} 请先点击右上角「⚙ 大模型 API」配置。",
+                "error": f"【视觉大模型 API】{reason} 请先点击右上角「API」配置。",
                 "diagnostic": err_report,
             }
 
@@ -257,15 +266,20 @@ class WorkbenchPipelineMixin:
             if eff_mode == "detect_only"
             else ("手写识字 API（仅以最新 M3 框为输入）" if eff_mode == "transcribe_only" else "完整识别 + 手写转录")
         )
+        vlm_log_line = (
+            f"锁定视觉模型：{vlm_summary['label']} ({vlm_summary['model']})"
+            if need_api_key else "纯本地检测（不调用视觉 API）"
+        )
         with self._lock:
             self.pipeline_job = {
                 "running": True,
                 "kind": "transcribe" if eff_mode == "transcribe_only" else "recognize",
                 "mode": eff_mode,
                 "batch_id": active["batch_id"],
+                "vlm_profile": vlm_summary,
                 "logs": [
                     f"[{core.now_str()}] 启动流水线：{active['batch_id']}（共 {active['total_images']} 张 · {mode_desc}）",
-                    f"[{core.now_str()}] 设备策略：{rep.get('effective_device_label')} | YOLO Batch：{infer_cfg['yolo_batch'] or '自动'} | 线程：{infer_cfg['cpu_workers'] or '自动'} | API 并发：{infer_cfg['api_concurrency']}",
+                    f"[{core.now_str()}] {vlm_log_line} | 设备：{rep.get('effective_device_label')} | Batch：{infer_cfg['yolo_batch'] or '自动'} | 线程：{infer_cfg['cpu_workers'] or '自动'} | API 并发：{infer_cfg['api_concurrency']}",
                 ],
                 "status": "running",
                 "returncode": None,
@@ -313,7 +327,14 @@ class WorkbenchPipelineMixin:
             }
 
         def worker():
-            self.bus.publish({"source": src, "step": "recognize", "status": "running", "mode": eff_mode, "message": f"正在执行：{mode_desc}（{active['batch_id']}，共 {active['total_images']} 张）..."})
+            self.bus.publish({
+                "source": src,
+                "step": "recognize",
+                "status": "running",
+                "mode": eff_mode,
+                "vlm_lock": self.get_vlm_lock_status(),
+                "message": f"正在执行：{mode_desc}（{active['batch_id']}，共 {active['total_images']} 张）...",
+            })
             cmd = [
                 sys.executable,
                 "-B",
@@ -342,6 +363,8 @@ class WorkbenchPipelineMixin:
             batch_schema = core.batch_root_dir(active) / "exam_schema.json"
             if batch_schema.is_file():
                 cmd += ["--schema", str(batch_schema)]
+            if vlm_summary.get("id"):
+                cmd += ["--vlm-profile", str(vlm_summary["id"])]
             creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             last_sse_ts = 0.0
             last_error_diag = None
@@ -355,7 +378,7 @@ class WorkbenchPipelineMixin:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    env=self._utf8_env(),
+                    env=app_cfg.freeze_vlm_env(frozen_vlm, self._utf8_env()),
                     creationflags=creation,
                 )
                 with self._lock:
@@ -529,7 +552,8 @@ class WorkbenchPipelineMixin:
                     if last_error_diag and not was_stopped:
                         self.pipeline_job["error_report"] = last_error_diag
                     self.pipeline_job["logs"].append(f"[结束] 退出码 {rc}（{exit_info['title']}）· {msg}")
-                self.bus.publish({"source": src, "step": "recognize", "status": final_status, "message": msg})
+                _abort_lease()
+                self.bus.publish({"source": src, "step": "recognize", "status": final_status, "vlm_lock": self.get_vlm_lock_status(), "message": msg})
             except Exception as exc:
                 diag = diag_mod.diagnose_exception(exc, default_module="工作台任务调度")
                 with self._lock:
@@ -540,7 +564,8 @@ class WorkbenchPipelineMixin:
                     self.pipeline_job["exit_info"] = diag_mod.describe_exit_code(diag.get("exit_code", 1))
                     self.pipeline_job["error_report"] = diag
                     self.pipeline_job["logs"].append(f"[异常·{diag['module']}] {diag['title']}：{diag['reason']}")
-                self.bus.publish({"source": src, "step": "recognize", "status": "error", "message": f"启动识别失败：{diag['title']}"})
+                _abort_lease()
+                self.bus.publish({"source": src, "step": "recognize", "status": "error", "vlm_lock": self.get_vlm_lock_status(), "message": f"启动识别失败：{diag['title']}"})
             finally:
                 _abort_lease()
 
@@ -572,10 +597,15 @@ class WorkbenchPipelineMixin:
         return {"ok": True, "message": "已停止自动识别"}
 
 
-    def start_retry_failed(self, batch_id: str | None = None, source: str = "gui") -> dict:
+    def start_retry_failed(self, batch_id: str | None = None, source: str = "gui", vlm_profile: str | None = None) -> dict:
         """在后台仅补跑当前批次失败或结构异常的图块（不重复扣费，JSON/结构异常自动降级单题重试）。"""
         diag_mod = core._load_diag_module(self.root)
         src = source if source in ("gui", "cli", "ai") else "gui"
+        req_profile = str(vlm_profile or "").strip() or None
+        try:
+            frozen_vlm, vlm_summary = self._resolve_frozen_vlm(req_profile)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         with self._lock:
             if self.pipeline_job["running"]:
                 return {"ok": False, "error": "当前已有识别或补跑任务正在运行，请稍候"}
@@ -593,7 +623,7 @@ class WorkbenchPipelineMixin:
             page_fail_n = int((cur_summary.get("stats") or {}).get("page_failures") or 0)
             if page_fail_n > 0:
                 # 存在本地检测失败页：直接断点续跑流水线（跳过已成功缓存页与已转录题块，仅补跑失败页）
-                return self.start_pipeline(active["batch_id"], source=src)
+                return self.start_pipeline(active["batch_id"], source=src, vlm_profile=req_profile)
             lease_res = core.acquire_pipeline_lease(
                 "retry",
                 active["batch_id"],
@@ -610,11 +640,12 @@ class WorkbenchPipelineMixin:
                 "kind": "retry",
                 "batch_id": active["batch_id"],
                 "source": src,
+                "vlm_profile": vlm_summary,
                 "status": "running",
                 "returncode": None,
                 "exit_info": None,
                 "error_report": None,
-                "logs": [f"[{core.now_str()}] 启动失败图块补跑（仅重跑失败项，不重复扣费）：{active['batch_id']}"],
+                "logs": [f"[{core.now_str()}] 启动失败图块补跑（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，不重复扣费）：{active['batch_id']}"],
             })
 
         def worker():
@@ -632,7 +663,7 @@ class WorkbenchPipelineMixin:
                             self.pipeline_job["logs"] = self.pipeline_job["logs"][-200:]
                     self.bus.publish({"source": src, "step": "recognize", "status": "running", "message": msg})
 
-                res = mod.retry_failed_grids(rec_dir, concurrency=infer_cfg["api_concurrency"], progress_cb=cb, actor=src)
+                res = mod.retry_failed_grids(rec_dir, concurrency=infer_cfg["api_concurrency"], progress_cb=cb, actor=src, vlm_cfg=frozen_vlm)
                 run_summary = self._read_run_stats(rec_dir)
                 ok = bool(res.get("ok"))
                 rem = int(res.get("remaining_failures") or 0)

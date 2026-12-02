@@ -769,9 +769,9 @@ class WorkbenchTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(res["config"]["api_concurrency"], 6)
             self.assertTrue(res["config"]["ai_default_screenshot"])
-            # 响应只含脱敏密钥，不含明文
+            # 响应只含脱敏密钥，不含明文；且统一落盘到根目录 config.json
             self.assertNotIn(fake_key, json.dumps(res, ensure_ascii=False))
-            self.assertTrue((iso_root / ".env").is_file())
+            self.assertTrue((iso_root / "config.json").is_file())
 
             # 默认导出（脱敏）不含明文密钥
             with urllib.request.urlopen(f"{base}/api/config/export", timeout=5) as r:

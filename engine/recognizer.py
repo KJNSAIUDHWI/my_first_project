@@ -79,6 +79,7 @@ def main():
     parser.add_argument('--concurrency', type=int, default=4, choices=range(1, 13))
     parser.add_argument('--memory-crops', action='store_true', help='内存暂存 Crop 与拼图（启动前自动内存评估，API 返回即释放）')
     parser.add_argument('--schema', type=Path, default=None, help='可选试卷结构与标准答案 exam_schema.json 路径')
+    parser.add_argument('--vlm-profile', default=None, help='本次识别使用的 VLM 配置档案 ID（默认使用 config.json 当前激活档案）')
     args = parser.parse_args()
     try:
         if args.transcribe_from_results:
@@ -90,6 +91,7 @@ def main():
                 only_missing=args.only_missing,
                 memory_crops=args.memory_crops,
                 filter_unmatched_m3=args.filter_unmatched_m3,
+                vlm_profile=args.vlm_profile,
             )
         else:
             run(args)

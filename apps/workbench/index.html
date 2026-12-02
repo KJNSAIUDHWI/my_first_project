@@ -31,7 +31,11 @@
       <button id="btnEnvPill" class="env-status-pill ok hidden" type="button" title="查看运行环境与高级硬件调参"><i class="dot"></i><span id="envPillText">就绪</span></button>
       <button id="btnLanShare" class="btn sm hidden" type="button" title="复制局域网网址，邀请同网设备一起审阅"><i data-ico="share"></i><span>协作</span></button>
       <button id="btnOpenAi" class="btn sm hidden" type="button" title="打开可拖动 AI 帮手浮窗"><i data-ico="sparkles"></i><span>AI 帮手</span></button>
-      <button id="btnOpenVlm" class="btn sm hidden" type="button" title="配置大模型视觉 API"><i data-ico="settings"></i><span>API</span></button>
+      <div id="vlmQuickWrap" class="vlm-quick-wrap hidden" title="任务开始前切换视觉大模型（运行中锁定）">
+        <span id="vlmQuickLockIco" class="vlm-lock-ico hidden" aria-hidden="true"><i data-ico="lock" class="ui-ico-xs"></i></span>
+        <select id="vlmQuickSelect" class="vlm-quick-select" aria-label="当前视觉大模型档案"></select>
+        <button id="btnOpenVlm" class="btn sm vlm-quick-cfg-btn" type="button" title="管理多个视觉大模型 API 档案与密钥"><i data-ico="settings"></i><span>API</span></button>
+      </div>
       <button id="btnOpenUpdate" class="btn sm hidden" type="button" title="检查并一键获取 GitHub 最新版本"><i data-ico="cloudDownload"></i><span>更新</span></button>
       <button id="btnOpenGuide" class="btn sm" type="button" title="操作引导"><i data-ico="help"></i><span>引导</span></button>
       <span id="rolePill" class="role-pill collab hidden"><i class="dot"></i><span>协作者</span></span>
@@ -510,6 +514,11 @@
 
     <div class="ingest-cta-bar">
       <div class="ingest-cta-actions">
+        <div id="ingestVlmWrap" class="vlm-prerun-pill" title="任务开始前可在此切换识别使用的视觉大模型（运行中锁定）">
+          <span class="vlm-prerun-lbl">识别模型</span>
+          <span id="ingestVlmLockIco" class="vlm-lock-ico hidden" aria-hidden="true"><i data-ico="lock" class="ui-ico-xs"></i></span>
+          <select id="ingestVlmSelect" class="vlm-prerun-select" aria-label="本次识别使用的视觉大模型"></select>
+        </div>
         <div class="cta-hover-wrap" id="ctaHoverWrap">
           <div class="cta-hover-card" id="ctaHoverCard" role="tooltip">
             <div class="cta-hover-title" id="ctaHoverTitle">轻量改卷 · 内存暂存模式</div>
@@ -535,6 +544,10 @@
         </div>
         <div class="row" id="hostBatchActions">
           <select id="batchSelect" class="input" style="width:auto;min-width:170px;padding:6px 10px;font-size:13px"></select>
+          <div id="overviewVlmWrap" class="vlm-prerun-pill is-compact" title="任务开始前切换视觉大模型（运行中锁定）">
+            <span id="overviewVlmLockIco" class="vlm-lock-ico hidden" aria-hidden="true"><i data-ico="lock" class="ui-ico-xs"></i></span>
+            <select id="overviewVlmSelect" class="vlm-prerun-select" aria-label="识别任务视觉模型"></select>
+          </div>
           <button class="btn primary sm" id="btnStartRecognize" type="button">开始识别</button>
           <button class="btn danger sm hidden" id="btnStopRecognize" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
           <button class="btn warn sm hidden" id="btnRetryFailed" type="button" title="仅重跑失败题块，不重复扣费"><i data-ico="refresh"></i><span>补跑失败</span></button>
@@ -1212,46 +1225,83 @@
   </div>
 </dialog>
 
-<!-- 大模型 API 设置弹窗 -->
-<dialog id="vlmDialog" style="width:min(490px,92vw)">
-  <div class="between" style="margin-bottom:8px">
-    <h3 style="margin:0;font-size:16px">大模型视觉 API 配置</h3>
+<!-- 大模型 API 多档案配置弹窗 -->
+<dialog id="vlmDialog" style="width:min(740px,94vw)">
+  <div class="between" style="margin-bottom:6px">
+    <div class="row" style="gap:8px">
+      <h3 style="margin:0;font-size:16px">大模型视觉 API 多档案配置</h3>
+      <span class="badge ok" id="vlmProfileCountBadge">1 个档案</span>
+    </div>
     <button class="btn xs" id="btnCloseVlm" type="button">关闭</button>
   </div>
-  <p class="muted" style="margin:0 0 12px">支持豆包、小米 MiMo、DeepSeek、通义、智谱及 OpenAI 兼容中转站。</p>
-  <div class="field" style="margin-bottom:10px">
-    <label>运营商</label>
-    <select id="vlmProvider" class="input"></select>
-    <div id="vlmNote" class="muted" style="font-size:11.5px;margin-top:3px"></div>
+  <p class="muted" style="margin:0 0 10px;font-size:12px">支持保存多份运营商与中转站 API Key，明文存于根目录 <code>config.json</code>（已隔离不上传 GitHub），任务开始前可一键切换。</p>
+  <div id="vlmLockBanner" class="vlm-lock-banner hidden">
+    <i data-ico="lock" class="ui-ico-xs"></i>
+    <span id="vlmLockBannerText">当前有任务运行中，禁止切换或修改运行中的模型（可新增或编辑其他备用档案）。</span>
   </div>
-  <div class="field" style="margin-bottom:10px">
-    <label>站点地址 (Base URL)</label>
-    <input id="vlmBaseUrl" class="input" placeholder="https://...">
-  </div>
-  <div class="field" style="margin-bottom:10px">
-    <label>模型名称 (Model ID)</label>
-    <input id="vlmModel" class="input" placeholder="如 doubao-seed-2-1-lite-260915">
-  </div>
-  <div class="field" style="margin-bottom:10px">
-    <label>API Key <span id="vlmKeyHint" class="muted" style="font-weight:400"></span></label>
-    <input id="vlmApiKey" type="password" class="input" placeholder="留空则保留当前已存密钥">
-  </div>
-  <div class="vlm-price-bar">
-    <span id="vlmPriceText" class="muted" style="font-size:12px">正在读取本地官方定价...</span>
-    <div class="row" style="gap:6px">
-      <button class="btn xs ghost" id="btnToggleCustomPrice" type="button">手动填价</button>
-      <button class="btn xs" id="btnRefreshPrice" type="button" title="从各模型官网重新抓取定价并永久保存到本地">↻ 更新官网价格</button>
+
+  <div class="vlm-modal-grid">
+    <div class="vlm-profile-sidebar">
+      <div class="vlm-sidebar-head">
+        <span>已保存档案</span>
+        <button class="btn xs soft" id="btnAddVlmProfile" type="button"><i data-ico="plus" class="ui-ico-xs"></i><span>新增</span></button>
+      </div>
+      <div id="vlmProfileList" class="vlm-profile-list"></div>
     </div>
-  </div>
-  <div id="vlmCustomPriceBox" class="vlm-price-custom hidden">
-    <div class="field"><label style="font-size:11.5px">输入单价 (元/百万)</label><input id="vlmPriceIn" class="input" type="number" step="0.01" min="0" placeholder="0.80"></div>
-    <div class="field"><label style="font-size:11.5px">输出单价 (元/百万)</label><input id="vlmPriceOut" class="input" type="number" step="0.01" min="0" placeholder="2.70"></div>
-    <button class="btn sm" id="btnSaveCustomPrice" type="button">保存单价</button>
-  </div>
-  <div id="vlmStatus" style="font-size:12.5px;min-height:18px;margin-bottom:10px"></div>
-  <div class="row" style="justify-content:flex-end">
-    <button class="btn sm" id="btnTestVlm" type="button">测试连通性</button>
-    <button class="btn primary sm" id="btnSaveVlm" type="button">保存</button>
+
+    <div class="vlm-profile-editor">
+      <div class="vlm-editor-row2">
+        <div class="field">
+          <label>档案名称</label>
+          <input id="vlmProfileLabel" class="input" placeholder="如：豆包主力 / MiMo 备用" maxlength="32">
+        </div>
+        <div class="field">
+          <label>档案标识 (ID)</label>
+          <input id="vlmProfileId" class="input" placeholder="留空自动生成，如 relay_1" maxlength="48">
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>运营商预设</label>
+        <select id="vlmProvider" class="input"></select>
+        <div id="vlmNote" class="muted" style="font-size:11.5px;margin-top:3px"></div>
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>站点地址 (Base URL)</label>
+        <input id="vlmBaseUrl" class="input" placeholder="https://...">
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>模型名称 (Model ID)</label>
+        <input id="vlmModel" class="input" placeholder="如 doubao-seed-2-1-lite-260915">
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>API Key <span id="vlmKeyHint" class="muted" style="font-weight:400"></span></label>
+        <div class="vlm-key-row">
+          <input id="vlmApiKey" type="password" class="input" placeholder="留空则保留此档案已存密钥">
+          <button class="btn xs" id="btnToggleVlmKeyVis" type="button" title="显示或隐藏输入的 API Key"><i data-ico="eye" class="ui-ico-xs"></i></button>
+        </div>
+      </div>
+      <div class="vlm-price-bar">
+        <span id="vlmPriceText" class="muted" style="font-size:12px">正在读取本地官方定价...</span>
+        <div class="row" style="gap:6px">
+          <button class="btn xs ghost" id="btnToggleCustomPrice" type="button">手动填价</button>
+          <button class="btn xs" id="btnRefreshPrice" type="button" title="从各模型官网重新抓取定价并永久保存到本地">↻ 更新官网价格</button>
+        </div>
+      </div>
+      <div id="vlmCustomPriceBox" class="vlm-price-custom hidden">
+        <div class="field"><label style="font-size:11.5px">输入单价 (元/百万)</label><input id="vlmPriceIn" class="input" type="number" step="0.01" min="0" placeholder="0.80"></div>
+        <div class="field"><label style="font-size:11.5px">输出单价 (元/百万)</label><input id="vlmPriceOut" class="input" type="number" step="0.01" min="0" placeholder="2.70"></div>
+        <button class="btn sm" id="btnSaveCustomPrice" type="button">保存单价</button>
+      </div>
+      <div id="vlmStatus" style="font-size:12.5px;min-height:18px;margin-bottom:10px"></div>
+      <div class="between" style="gap:8px;flex-wrap:wrap">
+        <button class="btn xs ghost" id="btnDeleteVlmProfile" type="button" style="color:var(--err)"><i data-ico="trash" class="ui-ico-xs"></i><span>删除档案</span></button>
+        <div class="row" style="gap:6px">
+          <button class="btn sm" id="btnTestVlm" type="button">测试连通性</button>
+          <button class="btn sm" id="btnSaveVlmOnly" type="button">仅保存</button>
+          <button class="btn primary sm" id="btnSaveVlm" type="button">保存并启用</button>
+        </div>
+      </div>
+    </div>
   </div>
 </dialog>
 

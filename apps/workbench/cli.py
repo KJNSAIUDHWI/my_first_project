@@ -131,11 +131,13 @@ def main():
 
     p_run = sub.add_parser("run", parents=[common], help="通过 Hub（或共享租约）运行自动识别流水线")
     p_run.add_argument("--batch", default=None)
+    p_run.add_argument("--vlm-profile", default=None, help="本次识别使用的 VLM 档案 ID（任务开始前指定）")
     p_run.add_argument("--detach", action="store_true", help="提交到 Hub 后立即返回不等待结束")
 
     p_rty = sub.add_parser("retry", parents=[common], help="仅补跑失败或结构异常题块（自动单题降级）")
     p_rty.add_argument("--batch", default=None)
     p_rty.add_argument("--concurrency", type=int, default=None)
+    p_rty.add_argument("--vlm-profile", default=None, help="本次补跑使用的 VLM 档案 ID")
     p_rty.add_argument("--detach", action="store_true")
 
     sub.add_parser("stop", parents=[common], help="停止工作台正在运行的识别/补跑任务")
@@ -144,7 +146,8 @@ def main():
     p_bench.add_argument("--samples", type=int, default=4)
     p_bench.add_argument("--detach", action="store_true")
 
-    sub.add_parser("vlm-test", parents=[common], help="测试视觉大模型 API 连通性（64x64 图）")
+    p_vt = sub.add_parser("vlm-test", parents=[common], help="测试视觉大模型 API 连通性（64x64 图）")
+    p_vt.add_argument("--vlm-profile", "--profile", dest="vlm_profile", default="", help="测试指定 VLM 档案 ID（默认测当前激活档案）")
 
     sub.add_parser("status", parents=[common], help="查看当前批次、各审核进度与在线成员")
 
@@ -182,10 +185,14 @@ def main():
     p_pre.add_argument("--max-cost", type=float, default=0.0, help="预算上限（元 CNY，0=不限）")
     p_pre.add_argument("--overwrite", action="store_true", help="重跑尚未审核的预标注（绝不覆盖已审）")
     p_pre.add_argument("--m3-mode", default="block_only", choices=["block_only", "block_and_num"])
+    p_pre.add_argument("--vlm-profile", default=None, help="本次 API 预标注使用的 VLM 档案 ID")
     p_pre.add_argument("--detach", action="store_true", help="通过 Hub 后台运行并立即返回")
 
-    p_cfg = sub.add_parser("config", parents=[common], help="查看/修改配置、导入 VLM 密钥或整包导入导出配置")
-    p_cfg.add_argument("action", nargs="?", default="get", choices=["get", "set", "set-vlm", "import", "export"])
+    p_cfg = sub.add_parser("config", parents=[common], help="查看/修改配置、管理多 VLM 档案或整包导入导出配置")
+    p_cfg.add_argument("action", nargs="?", default="get", choices=["get", "set", "profiles", "set-vlm", "select-vlm", "delete-vlm", "import", "export"])
+    p_cfg.add_argument("--profile", "--vlm-profile", dest="profile", default="", help="VLM 档案 ID（如 doubao / mimo / relay_1）")
+    p_cfg.add_argument("--label", default="", help="VLM 档案显示名称")
+    p_cfg.add_argument("--no-activate", action="store_true", help="set-vlm 时仅保存该档案，不切换当前生效模型")
     p_cfg.add_argument("--provider", default="")
     p_cfg.add_argument("--base-url", default="")
     p_cfg.add_argument("--model", default="")
@@ -303,6 +310,7 @@ def main():
     p_rt.add_argument("--max-cost", type=float, default=0.0, help="增量 API 标框预算上限（元 CNY）")
     p_rt.add_argument("--m3-mode", default="block_and_num", choices=["block_only", "block_and_num"])
     p_rt.add_argument("--only-missing", action="store_true", help="transcribe 时跳过位置未变且已转录的 M3 题块")
+    p_rt.add_argument("--vlm-profile", default=None, help="本次路由蒸馏/识字使用的 VLM 档案 ID")
     p_rt.add_argument("--reset", action="store_true", help="cluster 时重置已有选区为全本地 YOLO")
     p_rt.add_argument("--detach", action="store_true", help="提交后台任务后立即返回")
 

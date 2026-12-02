@@ -22,7 +22,11 @@ def handle_get(self, state, path: str, parsed) -> bool:
     if path == "/api/vlm/config":
         if not self._require_host():
             return True
-        self._send_json(200, {"ok": True, **core.get_vlm_settings(state.root)})
+        self._send_json(200, {
+            "ok": True,
+            **core.get_vlm_settings(state.root),
+            "vlm_lock": state.get_vlm_lock_status(),
+        })
         return True
 
     if path == "/api/pricing":
@@ -119,26 +123,16 @@ def handle_get(self, state, path: str, parsed) -> bool:
             return True
         qs = urllib.parse.parse_qs(parsed.query)
         inc_sec = qs.get("include_secrets", ["0"])[0] in ("1", "true", "yes")
-        cfg_now = core.load_config(state.batches_root)
-        vlm_now = core.get_vlm_settings(state.root)
-        vlm_export = {
-            "provider": vlm_now.get("provider", "doubao"),
-            "base_url": vlm_now.get("base_url", ""),
-            "model": vlm_now.get("model", ""),
-        }
-        if inc_sec:
-            raw_key = core._read_env_key(state.root, "VLM_API_KEY") or core._read_env_key(state.root, "ARK_API_KEY")
-            if raw_key:
-                vlm_export["api_key"] = raw_key
-        else:
-            vlm_export["api_key_masked"] = vlm_now.get("api_key_masked", "")
+        app_cfg = core._load_app_config_module(state.root)
+        bundle = app_cfg.export_config_bundle(
+            state.root,
+            batches_root=state.batches_root,
+            include_secrets=inc_sec,
+        )
         self._send_json(200, {
             "ok": True,
-            "schema_version": 1,
             "exported_at": core.now_str(),
-            "include_secrets": inc_sec,
-            "workbench": cfg_now,
-            "vlm": vlm_export,
+            **bundle,
         })
         return True
 
@@ -372,6 +366,8 @@ def handle_get(self, state, path: str, parsed) -> bool:
             "pipeline_lease": core.read_pipeline_lease(state.batches_root) if self._is_host() else None,
             "infer_settings": core.get_infer_settings(state.batches_root) if self._is_host() else {},
             "hardware": hw_snap,
+            "vlm": core.get_vlm_settings(state.root) if self._is_host() else None,
+            "vlm_lock": state.get_vlm_lock_status() if self._is_host() else None,
             "last_check": state.last_check if self._is_host() else None,
             "config": cfg_cur,
         })

@@ -148,6 +148,8 @@ class WorkbenchState(WorkbenchServicesMixin, WorkbenchPipelineMixin, WorkbenchRo
             "errors": [],
         }
         self._routing_cancel = threading.Event()
+        self._schema_parse_active: int = 0
+        self._schema_parse_profile: dict | None = None
         self._pipeline_proc: subprocess.Popen | None = None
         self._pipeline_lease_token: str = ""
         self._train_proc: subprocess.Popen | None = None

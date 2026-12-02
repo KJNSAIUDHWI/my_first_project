@@ -118,23 +118,18 @@ def _load_vlm_module(root: Path = ROOT):
     return rec_api
 
 
+def _load_app_config_module(root: Path = ROOT):
+    root_s = str(root)
+    if root_s not in sys.path:
+        sys.path.insert(0, root_s)
+    from engine import app_config  # noqa: E402
+    return app_config
+
+
 def get_vlm_settings(root: Path = ROOT) -> dict:
-    """获取当前大模型视觉 API 配置（对前端脱敏返回 Key）及所有运营商预设。"""
-    rec_api = _load_vlm_module(root)
-    cfg = rec_api.load_vlm_config(root)
-    key = cfg.get("api_key") or ""
-    masked = f"{key[:4]}****{key[-4:]}" if len(key) >= 8 else ("已配置" if key else "")
-    return {
-        "provider": cfg["provider"],
-        "provider_label": cfg["provider_label"],
-        "base_url": cfg["base_url"],
-        "endpoint": cfg["endpoint"],
-        "model": cfg["model"],
-        "has_key": bool(key),
-        "placeholder_detected": bool(cfg.get("placeholder_detected")),
-        "api_key_masked": masked,
-        "presets": list(rec_api.VLM_PRESETS.values()),
-    }
+    """获取当前大模型视觉 API 配置（对前端脱敏返回 Key）、全部档案列表及运营商预设。"""
+    app_cfg = _load_app_config_module(root)
+    return app_cfg.list_vlm_profiles_safe(root)
 
 
 def save_vlm_settings(
@@ -143,51 +138,62 @@ def save_vlm_settings(
     api_key: str = "",
     model: str = "",
     root: Path = ROOT,
+    *,
+    profile_id: str = "",
+    label: str = "",
+    clear_api_key: bool = False,
+    activate: bool = True,
 ) -> dict:
-    """保存多运营商/自定义中转站视觉 API 配置到项目 .env（留空 api_key 则保留原 Key）。"""
-    rec_api = _load_vlm_module(root)
-    prov = (provider or "doubao").strip()
-    if prov not in rec_api.VLM_PRESETS:
-        prov = "custom"
-    preset = rec_api.VLM_PRESETS[prov]
-    eff_base = (base_url or "").strip() or preset["base_url"]
-    eff_model = (model or "").strip() or preset["model"]
-    if not eff_base:
-        return {"ok": False, "error": "请填写站点地址（Base URL）"}
-    if not eff_model:
-        return {"ok": False, "error": "请填写模型名称"}
+    """新增或更新 VLM 档案并落盘到根目录 config.json（留空 api_key 则保留原 Key）。"""
+    app_cfg = _load_app_config_module(root)
+    return app_cfg.upsert_vlm_profile(
+        profile_id=profile_id,
+        label=label,
+        provider=provider,
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        clear_api_key=clear_api_key,
+        activate=activate,
+        root=root,
+    )
 
-    updates = {
-        "VLM_PROVIDER": prov,
-        "VLM_BASE_URL": eff_base,
-        "VLM_MODEL": eff_model,
-    }
-    new_key = (api_key or "").strip()
-    if new_key:
-        updates["VLM_API_KEY"] = new_key
-        if prov == "doubao":
-            updates["ARK_API_KEY"] = new_key
-    save_env_keys(updates, root=root)
 
-    return {"ok": True, "message": f"已保存 {preset['label']} 配置（模型：{eff_model}）", "config": get_vlm_settings(root)}
+def select_vlm_profile(profile_id: str, root: Path = ROOT) -> dict:
+    """切换当前生效的 VLM 配置档案（落盘到根目录 config.json）。"""
+    app_cfg = _load_app_config_module(root)
+    return app_cfg.select_vlm_profile(profile_id, root=root)
+
+
+def delete_vlm_profile(profile_id: str, root: Path = ROOT) -> dict:
+    """删除一个 VLM 配置档案（至少保留 1 个档案）。"""
+    app_cfg = _load_app_config_module(root)
+    return app_cfg.delete_vlm_profile(profile_id, root=root)
 
 
 def test_vlm_settings(
-    provider: str = "doubao",
+    provider: str = "",
     base_url: str = "",
     api_key: str = "",
     model: str = "",
     root: Path = ROOT,
+    profile_id: str = "",
 ) -> dict:
-    """测试当前或表单填写的视觉 API 连通性（未传 api_key 时自动使用已保存 Key）。"""
+    """测试指定档案或表单填写的视觉 API 连通性（未传 api_key 时自动使用对应已保存 Key）。"""
     rec_api = _load_vlm_module(root)
+    req_pid = str(profile_id or "").strip()
     eff_key = (api_key or "").strip()
     if not eff_key:
-        eff_key = rec_api.load_vlm_config(root).get("api_key", "")
+        try:
+            saved = rec_api.load_vlm_config(root, profile_id=req_pid or None)
+            eff_key = saved.get("api_key", "")
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
     return rec_api.test_vlm_connection(
         provider=provider,
         base_url=base_url,
         api_key=eff_key,
         model=model,
         root=root,
+        profile_id=req_pid,
     )

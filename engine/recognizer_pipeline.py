@@ -120,7 +120,7 @@ def run(args):
 
     working, _manifest = prepare_run_manifest(args, out, sources, run_settings)
 
-    client = VlmClient(out)
+    client = VlmClient(out, profile_id=getattr(args, 'vlm_profile', None))
     run_log = RunLogger(
         out,
         kind='recognize',
@@ -131,6 +131,7 @@ def run(args):
             'yolo_batch': yolo_batch,
             'workers': workers,
             'concurrency': args.concurrency,
+            'profile_id': getattr(client, 'profile_id', ''),
             'model': client.model,
             'provider': client.provider,
             'detect_only': bool(args.detect_only),

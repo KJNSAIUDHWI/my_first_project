@@ -104,7 +104,7 @@ def cmd_routing(args, t0: float) -> int:
     if act == "auto-plan":
         if not alive:
             return _out(args, "routing.auto-plan", False, {"error": "AI 自动选区需要 8888 工作台运行中以实时高亮映射到 GUI"}, t0)
-        ok, code, res = _hub_request(hub, "POST", "/api/routing/auto-plan", payload={"batch_id": batch_id, "source": "cli"}, timeout=timeout)
+        ok, code, res = _hub_request(hub, "POST", "/api/routing/auto-plan", payload={"batch_id": batch_id, "source": "cli", "vlm_profile": getattr(args, "vlm_profile", None)}, timeout=timeout)
         if not ok or code != 200 or not res.get("ok"):
             return _out(args, "routing.auto-plan", False, res, t0)
         if getattr(args, "detach", False):
@@ -119,6 +119,7 @@ def cmd_routing(args, t0: float) -> int:
             "batch_id": batch_id,
             "max_cost_cny": float(getattr(args, "max_cost", 0.0) or 0.0),
             "m3_mode": getattr(args, "m3_mode", "block_and_num") or "block_and_num",
+            "vlm_profile": getattr(args, "vlm_profile", None),
             "source": "cli",
         }
         ok, code, res = _hub_request(hub, "POST", "/api/routing/execute", payload=payload, timeout=timeout)
@@ -151,6 +152,7 @@ def cmd_routing(args, t0: float) -> int:
         payload = {
             "batch_id": batch_id,
             "only_missing": bool(getattr(args, "only_missing", False)),
+            "vlm_profile": getattr(args, "vlm_profile", None),
             "source": "cli",
         }
         ok, code, res = _hub_request(hub, "POST", "/api/routing/transcribe", payload=payload, timeout=timeout)

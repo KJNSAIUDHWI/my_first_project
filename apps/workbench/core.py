@@ -55,8 +55,11 @@ from apps.workbench.core_vlm import (
     get_training_db_status,
     get_infer_settings,
     _load_vlm_module,
+    _load_app_config_module,
     get_vlm_settings,
     save_vlm_settings,
+    select_vlm_profile,
+    delete_vlm_profile,
     test_vlm_settings,
 )
 

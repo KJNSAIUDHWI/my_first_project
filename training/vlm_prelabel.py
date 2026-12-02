@@ -158,6 +158,8 @@ def run_prelabel(
     transport: Callable | None = None,
     progress_cb: Callable[[dict], None] | None = None,
     cancel_event: threading.Event | None = None,
+    vlm_profile: str | None = None,
+    vlm_cfg: dict | None = None,
 ) -> dict:
     """对 data/<task>/images 中的未审图片运行 VLM API 或本地 YOLO 预标注，绝不覆盖已审或特殊样本。"""
     if task not in ("m1", "m2", "m3", "m4"):
@@ -236,11 +238,14 @@ def run_prelabel(
     if eff_engine == "yolo":
         return _run_yolo_prelabel_loop(task, targets, img_dir, root, res_summary, progress_cb, cancel_event)
 
-    cfg = load_vlm_config(root) if transport is None else {
-        "provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"
-    }
+    if transport is not None:
+        cfg = {"provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
+    elif isinstance(vlm_cfg, dict):
+        cfg = dict(vlm_cfg)
+    else:
+        cfg = load_vlm_config(root, profile_id=vlm_profile)
     if transport is None and not cfg.get("api_key"):
-        return {"ok": False, "error": "尚未配置视觉大模型 API Key，请先在工作台顶栏「大模型 API」填写并测试连通性"}
+        return {"ok": False, "error": "尚未配置视觉大模型 API Key，请先在工作台顶栏「API」填写并测试连通性"}
 
     price = lookup_model_price(cfg.get("model") or "", provider=cfg.get("provider") or "", root=root)
     if not price and cfg.get("provider") != "mock":

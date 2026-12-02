@@ -145,6 +145,7 @@ def handle_post_raw(self, state, path: str, parsed) -> bool:
 
         raw_filename = str((qs.get("filename") or [""])[0] or "").strip()
         subject = str((qs.get("subject") or [""])[0] or "").strip()
+        req_vlm_profile = str((qs.get("vlm_profile") or [""])[0] or "").strip() or None
         src_file_path: Path | None = None
         raw_bytes: bytes | None = None
         try:
@@ -152,6 +153,7 @@ def handle_post_raw(self, state, path: str, parsed) -> bool:
                 payload = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
                 raw_filename = str(payload.get("filename") or raw_filename).strip()
                 subject = str(payload.get("subject") or subject).strip()
+                req_vlm_profile = str(payload.get("vlm_profile") or req_vlm_profile or "").strip() or None
                 sp = core._clean_path_str(str(payload.get("source_path") or ""))
                 text_content = str(payload.get("text_content") or "")
                 if sp:
@@ -238,12 +240,15 @@ def handle_post_raw(self, state, path: str, parsed) -> bool:
                 "page_count": manifest.get("page_count") or 1,
                 "message": f"已提取 {manifest.get('page_count') or 1} 页{conv_note}，正在流式生成标准答案 JSON...",
             })
-            res = stream_parse_schema_via_vlm(
-                manifest,
-                root=state.root,
-                subject=subject,
-                on_event=lambda ev: _send_sse_event(self, ev.get("event") or "delta", ev),
-            )
+            frozen_vlm, vlm_summary = state._resolve_frozen_vlm(req_vlm_profile)
+            with state.track_schema_parse(vlm_summary):
+                res = stream_parse_schema_via_vlm(
+                    manifest,
+                    root=state.root,
+                    subject=subject,
+                    vlm_cfg=frozen_vlm,
+                    on_event=lambda ev: _send_sse_event(self, ev.get("event") or "delta", ev),
+                )
             summ = summarize_schema(res["schema"])
             _send_sse_event(self, "done", {
                 "ok": True,
@@ -490,12 +495,16 @@ def handle_post_batch_schema(self, state, path: str, body: dict) -> bool:
             if not manifest:
                 self._send_json(400, {"ok": False, "error": "请先上传答案 PDF 或图片文件"})
                 return True
-            parsed_sc = parse_schema_via_vlm(
-                manifest,
-                root=state.root,
-                subject=str(batch.get("subject") or ""),
-                title=str(batch.get("batch_id") or ""),
-            )
+            req_vlm_profile = str(body.get("vlm_profile") or "").strip() or None
+            frozen_vlm, vlm_summary = state._resolve_frozen_vlm(req_vlm_profile)
+            with state.track_schema_parse(vlm_summary):
+                parsed_sc = parse_schema_via_vlm(
+                    manifest,
+                    root=state.root,
+                    subject=str(batch.get("subject") or ""),
+                    title=str(batch.get("batch_id") or ""),
+                    vlm_cfg=frozen_vlm,
+                )
             saved = save_batch_schema(bdir, parsed_sc)
             summ = summarize_schema(saved)
             state.bus.publish({

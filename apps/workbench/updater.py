@@ -31,7 +31,8 @@ from typing import Any
 DEFAULT_REPO_SLUG = "KJNSAIUDHWI/my_first_project"
 DEFAULT_BRANCH = "main"
 EXE_NAME = "自动改卷工作台.exe"
-VERSION_META_FILE = ".app_version.json"
+VERSION_META_FILE = "config.json"
+LEGACY_VERSION_META_FILE = ".app_version.json"
 ARCHIVE_META_REL = Path("apps") / "workbench" / "_archive_meta.txt"
 _HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _TEXT_HASH_EXTS = frozenset({
@@ -42,6 +43,7 @@ _TEXT_HASH_EXTS = frozenset({
 
 # ZIP 增量更新时严格保护的顶层文件/目录（绝不覆盖、绝不删除）
 PROTECTED_TOP_NAMES = frozenset({
+    "config.json",
     ".env",
     "data",
     "batches",
@@ -57,11 +59,13 @@ PROTECTED_TOP_NAMES = frozenset({
     "tools",
     "__pycache__",
     VERSION_META_FILE,
+    LEGACY_VERSION_META_FILE,
 })
 
-PROTECTED_DISPLAY = [".env", "data/", "batches/", "models/", "train/"]
+PROTECTED_DISPLAY = ["config.json", "data/", "batches/", "models/", "train/"]
 _TRANSIENT_IGNORED_FILES = frozenset({
     VERSION_META_FILE,
+    LEGACY_VERSION_META_FILE,
     EXE_NAME + ".old",
     EXE_NAME + ".new",
 })
@@ -318,19 +322,15 @@ def _restore_renamed_exe(root: Path, prep: dict[str, Any]) -> None:
 
 
 def _read_version_meta(root: Path) -> dict[str, Any]:
-    p = root / VERSION_META_FILE
-    if not p.is_file():
-        return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    from engine import app_config as _app_config
+
+    return _app_config.get_version_meta(root)
 
 
 def _write_version_meta(root: Path, payload: dict[str, Any]) -> None:
-    p = root / VERSION_META_FILE
-    p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    from engine import app_config as _app_config
+
+    _app_config.save_version_meta(payload, root)
 
 
 def _default_json_get(url: str, timeout: float = 15.0) -> Any:
@@ -1139,7 +1139,7 @@ def check_for_updates(
             else:
                 msg = f"发现新版本（{local_short} → {remote_short}），可一键安全增量更新"
         else:
-            msg = f"检测到远端最新版本 {remote_short}（当前为绿色压缩包安装，更新时会自动保护 .env / data / batches / models）"
+            msg = f"检测到远端最新版本 {remote_short}（当前为绿色压缩包安装，更新时会自动保护 config.json / data / batches / models）"
 
     return {
         "ok": True,
@@ -1445,7 +1445,7 @@ def apply_update(
         "updated_at": _now_str(),
     })
 
-    tips = [f"已安全增量更新 {updated_count} 个代码文件至 {new_short}（已保护 .env / data / batches / models）"]
+    tips = [f"已安全增量更新 {updated_count} 个代码文件至 {new_short}（已保护 config.json / data / batches / models）"]
     if pending_exe_replace:
         tips.append(f"新版 `{EXE_NAME}` 已暂存，点击重启或下次关闭桌面窗后自动替换")
     if requirements_changed:

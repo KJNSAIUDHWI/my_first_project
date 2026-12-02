@@ -128,12 +128,12 @@ def cmd_capabilities(args, t0: float) -> int:
             {"name": "agent-prompt", "safety": "read_only", "args": ["--mode plan|guarded", "--note", "--launch", "--json"], "desc": "生成脱敏诊断提示词与 ZCode 调用命令"},
             {"name": "open", "safety": "service", "args": ["<review|annotate|choice|monitor>", "--m", "--no-browser", "--json"], "desc": "拉起并打开子服务"},
             {"name": "ingest", "safety": "mutating", "args": ["--source", "--subject", "--name", "--dry-run", "--json"], "desc": "非破坏性导入并去重命名新试卷"},
-            {"name": "run", "safety": "long_task", "args": ["--batch", "--detach", "--json"], "desc": "通过 Hub（或共享租约）执行自动识别"},
-            {"name": "retry", "safety": "long_task", "args": ["--batch", "--concurrency", "--detach", "--json"], "desc": "仅补跑失败/结构异常题块（自动单题降级）"},
+            {"name": "run", "safety": "long_task", "args": ["--batch", "--vlm-profile", "--detach", "--json"], "desc": "通过 Hub（或共享租约）执行自动识别"},
+            {"name": "retry", "safety": "long_task", "args": ["--batch", "--concurrency", "--vlm-profile", "--detach", "--json"], "desc": "仅补跑失败/结构异常题块（自动单题降级）"},
             {"name": "stop", "safety": "mutating", "args": ["--json"], "desc": "停止工作台正在运行的识别/补跑任务"},
             {"name": "benchmark", "safety": "long_task", "args": ["--samples", "--detach", "--json"], "desc": "执行零 API 费用本机性能压测"},
             {"name": "repair-pip", "safety": "mutating", "args": ["[packages...]", "--dry-run", "--json"], "desc": "测速选源安装缺失 Python 依赖"},
-            {"name": "config", "safety": "mutating", "args": ["get|set|set-vlm|import|export", "--json"], "desc": "查看/修改工作台配置与 VLM 密钥，或整包导入导出配置"},
+            {"name": "config", "safety": "mutating", "args": ["get|set|profiles|set-vlm|select-vlm|delete-vlm|import|export", "--json"], "desc": "查看/修改统一 config.json 配置与多 VLM 档案，或整包导入导出配置"},
             {"name": "weights", "safety": "mutating", "args": ["unpack --password <pwd>", "--json"], "desc": "解压加密模型权重包"},
             {"name": "agents", "safety": "read_only", "args": ["list|test", "--deep", "--probe-version", "--json"], "desc": "探测或测试本机可用 CLI Agent（ZCode/OpenCode/CodeBuddy/豆包/Antigravity）"},
             {"name": "capture", "safety": "read_only", "args": ["--target workbench|review", "--mode auto|ui|canvas", "--page", "--item", "--view", "--work-mode", "--dialog", "--expand-arch", "--full-page", "--selector", "--crop", "--with-elements", "--som", "--json"], "desc": "后台离屏无遮挡截图并导出交互元素清单（支持只读视图/模式/弹窗覆盖）"},
@@ -154,11 +154,12 @@ def cmd_capabilities(args, t0: float) -> int:
 
 def cmd_vlm_test(args, t0: float) -> int:
     hub = _hub_url(args)
+    vlm_pid = str(getattr(args, "vlm_profile", "") or "").strip()
     if _hub_alive(hub):
-        ok_h, _, res = _hub_request(hub, "POST", "/api/vlm/test", {}, timeout=max(25.0, args.timeout))
+        ok_h, _, res = _hub_request(hub, "POST", "/api/vlm/test", {"profile_id": vlm_pid}, timeout=max(25.0, args.timeout))
         res_ok = bool(ok_h and res.get("ok"))
     else:
-        res = core.test_vlm_settings(root=ROOT)
+        res = core.test_vlm_settings(root=ROOT, profile_id=vlm_pid)
         res_ok = bool(res.get("ok"))
     lines = [
         f"视觉 API 连通性测试：{'通过' if res_ok else '失败'}",
@@ -280,8 +281,9 @@ def cmd_ingest(args, t0: float) -> int:
 
 def cmd_run(args, t0: float) -> int:
     hub = _hub_url(args)
+    vlm_pid = getattr(args, "vlm_profile", None) or None
     if _hub_alive(hub):
-        ok_h, _, res = _hub_request(hub, "POST", "/api/pipeline/run", {"batch_id": args.batch, "source": "cli"}, timeout=max(20.0, args.timeout))
+        ok_h, _, res = _hub_request(hub, "POST", "/api/pipeline/run", {"batch_id": args.batch, "source": "cli", "vlm_profile": vlm_pid}, timeout=max(20.0, args.timeout))
         if not ok_h or not res.get("ok"):
             return _emit_output(args, command="run", ok=False, exit_code=1, data=res, error=str(res.get("error") or "工作台拒绝启动识别"), t0=t0)
         if getattr(args, "detach", False):
@@ -293,6 +295,11 @@ def cmd_run(args, t0: float) -> int:
     active = core.set_active_batch(args.batch) if args.batch else core.get_active_batch()
     if not active:
         return _emit_output(args, command="run", ok=False, exit_code=1, data={}, error="尚未导入任何批次，请先运行 ingest 导入试卷", t0=t0)
+    app_cfg = core._load_app_config_module(ROOT)
+    try:
+        frozen_vlm = app_cfg.resolve_vlm_profile(ROOT, profile_id=vlm_pid, respect_env=True)
+    except ValueError as exc:
+        return _emit_output(args, command="run", ok=False, exit_code=1, data={}, error=str(exc), t0=t0)
     lease = core.acquire_pipeline_lease("recognize", active["batch_id"], owner="cli")
     if not lease.get("ok"):
         return _emit_output(args, command="run", ok=False, exit_code=1, data=lease, error=str(lease.get("error") or "已有任务运行中"), t0=t0)
@@ -308,7 +315,9 @@ def cmd_run(args, t0: float) -> int:
             "--workers", str(infer_cfg["cpu_workers"]),
             "--concurrency", str(infer_cfg["api_concurrency"]),
         ]
-        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=bool(args.json or args.quiet), text=True, encoding="utf-8", errors="replace")
+        if vlm_pid:
+            cmd += ["--vlm-profile", str(vlm_pid)]
+        proc = subprocess.run(cmd, cwd=str(ROOT), env=app_cfg.freeze_vlm_env(frozen_vlm), capture_output=bool(args.json or args.quiet), text=True, encoding="utf-8", errors="replace")
         ok = proc.returncode == 0
         return _emit_output(args, command="run", ok=ok, exit_code=proc.returncode, data={"via_hub": False, "batch_id": active["batch_id"], "returncode": proc.returncode}, error="" if ok else f"自动识别异常退出 ({proc.returncode})", t0=t0)
     finally:
@@ -317,8 +326,9 @@ def cmd_run(args, t0: float) -> int:
 
 def cmd_retry(args, t0: float) -> int:
     hub = _hub_url(args)
+    vlm_pid = getattr(args, "vlm_profile", None) or None
     if _hub_alive(hub):
-        ok_h, _, res = _hub_request(hub, "POST", "/api/pipeline/retry-failed", {"batch_id": args.batch, "source": "cli"}, timeout=max(20.0, args.timeout))
+        ok_h, _, res = _hub_request(hub, "POST", "/api/pipeline/retry-failed", {"batch_id": args.batch, "source": "cli", "vlm_profile": vlm_pid}, timeout=max(20.0, args.timeout))
         if not ok_h or not res.get("ok"):
             return _emit_output(args, command="retry", ok=False, exit_code=1, data=res, error=str(res.get("error") or "工作台拒绝启动补跑"), t0=t0)
         if getattr(args, "detach", False):
@@ -342,6 +352,7 @@ def cmd_retry(args, t0: float) -> int:
             concurrency=conc,
             progress_cb=(None if (args.json or args.quiet) else (lambda m: print(m, flush=True))),
             actor="cli",
+            vlm_profile=vlm_pid,
         )
         ok = bool(res.get("ok"))
         return _emit_output(args, command="retry", ok=ok, exit_code=0 if ok else int(res.get("exit_code") or 1), data={**res, "via_hub": False, "batch_id": active["batch_id"]}, error="" if ok else str(res.get("error") or ""), t0=t0, text_lines=[str(res.get("message") or res.get("error") or "")])
@@ -463,6 +474,7 @@ def cmd_prelabel(args, t0: float) -> int:
         "max_cost_cny": float(getattr(args, "max_cost", 0.0) or 0.0),
         "overwrite": bool(getattr(args, "overwrite", False)),
         "m3_mode": getattr(args, "m3_mode", "block_only") or "block_only",
+        "vlm_profile": getattr(args, "vlm_profile", None) or None,
     }
     if getattr(args, "detach", False):
         ok_h, _, res = _hub_request(hub, "POST", "/api/train/prelabel/start", payload, timeout=max(10.0, args.timeout))
@@ -489,6 +501,7 @@ def cmd_prelabel(args, t0: float) -> int:
         limit=payload["limit"],
         max_cost_cny=payload["max_cost_cny"],
         m3_mode=payload["m3_mode"],
+        vlm_profile=payload["vlm_profile"],
     )
     if prep_res:
         res["prepare_m4"] = prep_res

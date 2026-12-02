@@ -612,11 +612,13 @@ def parse_schema_via_vlm(
     title: str = '',
     transport=None,
     timeout: float = 120.0,
+    profile_id: str | None = None,
+    vlm_cfg: dict | None = None,
 ) -> dict:
     """无本地 CLI Agent 时的兜底方案：直接调用当前配置的视觉大模型将答案 PDF 页图/文本解析为 exam_schema.json。"""
     from engine.vlm_client import load_vlm_config, _strip_json_fences
 
-    cfg = load_vlm_config(root)
+    cfg = dict(vlm_cfg) if isinstance(vlm_cfg, dict) else load_vlm_config(root, profile_id=profile_id)
     if not cfg.get('api_key') and transport is None:
         raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先配置 VLM Key 或改用本地 AI 帮手）')
 
@@ -693,14 +695,16 @@ def stream_parse_schema_via_vlm(
     on_event=None,
     stream_transport=None,
     timeout: float = 120.0,
+    profile_id: str | None = None,
+    vlm_cfg: dict | None = None,
 ) -> dict:
     """流式调用视觉大模型解析试卷标准答案 JSON，实时回调 delta / tok_per_sec / tokens。"""
     import time as _time
     from engine.vlm_client import load_vlm_config, _strip_json_fences
 
-    cfg = load_vlm_config(root)
+    cfg = dict(vlm_cfg) if isinstance(vlm_cfg, dict) else load_vlm_config(root, profile_id=profile_id)
     if not cfg.get('api_key') and stream_transport is None:
-        raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先点击右上角「大模型 API」配置）')
+        raise ValueError('未配置视觉大模型 API Key，无法直连解析答案（请先点击右上角「API」配置）')
 
     prompt = build_answer_schema_parse_prompt(manifest, subject=subject, title=title)
 

@@ -65,6 +65,7 @@ def transcribe_from_results(
     memory_crops: bool = False,
     filter_unmatched_m3: bool = False,
     client_override=None,
+    vlm_profile: str | None = None,
 ) -> dict:
     """读取 recognized/results.json 中最新的 M3 (cls=5) 与可选姓名区 (cls=0)，执行拼图手写识字并原地写回。"""
     out = Path(out)
@@ -83,7 +84,7 @@ def transcribe_from_results(
         exam_schema = load_batch_schema(out) or load_batch_schema(out.parent)
     schema_summary = summarize_schema(exam_schema)
 
-    client = client_override or VlmClient(out)
+    client = client_override or VlmClient(out, profile_id=vlm_profile)
     run_log = RunLogger(
         out,
         kind='transcribe',

@@ -86,21 +86,83 @@ def cmd_config(args, t0: float) -> int:
         cfg = core.save_config(patch)
         return _emit_output(args, command="config.set", ok=True, exit_code=0, data={"config": cfg, "via_hub": False}, t0=t0, text_lines=["工作台配置已保存"])
 
+    if action == "profiles":
+        vlm = core.get_vlm_settings(ROOT)
+        vlm_lock = None
+        if _hub_alive(hub):
+            ok_h, _, res = _hub_request(hub, "GET", "/api/vlm/config", timeout=min(8.0, args.timeout))
+            if ok_h and isinstance(res, dict) and res.get("ok"):
+                if isinstance(res.get("profiles"), list):
+                    vlm = res
+                vlm_lock = res.get("vlm_lock")
+        profs = vlm.get("profiles") or []
+        lines = [f"大模型配置档案（共 {len(profs)} 个，当前生效：{vlm.get('active')} · 配置文件：{vlm.get('config_file') or 'config.json'}）："]
+        for p in profs:
+            mark = "*" if p.get("is_active") else " "
+            ktxt = p.get("api_key_masked") or "未填 Key"
+            lines.append(f"  {mark} [{p['id']}] {p['label']} | {p['provider']} / {p['model']} | {ktxt}")
+        if vlm_lock and vlm_lock.get("locked"):
+            lines.append(f"  [锁定] {vlm_lock.get('reason')}（运行中禁止热切换）")
+        return _emit_output(args, command="config.profiles", ok=True, exit_code=0, data={"vlm": vlm, "vlm_lock": vlm_lock}, t0=t0, text_lines=lines)
+
+    if action == "select-vlm":
+        pid = str(getattr(args, "profile", "") or "").strip()
+        if not pid:
+            return _emit_output(args, command="config.select-vlm", ok=False, exit_code=2, data={}, error="请通过 --profile 指定要切换的模型档案 ID", t0=t0)
+        via_hub = False
+        if _hub_alive(hub):
+            ok_h, code_h, res = _hub_request(hub, "POST", "/api/vlm/select", {"profile_id": pid, "source": "cli"}, timeout=min(10.0, args.timeout))
+            via_hub = True
+            if not ok_h or not res.get("ok"):
+                return _emit_output(args, command="config.select-vlm", ok=False, exit_code=1, data={**res, "http_status": code_h, "via_hub": True}, error=str(res.get("error") or f"切换失败 (HTTP {code_h})"), t0=t0)
+        else:
+            lease = core.read_pipeline_lease()
+            if isinstance(lease, dict) and lease.get("active"):
+                return _emit_output(args, command="config.select-vlm", ok=False, exit_code=1, data={"locked": True, "lease": lease}, error=f"当前有任务运行中（{lease.get('kind')} / {lease.get('batch_id')}），严禁运行中切换大模型", t0=t0)
+            res = core.select_vlm_profile(pid, root=ROOT)
+            if not res.get("ok"):
+                return _emit_output(args, command="config.select-vlm", ok=False, exit_code=1, data=res, error=str(res.get("error") or "切换失败"), t0=t0)
+        return _emit_output(args, command="config.select-vlm", ok=True, exit_code=0, data={**res, "via_hub": via_hub}, t0=t0, text_lines=[str(res.get("message") or f"已切换为 {pid}")])
+
+    if action == "delete-vlm":
+        pid = str(getattr(args, "profile", "") or "").strip()
+        if not pid:
+            return _emit_output(args, command="config.delete-vlm", ok=False, exit_code=2, data={}, error="请通过 --profile 指定要删除的模型档案 ID", t0=t0)
+        via_hub = False
+        if _hub_alive(hub):
+            ok_h, code_h, res = _hub_request(hub, "POST", "/api/vlm/profile/delete", {"profile_id": pid, "source": "cli"}, timeout=min(10.0, args.timeout))
+            via_hub = True
+            if not ok_h or not res.get("ok"):
+                return _emit_output(args, command="config.delete-vlm", ok=False, exit_code=1, data={**res, "http_status": code_h, "via_hub": True}, error=str(res.get("error") or f"删除失败 (HTTP {code_h})"), t0=t0)
+        else:
+            res = core.delete_vlm_profile(pid, root=ROOT)
+            if not res.get("ok"):
+                return _emit_output(args, command="config.delete-vlm", ok=False, exit_code=1, data=res, error=str(res.get("error") or "删除失败"), t0=t0)
+        return _emit_output(args, command="config.delete-vlm", ok=True, exit_code=0, data={**res, "via_hub": via_hub}, t0=t0, text_lines=[str(res.get("message") or f"已删除 {pid}")])
+
     if action == "set-vlm":
         api_key = str(getattr(args, "api_key", "") or "").strip()
         key_env = str(getattr(args, "api_key_env", "") or "").strip()
         if not api_key and key_env:
             api_key = str(os.environ.get(key_env) or "").strip()
+        req_pid = str(getattr(args, "profile", "") or "").strip()
+        req_activate = not bool(getattr(args, "no_activate", False))
         payload = {
+            "profile_id": req_pid,
+            "label": str(getattr(args, "label", "") or "").strip(),
             "provider": str(getattr(args, "provider", "") or core.get_vlm_settings(ROOT).get("provider") or "doubao"),
             "base_url": str(getattr(args, "base_url", "") or ""),
             "model": str(getattr(args, "model", "") or ""),
             "api_key": api_key,
+            "activate": req_activate,
+            "source": "cli",
         }
         via_hub = False
         if _hub_alive(hub):
-            ok_h, _, res = _hub_request(hub, "POST", "/api/vlm/config", payload, timeout=min(12.0, args.timeout))
-            via_hub = ok_h
+            ok_h, code_h, res = _hub_request(hub, "POST", "/api/vlm/config", payload, timeout=min(12.0, args.timeout))
+            via_hub = True
+            if not ok_h:
+                res = {**res, "ok": False, "http_status": code_h}
         else:
             res = core.save_vlm_settings(
                 provider=payload["provider"],
@@ -108,51 +170,41 @@ def cmd_config(args, t0: float) -> int:
                 api_key=payload["api_key"],
                 model=payload["model"],
                 root=ROOT,
+                profile_id=req_pid,
+                label=payload["label"],
+                activate=req_activate,
             )
         if not res.get("ok"):
             return _emit_output(args, command="config.set-vlm", ok=False, exit_code=1, data=res, error=str(res.get("error") or "保存 VLM 配置失败"), t0=t0)
         test_res = None
         if getattr(args, "test", False):
-            test_res = core.test_vlm_settings(root=ROOT)
+            test_res = core.test_vlm_settings(root=ROOT, profile_id=str(res.get("profile_id") or req_pid))
         cfg_safe = res.get("config") or core.get_vlm_settings(ROOT)
-        lines = [f"已写入大模型配置：{cfg_safe.get('provider')} / {cfg_safe.get('model')}（密钥：{cfg_safe.get('api_key_masked') or '未变'}）"]
+        lines = [str(res.get("message") or f"已写入大模型配置：{cfg_safe.get('provider')} / {cfg_safe.get('model')}")]
         if test_res is not None:
             lines.append("连通测试：" + ("通过" if test_res.get("ok") else f"失败：{test_res.get('error')}"))
         ok_all = bool(res.get("ok") and (test_res is None or test_res.get("ok")))
-        return _emit_output(args, command="config.set-vlm", ok=ok_all, exit_code=0 if ok_all else 1, data={"config": cfg_safe, "test": test_res, "via_hub": via_hub}, error="" if ok_all else str((test_res or {}).get("error") or ""), t0=t0, text_lines=lines)
+        return _emit_output(args, command="config.set-vlm", ok=ok_all, exit_code=0 if ok_all else 1, data={"config": cfg_safe, "profile_id": res.get("profile_id"), "test": test_res, "via_hub": via_hub}, error="" if ok_all else str((test_res or {}).get("error") or ""), t0=t0, text_lines=lines)
 
     if action == "export":
         inc_sec = bool(getattr(args, "include_secrets", False))
-        cfg_now = core.load_config()
-        vlm_now = core.get_vlm_settings(ROOT)
-        vlm_out: dict[str, Any] = {
-            "provider": vlm_now.get("provider", "doubao"),
-            "base_url": vlm_now.get("base_url", ""),
-            "model": vlm_now.get("model", ""),
-        }
-        if inc_sec:
-            rk = core._read_env_key(ROOT, "VLM_API_KEY") or core._read_env_key(ROOT, "ARK_API_KEY")
-            if rk:
-                vlm_out["api_key"] = rk
-        else:
-            vlm_out["api_key_masked"] = vlm_now.get("api_key_masked", "")
+        app_cfg = core._load_app_config_module(ROOT)
         bundle = {
-            "schema_version": 1,
             "exported_at": core.now_str(),
-            "include_secrets": inc_sec,
-            "workbench": cfg_now,
-            "vlm": vlm_out,
+            **app_cfg.export_config_bundle(ROOT, include_secrets=inc_sec),
         }
         out_p = getattr(args, "out", "") or ""
         if out_p:
             p = Path(out_p).resolve()
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
-            # 返回给终端/日志的结果不暴露明文密钥
-            safe_data = {"path": str(p), "include_secrets": inc_sec, "vlm_model": vlm_out.get("model", "")}
+            safe_data = {"path": str(p), "include_secrets": inc_sec, "vlm_active": bundle["vlm"].get("active", ""), "profiles_count": len(bundle["vlm"].get("profiles") or {})}
             return _emit_output(args, command="config.export", ok=True, exit_code=0, data=safe_data, t0=t0, text_lines=[f"已导出配置包到：{p}（{'含密钥，请妥善保管勿上传 Git' if inc_sec else '已脱敏不含密钥'}）"])
-        # 直接输出到 stdout 时不返回明文密钥
-        bundle_safe = {**bundle, "vlm": {k: ("***" if k == "api_key" else v) for k, v in vlm_out.items()}}
+        # 直接输出到 stdout 时绝不返回明文密钥
+        bundle_safe = {
+            "exported_at": core.now_str(),
+            **app_cfg.export_config_bundle(ROOT, include_secrets=False),
+        }
         return _emit_output(args, command="config.export", ok=True, exit_code=0, data=bundle_safe, t0=t0, text_lines=[json.dumps(bundle_safe, ensure_ascii=False, indent=2)])
 
     if action == "import":
@@ -161,7 +213,6 @@ def cmd_config(args, t0: float) -> int:
             return _emit_output(args, command="config.import", ok=False, exit_code=2, data={}, error=f"找不到配置文件：{fpath}", t0=t0)
         raw_txt = Path(fpath).read_text(encoding="utf-8-sig")
         if Path(fpath).suffix.lower() == ".env" or (not raw_txt.lstrip().startswith("{") and "=" in raw_txt):
-            # 支持直接导入 .env 文件（按行 KEY=VALUE）
             env_dict: dict[str, str] = {}
             for ln in raw_txt.splitlines():
                 s = ln.strip()
@@ -178,30 +229,13 @@ def cmd_config(args, t0: float) -> int:
 
         via_hub = False
         if _hub_alive(hub):
-            ok_h, _, res = _hub_request(hub, "POST", "/api/config/import", payload, timeout=min(15.0, args.timeout))
-            via_hub = ok_h
+            ok_h, code_h, res = _hub_request(hub, "POST", "/api/config/import", payload, timeout=min(15.0, args.timeout))
+            via_hub = True
+            if not ok_h:
+                res = {**res, "ok": False, "http_status": code_h}
         else:
-            applied = []
-            if isinstance(payload.get("workbench"), dict):
-                core.save_config(payload["workbench"])
-                applied.append("工作台配置")
-            if isinstance(payload.get("vlm"), dict) and any(str(payload["vlm"].get(k) or "").strip() for k in ("provider", "base_url", "api_key", "model")):
-                vr = core.save_vlm_settings(
-                    provider=str(payload["vlm"].get("provider") or "doubao"),
-                    base_url=str(payload["vlm"].get("base_url") or ""),
-                    api_key=str(payload["vlm"].get("api_key") or ""),
-                    model=str(payload["vlm"].get("model") or ""),
-                    root=ROOT,
-                )
-                if not vr.get("ok"):
-                    return _emit_output(args, command="config.import", ok=False, exit_code=1, data=vr, error=str(vr.get("error") or "导入 VLM 失败"), t0=t0)
-                applied.append("大模型 API 配置与密钥")
-            if isinstance(payload.get("env"), dict) and payload["env"]:
-                er = core.save_env_keys({str(k): str(v) for k, v in payload["env"].items() if str(v or "").strip()}, root=ROOT)
-                if not er.get("ok"):
-                    return _emit_output(args, command="config.import", ok=False, exit_code=1, data=er, error=str(er.get("error") or "导入 .env 失败"), t0=t0)
-                applied.append(f".env({len(payload['env'])}项)")
-            res = {"ok": True, "applied": applied, "message": "配置导入完成：" + ("、".join(applied) or "无变更"), "vlm": core.get_vlm_settings(ROOT)}
+            app_cfg = core._load_app_config_module(ROOT)
+            res = app_cfg.import_config_bundle(payload, root=ROOT)
 
         test_res = core.test_vlm_settings(root=ROOT) if (res.get("ok") and getattr(args, "test", False)) else None
         ok_all = bool(res.get("ok") and (test_res is None or test_res.get("ok")))

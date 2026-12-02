@@ -16,123 +16,33 @@ from PIL import Image, ImageDraw, ImageFont
 
 try:
     from .diagnostics import is_placeholder_key
+    from . import app_config as _app_config
 except ImportError:
     from engine.diagnostics import is_placeholder_key  # type: ignore
+    from engine import app_config as _app_config  # type: ignore
 
-DEFAULT_VLM_MODEL = 'doubao-seed-2-1-lite-260915'
-DEFAULT_VLM_ENDPOINT = 'https://ark.cn-beijing.volces.com/api/v3/chat/completions'
+DEFAULT_VLM_MODEL = _app_config.DEFAULT_VLM_MODEL
+DEFAULT_VLM_ENDPOINT = _app_config.normalize_chat_endpoint(_app_config.DEFAULT_VLM_BASE_URL)
 # 保留旧常量别名以兼容历史脚本
 MODEL = DEFAULT_VLM_MODEL
 ENDPOINT = DEFAULT_VLM_ENDPOINT
 
-VLM_PRESETS = {
-    'doubao': {
-        'id': 'doubao',
-        'label': '豆包（火山方舟）',
-        'base_url': 'https://ark.cn-beijing.volces.com/api/v3',
-        'model': 'doubao-seed-2-1-lite-260915',
-        'note': '默认推荐，兼容旧版 ARK_API_KEY。',
-    },
-    'mimo': {
-        'id': 'mimo',
-        'label': '小米 MiMo（按量付费）',
-        'base_url': 'https://api.xiaomimimo.com/v1',
-        'model': 'mimo-v2.6-flash',
-        'note': '支持全模态看图，也可改为 mimo-v2.6-pro。',
-    },
-    'mimo_token': {
-        'id': 'mimo_token',
-        'label': '小米 MiMo（Token Plan 订阅）',
-        'base_url': 'https://token-plan-cn.xiaomimimo.com/v1',
-        'model': 'mimo-v2.6-flash',
-        'note': '使用 tp- / ttp- 开头的订阅版 Key。',
-    },
-    'deepseek': {
-        'id': 'deepseek',
-        'label': 'DeepSeek 官方',
-        'base_url': 'https://api.deepseek.com/v1',
-        'model': 'deepseek-chat',
-        'note': '提示：需确认所选模型支持图片输入；若官方纯文本模型不支持看图，请选「自定义中转站」配合视觉模型。',
-    },
-    'qwen': {
-        'id': 'qwen',
-        'label': '通义千问（阿里云百炼）',
-        'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-        'model': 'qwen-vl-max',
-        'note': '百炼 OpenAI 兼容接口，可选 qwen-vl-plus / qwen-vl-max。',
-    },
-    'zhipu': {
-        'id': 'zhipu',
-        'label': '智谱 GLM',
-        'base_url': 'https://open.bigmodel.cn/api/paas/v4',
-        'model': 'glm-4v-flash',
-        'note': '智谱开放平台视觉接口，可选 glm-4v-flash / glm-4v-plus。',
-    },
-    'custom': {
-        'id': 'custom',
-        'label': '自定义中转站（OpenAI 兼容）',
-        'base_url': '',
-        'model': '',
-        'note': '填写中转站站点网址（如 https://api.xxx.com）、API Key 与支持看图的模型名称。',
-    },
-}
+VLM_PRESETS = _app_config.VLM_PRESETS
 
 
 def normalize_chat_endpoint(base_url: str) -> str:
     """将用户填写的站点地址规范化为 /chat/completions 完整接口地址。"""
-    url = (base_url or '').strip().rstrip('/')
-    if not url:
-        return ''
-    if url.endswith('/chat/completions'):
-        return url
-    if re.search(r'/v\d+(?:alpha|beta)?$', url) or url.endswith('/compatible-mode/v1'):
-        return url + '/chat/completions'
-    return url + '/v1/chat/completions'
+    return _app_config.normalize_chat_endpoint(base_url)
 
 
 def _read_dotenv_map(root=None) -> dict:
     base = Path(root) if root else Path(__file__).resolve().parents[1]
-    env_file = base / '.env'
-    out = {}
-    if not env_file.is_file():
-        return out
-    for line in env_file.read_text(encoding='utf-8-sig', errors='ignore').splitlines():
-        s = line.strip()
-        if not s or s.startswith('#') or '=' not in s:
-            continue
-        k, v = s.split('=', 1)
-        out[k.strip()] = v.strip().strip('"').strip("'")
-    return out
+    return _app_config._read_dotenv_file(base / '.env')
 
 
-def load_vlm_config(root=None) -> dict:
-    """读取当前视觉大模型配置（优先环境变量，其次 .env，兼容旧 ARK_API_KEY；自动过滤占位符）。"""
-    dotenv = _read_dotenv_map(root)
-
-    def get_val(name: str) -> str:
-        return (os.environ.get(name) or dotenv.get(name) or '').strip()
-
-    provider = get_val('VLM_PROVIDER') or 'doubao'
-    if provider not in VLM_PRESETS:
-        provider = 'custom'
-    preset = VLM_PRESETS[provider]
-    base_url = get_val('VLM_BASE_URL') or preset['base_url']
-    model = get_val('VLM_MODEL') or preset['model'] or MODEL
-    raw_key = get_val('VLM_API_KEY') or get_val('ARK_API_KEY')
-    placeholder_detected = is_placeholder_key(raw_key)
-    api_key = '' if placeholder_detected else raw_key
-    endpoint = normalize_chat_endpoint(base_url) or ENDPOINT
-    provider_short = preset['label'].split('（')[0].strip() or provider
-    return {
-        'provider': provider,
-        'provider_label': preset['label'],
-        'provider_short': provider_short,
-        'base_url': base_url,
-        'endpoint': endpoint,
-        'model': model,
-        'api_key': api_key,
-        'placeholder_detected': placeholder_detected,
-    }
+def load_vlm_config(root=None, profile_id: str | None = None) -> dict:
+    """读取当前视觉大模型配置（优先任务冻结快照，其次显式档案/环境变量，其次根目录 config.json，兼容旧 .env）。"""
+    return _app_config.resolve_vlm_profile(root=root, profile_id=profile_id, respect_env=True)
 
 
 # 64x64 纯白 PNG（兼容豆包/Qwen-VL 等要求 >=14px 或 >=28px 的视觉模型最小尺寸限制，且体积仅 ~140 字节）
@@ -149,13 +59,16 @@ def test_vlm_connection(
     timeout: float = 20.0,
     check_vision: bool = True,
     root=None,
+    profile_id: str = '',
 ) -> dict:
     """发送极简 OpenAI 兼容请求验证 API 站点、Key 和模型名是否可用（默认带极小图片校验视觉能力）。"""
-    saved = load_vlm_config(root)
+    req_pid = str(profile_id or '').strip()
+    saved = load_vlm_config(root, profile_id=req_pid or None) if req_pid else load_vlm_config(root)
     eff_provider = (provider or saved.get('provider') or 'doubao').strip()
     preset = VLM_PRESETS.get(eff_provider) or VLM_PRESETS['custom']
-    eff_base = (base_url or '').strip() or (saved.get('base_url') if not provider else '') or preset['base_url']
-    eff_model = (model or '').strip() or (saved.get('model') if not provider else '') or preset['model']
+    use_saved_fields = (not provider) or (bool(req_pid) and eff_provider == saved.get('provider'))
+    eff_base = (base_url or '').strip() or (saved.get('base_url') if use_saved_fields else '') or preset['base_url']
+    eff_model = (model or '').strip() or (saved.get('model') if use_saved_fields else '') or preset['model']
     raw_key = (api_key or '').strip()
     if not raw_key:
         eff_key = saved.get('api_key') or ''
@@ -167,7 +80,7 @@ def test_vlm_connection(
         return {'ok': False, 'error': '请先填写站点地址（Base URL）'}
     if not eff_key:
         if saved.get('placeholder_detected') and not raw_key:
-            return {'ok': False, 'error': '.env 中的 API Key 仍是占位文字，请在上方填入真实密钥'}
+            return {'ok': False, 'error': 'config.json 中的 API Key 仍是占位文字，请在上方填入真实密钥'}
         return {'ok': False, 'error': '请先填写 API Key'}
     if not eff_model:
         return {'ok': False, 'error': '请先填写模型名称'}
@@ -631,9 +544,22 @@ class SquarePacker:
 class VlmClient:
     """通用 OpenAI 兼容视觉识别客户端（默认豆包，兼容小米 MiMo / DeepSeek / 通义 / 智谱 / 自定义中转站）。"""
 
-    def __init__(self, out, key=None, transport=None, provider=None, base_url=None, model=None):
+    def __init__(
+        self,
+        out,
+        key=None,
+        transport=None,
+        provider=None,
+        base_url=None,
+        model=None,
+        profile_id=None,
+        vlm_cfg=None,
+        root=None,
+    ):
         self.out = Path(out)
-        cfg = load_vlm_config()
+        cfg = dict(vlm_cfg) if isinstance(vlm_cfg, dict) else load_vlm_config(root=root, profile_id=profile_id)
+        self.profile_id = str(profile_id or cfg.get('profile_id') or cfg.get('provider') or 'doubao').strip()
+        self.profile_label = str(cfg.get('profile_label') or cfg.get('provider_label') or self.profile_id).strip()
         self.provider = (provider or cfg['provider'] or 'doubao').strip()
         preset = VLM_PRESETS.get(self.provider) or VLM_PRESETS['custom']
         self.provider_label = preset['label'].split('（')[0].strip() or self.provider

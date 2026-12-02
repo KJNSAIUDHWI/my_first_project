@@ -313,19 +313,20 @@ def check_environment(root: Path = ROOT, batches_root: Path = DEFAULT_BATCHES_RO
     placeholder_key = bool(vlm_cfg.get("placeholder_detected"))
     masked = vlm_cfg.get("api_key_masked") or ""
     if has_key:
-        api_detail = f"已配置 {vlm_cfg.get('model')} ({masked})"
+        prof_lbl = vlm_cfg.get("profile_label") or vlm_cfg.get("provider_label") or vlm_cfg.get("provider")
+        api_detail = f"当前档案「{prof_lbl}」· {vlm_cfg.get('model')} ({masked})"
         api_fix = None
     elif placeholder_key:
-        api_detail = "检测到 .env 中仍是模板占位文字（your_...），未配置真实 API Key"
-        api_fix = "请点击右上角「⚙ 大模型 API」填入真实的视觉模型密钥并测试连通性。"
+        api_detail = "检测到 config.json 中仍是模板占位文字（your_...），未配置真实 API Key"
+        api_fix = "请点击右上角「API」填入真实的视觉模型密钥并测试连通性。"
     else:
         api_detail = "尚未配置有效 API Key（未配置前无法启动自动识别）"
-        api_fix = "请点击右上角「⚙ 大模型 API」选择运营商（豆包/MiMo/DeepSeek/通义等）并填入 API Key。"
+        api_fix = "请点击右上角「API」选择运营商（豆包/MiMo/DeepSeek/通义等）并填入 API Key。"
     items.append({
         "id": "vlm_api_key",
         "category": "config",
         "module": "视觉大模型 API",
-        "name": f"大模型视觉 API ({vlm_cfg.get('provider_label') or vlm_cfg.get('provider')})",
+        "name": f"大模型视觉 API ({vlm_cfg.get('profile_label') or vlm_cfg.get('provider_label') or vlm_cfg.get('provider')})",
         "ok": has_key,
         "severity": "ok" if has_key else "warn",
         "detail": api_detail,

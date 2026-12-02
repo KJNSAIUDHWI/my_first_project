@@ -4,7 +4,11 @@
 async function triggerRecognize() {
   $('btnStartRecognize').disabled = true;
   try {
-    await api('/api/pipeline/run', { method: 'POST', body: '{}' });
+    const activePid = (typeof VLM_CONFIG === 'object' && VLM_CONFIG?.active) ? VLM_CONFIG.active : '';
+    await api('/api/pipeline/run', {
+      method: 'POST',
+      body: JSON.stringify(activePid ? { vlm_profile: activePid } : {}),
+    });
     ARCH_COLLAPSED = false;
     setView('overview');
     await refreshOverview();
@@ -33,7 +37,11 @@ $('btnRetryFailed').onclick = async () => {
   if (!confirm(tip)) return;
   $('btnRetryFailed').disabled = true;
   try {
-    await api('/api/pipeline/retry-failed', { method: 'POST', body: '{}' });
+    const activePid = (typeof VLM_CONFIG === 'object' && VLM_CONFIG?.active) ? VLM_CONFIG.active : '';
+    await api('/api/pipeline/retry-failed', {
+      method: 'POST',
+      body: JSON.stringify(activePid ? { vlm_profile: activePid } : {}),
+    });
     ARCH_COLLAPSED = false;
     await refreshOverview();
   } catch (err) { alert('补跑失败：' + err.message); }
@@ -155,8 +163,132 @@ function startWorkbenchTour() {
 
 $('btnOpenGuide').onclick = () => startWorkbenchTour();
 
-// 大模型 API 配置弹窗
+// ==================== 多 VLM 档案同步切换器 + 运行中防热切锁 + 多档案管理弹窗 ====================
 let VLM_PRESETS_MAP = {};
+let VLM_CONFIG = null;
+let VLM_LOCK = { locked: false, reason: '', active_jobs: [], running_profile: null };
+let VLM_EDIT_PROFILE_ID = '';
+let VLM_IS_CREATING_NEW = false;
+let _vlmSelectInflight = false;
+
+function _effectiveVlmLock(lockObj) {
+  const base = (lockObj && typeof lockObj === 'object') ? lockObj : (VLM_LOCK || {});
+  if (base.locked) return base;
+  if (OVERVIEW?.pipeline_job?.running) {
+    return { locked: true, reason: '自动识别流水线运行中', active_jobs: [], running_profile: OVERVIEW.pipeline_job.vlm_profile || null };
+  }
+  if (OVERVIEW?.routing_job?.running) {
+    return { locked: true, reason: 'API 标框蒸馏运行中', active_jobs: [], running_profile: OVERVIEW.routing_job.vlm_profile || null };
+  }
+  return { locked: false, reason: '', active_jobs: [], running_profile: null };
+}
+
+function _formatProfileOption(p) {
+  const lbl = String(p.label || p.id || '').trim();
+  const shortModel = String(p.model || '').trim();
+  const keyTag = p.has_key ? '' : ' [缺Key]';
+  if (shortModel && !lbl.includes(shortModel)) {
+    return `${lbl} · ${shortModel}${keyTag}`;
+  }
+  return `${lbl}${keyTag}`;
+}
+
+function syncVlmSwitchers(vlmCfg, vlmLock) {
+  if (vlmCfg && typeof vlmCfg === 'object') VLM_CONFIG = vlmCfg;
+  if (vlmLock && typeof vlmLock === 'object') VLM_LOCK = vlmLock;
+  const cfg = VLM_CONFIG;
+  const lock = _effectiveVlmLock(VLM_LOCK);
+  const locked = Boolean(lock.locked);
+  const lockTip = locked
+    ? `运行中锁定（${lock.reason || '任务运行中'}）：禁止中途切换模型，请等任务结束后切换`
+    : '任务开始前可一键切换当前视觉大模型（运行中自动锁定）';
+
+  const targets = [
+    { wrap: $('vlmQuickWrap'), sel: $('vlmQuickSelect'), ico: $('vlmQuickLockIco') },
+    { wrap: $('ingestVlmWrap'), sel: $('ingestVlmSelect'), ico: $('ingestVlmLockIco') },
+    { wrap: $('overviewVlmWrap'), sel: $('overviewVlmSelect'), ico: $('overviewVlmLockIco') },
+  ];
+
+  const profiles = Array.isArray(cfg?.profiles) ? cfg.profiles : [];
+  const activeId = String(cfg?.active || cfg?.profile_id || '');
+
+  for (const t of targets) {
+    if (t.wrap) {
+      t.wrap.classList.toggle('is-locked', locked);
+      t.wrap.title = lockTip;
+    }
+    if (t.ico) t.ico.classList.toggle('hidden', !locked);
+    if (!t.sel) continue;
+    if (profiles.length) {
+      const html = profiles.map(p =>
+        `<option value="${esc(p.id)}" ${p.id === activeId ? 'selected' : ''}>${esc(_formatProfileOption(p))}</option>`
+      ).join('');
+      if (t.sel.dataset._sig !== html) {
+        t.sel.innerHTML = html;
+        t.sel.dataset._sig = html;
+      }
+      t.sel.value = activeId;
+    } else if (cfg) {
+      const fallbackText = `${cfg.profile_label || cfg.provider_label || cfg.provider || '大模型'} · ${cfg.model || ''}`;
+      t.sel.innerHTML = `<option value="${esc(activeId || 'doubao')}">${esc(fallbackText)}</option>`;
+    }
+    t.sel.disabled = locked || _vlmSelectInflight || profiles.length <= 1;
+    t.sel.title = locked
+      ? lockTip
+      : (profiles.length <= 1 ? '当前仅 1 个档案；点「API」可新增多个模型随时切换' : lockTip);
+  }
+
+  // 若配置弹窗正打开，实时同步弹窗内锁提示与按钮状态
+  if ($('vlmDialog')?.open) {
+    updateVlmDialogLockUI();
+  }
+}
+
+async function handleQuickVlmSelect(selEl) {
+  if (!selEl) return;
+  const nextId = String(selEl.value || '').trim();
+  const prevId = String(VLM_CONFIG?.active || '');
+  if (!nextId || nextId === prevId) return;
+
+  const lock = _effectiveVlmLock(VLM_LOCK);
+  if (lock.locked) {
+    selEl.value = prevId;
+    showBanner('gui', `运行中禁止切换模型：${lock.reason || '已有任务运行中'}`, 4200);
+    return;
+  }
+
+  _vlmSelectInflight = true;
+  syncVlmSwitchers(VLM_CONFIG, VLM_LOCK);
+  try {
+    const res = await api('/api/vlm/select', {
+      method: 'POST',
+      body: JSON.stringify({ profile_id: nextId, source: 'gui' }),
+    });
+    if (res.config) {
+      VLM_CONFIG = res.config;
+      if (OVERVIEW) OVERVIEW.vlm = res.config;
+    }
+    if (res.vlm_lock) {
+      VLM_LOCK = res.vlm_lock;
+      if (OVERVIEW) OVERVIEW.vlm_lock = res.vlm_lock;
+    }
+    showBanner('gui', res.message || `已切换视觉模型为 ${nextId}`, 3500);
+    if (CHECK) renderCheck(await api('/api/check'));
+  } catch (err) {
+    selEl.value = prevId;
+    showBanner('gui', '切换模型失败：' + err.message, 4600);
+    alert(err.message);
+  } finally {
+    _vlmSelectInflight = false;
+    syncVlmSwitchers(VLM_CONFIG, VLM_LOCK);
+  }
+}
+
+['vlmQuickSelect', 'ingestVlmSelect', 'overviewVlmSelect'].forEach(id => {
+  const el = $(id);
+  if (el) el.onchange = () => handleQuickVlmSelect(el);
+});
+
 async function loadVlmPricePreview() {
   const model = $('vlmModel').value.trim();
   const provider = $('vlmProvider').value;
@@ -180,35 +312,167 @@ async function loadVlmPricePreview() {
     el.textContent = '定价读取失败';
   }
 }
+
+function updateVlmDialogLockUI() {
+  const lock = _effectiveVlmLock(VLM_LOCK);
+  const locked = Boolean(lock.locked);
+  const banner = $('vlmLockBanner');
+  if (banner) {
+    banner.classList.toggle('hidden', !locked);
+    if ($('vlmLockBannerText')) {
+      const rp = lock.running_profile;
+      const runTag = rp?.label ? `（当前锁定：${rp.label} / ${rp.model || ''}）` : '';
+      $('vlmLockBannerText').textContent = locked
+        ? `任务运行中（${lock.reason || '识别中'}）${runTag}，严禁切换或修改运行中的模型；仅允许新增或编辑其他备用档案。`
+        : '';
+    }
+  }
+  const activeId = String(VLM_CONFIG?.active || '');
+  const editingActive = !VLM_IS_CREATING_NEW && VLM_EDIT_PROFILE_ID === activeId;
+  const profilesCount = (VLM_CONFIG?.profiles || []).length;
+
+  const btnActivate = $('btnSaveVlm');
+  const btnSaveOnly = $('btnSaveVlmOnly');
+  const btnDel = $('btnDeleteVlmProfile');
+  if (btnActivate) {
+    btnActivate.disabled = locked;
+    btnActivate.title = locked ? '任务运行中禁止切换或修改运行中的模型' : '保存当前表单并切换为生效模型';
+  }
+  if (btnSaveOnly) {
+    btnSaveOnly.disabled = locked && editingActive;
+    btnSaveOnly.title = (locked && editingActive)
+      ? '该档案正在执行任务中，请等待任务结束后再修改'
+      : '仅保存该档案到 config.json，不切换当前生效模型';
+  }
+  if (btnDel) {
+    btnDel.classList.toggle('hidden', VLM_IS_CREATING_NEW);
+    btnDel.disabled = profilesCount <= 1 || (locked && editingActive);
+    btnDel.title = profilesCount <= 1
+      ? '至少需保留 1 个模型档案'
+      : ((locked && editingActive) ? '运行中的模型档案不可删除' : '删除此模型档案');
+  }
+}
+
+function renderVlmProfileList() {
+  const listEl = $('vlmProfileList');
+  const badge = $('vlmProfileCountBadge');
+  const profiles = Array.isArray(VLM_CONFIG?.profiles) ? VLM_CONFIG.profiles : [];
+  if (badge) badge.textContent = `${profiles.length} 个档案`;
+  if (!listEl) return;
+
+  listEl.innerHTML = profiles.map(p => {
+    const isSel = !VLM_IS_CREATING_NEW && p.id === VLM_EDIT_PROFILE_ID;
+    const keyCls = p.has_key ? 'vlm-prof-key' : 'vlm-prof-key missing';
+    const keyTxt = p.has_key ? `Key: ${p.api_key_masked}` : '未填 API Key';
+    return `<button type="button" class="vlm-profile-card ${isSel ? 'selected' : ''} ${p.is_active ? 'is-active' : ''}" data-vlm-pid="${esc(p.id)}">
+      <div class="vlm-prof-top">
+        <span class="vlm-prof-name">${esc(p.label || p.id)}</span>
+        ${p.is_active ? '<span class="vlm-prof-badge">当前</span>' : ''}
+      </div>
+      <div class="vlm-prof-model">${esc(p.model || p.provider)}</div>
+      <div class="${keyCls}">${esc(keyTxt)}</div>
+    </button>`;
+  }).join('');
+
+  listEl.querySelectorAll('[data-vlm-pid]').forEach(btn => {
+    btn.onclick = () => selectProfileIntoEditor(btn.dataset.vlmPid);
+  });
+}
+
+function selectProfileIntoEditor(pid) {
+  const profiles = Array.isArray(VLM_CONFIG?.profiles) ? VLM_CONFIG.profiles : [];
+  const prof = profiles.find(p => p.id === pid) || profiles[0];
+  VLM_IS_CREATING_NEW = !prof;
+  VLM_EDIT_PROFILE_ID = prof ? prof.id : '';
+  $('vlmStatus').textContent = '';
+  $('vlmApiKey').value = '';
+  $('vlmApiKey').type = 'password';
+  $('vlmCustomPriceBox').classList.add('hidden');
+
+  if (prof) {
+    $('vlmProfileLabel').value = prof.label || '';
+    $('vlmProfileId').value = prof.id || '';
+    $('vlmProfileId').readOnly = true;
+    $('vlmProvider').value = prof.provider || 'doubao';
+    $('vlmBaseUrl').value = prof.base_url || '';
+    $('vlmModel').value = prof.model || '';
+    $('vlmNote').textContent = (VLM_PRESETS_MAP[prof.provider] && VLM_PRESETS_MAP[prof.provider].note) || '';
+    $('vlmKeyHint').textContent = prof.has_key ? `（已存 ${prof.api_key_masked}）` : '（未配置）';
+  } else {
+    startNewVlmProfileDraft();
+    return;
+  }
+  renderVlmProfileList();
+  updateVlmDialogLockUI();
+  loadVlmPricePreview();
+}
+
+function startNewVlmProfileDraft() {
+  VLM_IS_CREATING_NEW = true;
+  VLM_EDIT_PROFILE_ID = '';
+  $('vlmStatus').textContent = '';
+  $('vlmApiKey').value = '';
+  $('vlmApiKey').type = 'password';
+  $('vlmCustomPriceBox').classList.add('hidden');
+
+  // 优先挑一个尚未建档的常用预设，否则默认自定义中转站
+  const usedProvs = new Set((VLM_CONFIG?.profiles || []).map(p => p.provider));
+  const candOrder = ['mimo', 'qwen', 'zhipu', 'deepseek', 'doubao', 'custom'];
+  const pickProv = candOrder.find(id => !usedProvs.has(id) && VLM_PRESETS_MAP[id]) || 'custom';
+  const preset = VLM_PRESETS_MAP[pickProv] || {};
+
+  $('vlmProvider').value = pickProv;
+  $('vlmProfileLabel').value = pickProv === 'custom' ? '自定义中转站' : (preset.label || '');
+  $('vlmProfileId').value = '';
+  $('vlmProfileId').readOnly = false;
+  $('vlmBaseUrl').value = preset.base_url || '';
+  $('vlmModel').value = preset.model || '';
+  $('vlmNote').textContent = preset.note || '';
+  $('vlmKeyHint').textContent = '（新档案，请填入密钥）';
+
+  renderVlmProfileList();
+  updateVlmDialogLockUI();
+  loadVlmPricePreview();
+  $('vlmProfileLabel')?.focus();
+}
+
 async function openVlmDialog() {
   $('vlmStatus').textContent = '';
   $('vlmApiKey').value = '';
   $('vlmCustomPriceBox').classList.add('hidden');
   try {
     const cfg = await api('/api/vlm/config');
+    VLM_CONFIG = cfg;
+    if (cfg.vlm_lock) VLM_LOCK = cfg.vlm_lock;
     VLM_PRESETS_MAP = {};
     const sel = $('vlmProvider');
     sel.innerHTML = (cfg.presets || []).map(p => {
       VLM_PRESETS_MAP[p.id] = p;
       return `<option value="${esc(p.id)}">${esc(p.label)}</option>`;
     }).join('');
-    sel.value = cfg.provider || 'doubao';
-    $('vlmBaseUrl').value = cfg.base_url || '';
-    $('vlmModel').value = cfg.model || '';
-    $('vlmNote').textContent = (VLM_PRESETS_MAP[sel.value] && VLM_PRESETS_MAP[sel.value].note) || '';
-    $('vlmKeyHint').textContent = cfg.has_key ? `（已存 ${cfg.api_key_masked}）` : '（未配置）';
+    syncVlmSwitchers(cfg, cfg.vlm_lock);
+    selectProfileIntoEditor(cfg.active || (cfg.profiles?.[0]?.id || ''));
     $('vlmDialog').showModal();
-    loadVlmPricePreview();
   } catch (err) { alert('读取 API 配置失败：' + err.message); }
 }
+
 $('btnOpenVlm').onclick = openVlmDialog;
 $('btnCloseVlm').onclick = () => $('vlmDialog').close();
+if ($('btnAddVlmProfile')) $('btnAddVlmProfile').onclick = startNewVlmProfileDraft;
+if ($('btnToggleVlmKeyVis')) {
+  $('btnToggleVlmKeyVis').onclick = () => {
+    const inp = $('vlmApiKey');
+    if (!inp) return;
+    inp.type = inp.type === 'password' ? 'text' : 'password';
+  };
+}
 $('vlmProvider').onchange = () => {
   const p = VLM_PRESETS_MAP[$('vlmProvider').value] || {};
   $('vlmNote').textContent = p.note || '';
   if (p.id !== 'custom') {
     $('vlmBaseUrl').value = p.base_url || '';
     $('vlmModel').value = p.model || '';
+    if (VLM_IS_CREATING_NEW) $('vlmProfileLabel').value = p.label || '';
   } else if (!$('vlmBaseUrl').value || Object.values(VLM_PRESETS_MAP).some(x => x.id !== 'custom' && x.base_url === $('vlmBaseUrl').value)) {
     $('vlmBaseUrl').value = '';
   }
@@ -266,6 +530,7 @@ $('btnTestVlm').onclick = async () => {
     const res = await api('/api/vlm/test', {
       method: 'POST',
       body: JSON.stringify({
+        profile_id: VLM_IS_CREATING_NEW ? '' : VLM_EDIT_PROFILE_ID,
         provider: $('vlmProvider').value,
         base_url: $('vlmBaseUrl').value.trim(),
         model: $('vlmModel').value.trim(),
@@ -279,26 +544,76 @@ $('btnTestVlm').onclick = async () => {
     $('vlmStatus').textContent = '连通失败：' + err.message;
   } finally { $('btnTestVlm').disabled = false; }
 };
-$('btnSaveVlm').onclick = async () => {
+
+async function submitVlmProfile(activate) {
   $('btnSaveVlm').disabled = true;
+  if ($('btnSaveVlmOnly')) $('btnSaveVlmOnly').disabled = true;
   $('vlmStatus').textContent = '';
   try {
     const res = await api('/api/vlm/config', {
       method: 'POST',
       body: JSON.stringify({
+        profile_id: VLM_IS_CREATING_NEW ? $('vlmProfileId').value.trim() : VLM_EDIT_PROFILE_ID,
+        label: $('vlmProfileLabel').value.trim(),
         provider: $('vlmProvider').value,
         base_url: $('vlmBaseUrl').value.trim(),
         model: $('vlmModel').value.trim(),
         api_key: $('vlmApiKey').value.trim(),
+        activate: Boolean(activate),
       }),
     });
+    if (res.config) {
+      VLM_CONFIG = res.config;
+      if (OVERVIEW) OVERVIEW.vlm = res.config;
+    }
+    if (res.vlm_lock) {
+      VLM_LOCK = res.vlm_lock;
+      if (OVERVIEW) OVERVIEW.vlm_lock = res.vlm_lock;
+    }
+    VLM_IS_CREATING_NEW = false;
+    VLM_EDIT_PROFILE_ID = res.profile_id || VLM_CONFIG?.active || '';
+    syncVlmSwitchers(VLM_CONFIG, VLM_LOCK);
+    selectProfileIntoEditor(VLM_EDIT_PROFILE_ID);
     $('vlmStatus').style.color = 'var(--primary)';
     $('vlmStatus').textContent = res.message || '已保存';
-    if (res.config) $('vlmKeyHint').textContent = res.config.has_key ? `（已存 ${res.config.api_key_masked}）` : '（未配置）';
-    $('vlmApiKey').value = '';
     if (CHECK) renderCheck(await api('/api/check'));
   } catch (err) {
     $('vlmStatus').style.color = 'var(--err)';
     $('vlmStatus').textContent = '保存失败：' + err.message;
-  } finally { $('btnSaveVlm').disabled = false; }
-};
+  } finally {
+    updateVlmDialogLockUI();
+  }
+}
+
+$('btnSaveVlm').onclick = () => submitVlmProfile(true);
+if ($('btnSaveVlmOnly')) $('btnSaveVlmOnly').onclick = () => submitVlmProfile(false);
+if ($('btnDeleteVlmProfile')) {
+  $('btnDeleteVlmProfile').onclick = async () => {
+    if (VLM_IS_CREATING_NEW || !VLM_EDIT_PROFILE_ID) return;
+    const prof = (VLM_CONFIG?.profiles || []).find(p => p.id === VLM_EDIT_PROFILE_ID);
+    const label = prof?.label || VLM_EDIT_PROFILE_ID;
+    if (!confirm(`确认删除模型档案「${label}」？（不会影响其他已保存的档案）`)) return;
+    $('btnDeleteVlmProfile').disabled = true;
+    try {
+      const res = await api('/api/vlm/profile/delete', {
+        method: 'POST',
+        body: JSON.stringify({ profile_id: VLM_EDIT_PROFILE_ID }),
+      });
+      if (res.config) {
+        VLM_CONFIG = res.config;
+        if (OVERVIEW) OVERVIEW.vlm = res.config;
+      }
+      if (res.vlm_lock) VLM_LOCK = res.vlm_lock;
+      syncVlmSwitchers(VLM_CONFIG, VLM_LOCK);
+      selectProfileIntoEditor(VLM_CONFIG?.active || '');
+      $('vlmStatus').style.color = 'var(--primary)';
+      $('vlmStatus').textContent = res.message || '已删除档案';
+      if (CHECK) renderCheck(await api('/api/check'));
+    } catch (err) {
+      $('vlmStatus').style.color = 'var(--err)';
+      $('vlmStatus').textContent = '删除失败：' + err.message;
+    } finally {
+      updateVlmDialogLockUI();
+    }
+  };
+}

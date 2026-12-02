@@ -456,12 +456,17 @@ class WorkbenchRoutingMixin:
         if not clusters:
             return {"ok": False, "error": "当前批次没有非选答题区槽位需要 AI 选区"}
 
-        cfg = (
-            {"provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
-            if transport is not None else load_vlm_config(self.root)
-        )
+        req_profile = str(body.get("vlm_profile") or "").strip() or None
+        if transport is not None:
+            cfg = {"profile_id": "mock", "profile_label": "Mock VLM", "provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
+            vlm_summary = {"id": "mock", "label": "Mock VLM", "provider": "mock", "model": "mock-vlm"}
+        else:
+            try:
+                cfg, vlm_summary = self._resolve_frozen_vlm(req_profile)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         if transport is None and not cfg.get("api_key"):
-            return {"ok": False, "error": "尚未配置视觉大模型 API Key，请先在工作台顶栏「大模型 API」配置"}
+            return {"ok": False, "error": f"档案「{vlm_summary['label']}」尚未配置视觉大模型 API Key，请先在工作台顶栏「API」配置"}
 
         with self._lock:
             if self.routing_job.get("running"):
@@ -471,12 +476,13 @@ class WorkbenchRoutingMixin:
                 "running": True,
                 "kind": "auto_plan",
                 "batch_id": active["batch_id"],
+                "vlm_profile": vlm_summary,
                 "total": len(clusters),
                 "done": 0,
                 "cost_cny": 0.0,
                 "status": "running",
                 "message": f"AI 正在审阅 {len(clusters)} 个版面簇代表页...",
-                "logs": [f"[{core.now_str()}] 启动 AI 自动选区（共 {len(clusters)} 个版面簇）"],
+                "logs": [f"[{core.now_str()}] 启动 AI 自动选区（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，共 {len(clusters)} 个版面簇）"],
                 "errors": [],
             }
 
@@ -615,12 +621,17 @@ class WorkbenchRoutingMixin:
         if not selected_targets:
             return {"ok": False, "error": "当前未选中任何需要走 API 标框的区域（全部保持免费本地 YOLO）"}
 
-        cfg = (
-            {"provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
-            if transport is not None else load_vlm_config(self.root)
-        )
+        req_profile = str(body.get("vlm_profile") or "").strip() or None
+        if transport is not None:
+            cfg = {"profile_id": "mock", "profile_label": "Mock VLM", "provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
+            vlm_summary = {"id": "mock", "label": "Mock VLM", "provider": "mock", "model": "mock-vlm"}
+        else:
+            try:
+                cfg, vlm_summary = self._resolve_frozen_vlm(req_profile)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         if transport is None and not cfg.get("api_key"):
-            return {"ok": False, "error": "尚未配置视觉大模型 API Key，请先在工作台顶栏「大模型 API」配置"}
+            return {"ok": False, "error": f"档案「{vlm_summary['label']}」尚未配置视觉大模型 API Key，请先在工作台顶栏「API」配置"}
 
         max_cost = max(0.0, float(body.get("max_cost_cny") or 0.0))
         concurrency = max(1, min(12, int(body.get("concurrency") or core.get_infer_settings(self.batches_root).get("api_concurrency") or 4)))
@@ -644,6 +655,7 @@ class WorkbenchRoutingMixin:
                 "running": True,
                 "kind": "execute",
                 "batch_id": active["batch_id"],
+                "vlm_profile": vlm_summary,
                 "total": len(cluster_tasks),
                 "done": 0,
                 "succeeded": 0,
@@ -655,7 +667,7 @@ class WorkbenchRoutingMixin:
                 "stopped_by": "",
                 "status": "running",
                 "message": f"正在对 {len(cluster_tasks)} 页的选中区域执行增量 API 标框...",
-                "logs": [f"[{core.now_str()}] 启动 Switch 1 增量 API 标框（{len(cluster_tasks)} 页，并发 {concurrency}）"],
+                "logs": [f"[{core.now_str()}] 启动 Switch 1 增量 API 标框（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，{len(cluster_tasks)} 页，并发 {concurrency}）"],
                 "errors": [],
             }
 

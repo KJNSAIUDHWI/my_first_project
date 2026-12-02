@@ -790,18 +790,18 @@ def _preflight_check(args, out: Path) -> None:
 
     # 3. 视觉大模型 API Key 校验（非 --detect-only 时强校验）
     if not args.detect_only:
-        cfg = load_vlm_config()
+        cfg = load_vlm_config(profile_id=getattr(args, 'vlm_profile', None))
         if not cfg.get('api_key'):
             reason = (
-                '.env 中的 API Key 仍是模板占位文字（your_...），未填入真实密钥。'
+                'config.json 中的 API Key 仍是模板占位文字（your_...），未填入真实密钥。'
                 if cfg.get('placeholder_detected')
-                else f"未检测到 {cfg.get('provider_label') or '视觉大模型'} 的有效 API Key。"
+                else f"未检测到 {cfg.get('profile_label') or cfg.get('provider_label') or '视觉大模型'} 的有效 API Key。"
             )
             diag = {
                 'module': '视觉大模型 API 配置',
                 'title': '未配置有效的 API Key',
                 'reason': reason,
-                'fix': '请点击工作台右上角「⚙ 大模型 API」选择服务商、填入真实密钥并点击「测试连通性」通过后再启动识别。',
+                'fix': '请点击工作台右上角「API」选择服务商档案、填入真实密钥并点击「测试连通性」通过后再启动识别。',
                 'exit_code': EXIT_API_CONFIG_ERROR,
                 'raw': reason,
             }

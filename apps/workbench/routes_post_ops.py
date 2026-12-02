@@ -76,6 +76,7 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
             source=str(body.get("source") or "gui"),
             mode=str(body.get("mode") or "auto"),
             only_missing=bool(body.get("only_missing", False)),
+            vlm_profile=body.get("vlm_profile"),
         )
         self._send_json(200 if res.get("ok") else 400, res)
         return True
@@ -86,7 +87,11 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
         return True
 
     if path == "/api/pipeline/retry-failed":
-        res = state.start_retry_failed(body.get("batch_id"), source=str(body.get("source") or "gui"))
+        res = state.start_retry_failed(
+            body.get("batch_id"),
+            source=str(body.get("source") or "gui"),
+            vlm_profile=body.get("vlm_profile"),
+        )
         self._send_json(200 if res.get("ok") else 400, res)
         return True
 

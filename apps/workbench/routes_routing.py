@@ -128,6 +128,7 @@ def handle_post_routing(self, state, path: str, body: dict) -> bool:
             source=src,
             mode="transcribe_only",
             only_missing=bool(body.get("only_missing", False)),
+            vlm_profile=body.get("vlm_profile"),
         )
         self._send_json(200 if res.get("ok") else 400, res)
         return True

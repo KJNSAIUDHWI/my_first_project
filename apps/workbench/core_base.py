@@ -16,12 +16,15 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+from engine import app_config as _app_config  # noqa: E402
 
 DEFAULT_BATCHES_ROOT = ROOT / "batches"
 
 
-CONFIG_PATH = DEFAULT_BATCHES_ROOT / "workbench_config.json"
+CONFIG_PATH = ROOT / _app_config.CONFIG_FILENAME
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -111,89 +114,47 @@ def write_json(path: Path, data, retries: int = 80, delay: float = 0.04) -> None
 
 
 def load_config(batches_root: Path = DEFAULT_BATCHES_ROOT) -> dict:
-    cfg_path = batches_root / "workbench_config.json"
-    cfg = read_json(cfg_path, {}) or {}
-    return cfg
+    return _app_config.get_flat_workbench_config(batches_root=batches_root)
 
 
 def save_config(patch: dict, batches_root: Path = DEFAULT_BATCHES_ROOT) -> dict:
-    cfg_path = batches_root / "workbench_config.json"
-    cfg = load_config(batches_root)
-    cfg.update(patch)
-    write_json(cfg_path, cfg)
-    return cfg
+    return _app_config.patch_flat_workbench_config(patch, batches_root=batches_root)
 
 
 def _read_env_key(root: Path, key: str) -> str:
     val = os.environ.get(key, "").strip()
     if val:
         return val
-    env_file = root / ".env"
-    if not env_file.is_file():
-        return ""
-    for line in env_file.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        k, v = s.split("=", 1)
-        if k.strip() == key:
-            return v.strip().strip('"').strip("'")
-    return ""
+    cfg = _app_config.load_app_config(root)
+    active = _app_config.resolve_vlm_profile(root, respect_env=False)
+    if key == "VLM_PROVIDER":
+        return str(active.get("provider") or "")
+    if key == "VLM_BASE_URL":
+        return str(active.get("base_url") or "")
+    if key == "VLM_MODEL":
+        return str(active.get("model") or "")
+    if key == "VLM_API_KEY":
+        return str(active.get("api_key") or "")
+    if key == "ARK_API_KEY":
+        if active.get("provider") == "doubao" and active.get("api_key"):
+            return str(active["api_key"])
+        doubao_prof = ((cfg.get("vlm") or {}).get("profiles") or {}).get("doubao") or {}
+        if doubao_prof.get("api_key"):
+            return str(doubao_prof["api_key"])
+    extras = cfg.get("extra_env") or {}
+    if key in extras and str(extras[key] or "").strip():
+        return str(extras[key]).strip()
+    dotenv = _app_config._read_dotenv_file(Path(root) / ".env")
+    return str(dotenv.get(key) or "").strip()
 
 
 def save_env_keys(updates: dict[str, str], root: Path = ROOT) -> dict:
-    """原子批量写入或更新项目根目录 .env 中的键值（兼容 UTF-8 BOM 并保留其余配置行）。"""
-    clean: dict[str, str] = {}
-    for raw_k, raw_v in (updates or {}).items():
-        k = (raw_k or "").strip()
-        v = (raw_v or "").strip()
-        if not re.fullmatch(r"[A-Z0-9_]{2,64}", k):
-            return {"ok": False, "error": f"配置项名称不合法：{k}"}
-        if not v:
-            return {"ok": False, "error": f"配置项 {k} 内容不能为空"}
-        clean[k] = v
-    if not clean:
-        return {"ok": True, "message": "无需更新 .env"}
-    env_file = root / ".env"
-    lines = env_file.read_text(encoding="utf-8-sig", errors="ignore").splitlines() if env_file.is_file() else []
-    replaced: set[str] = set()
-    out = []
-    for line in lines:
-        s = line.strip()
-        if s and not s.startswith("#") and "=" in s:
-            lk = s.split("=", 1)[0].strip()
-            if lk in clean:
-                out.append(f"{lk}={clean[lk]}")
-                replaced.add(lk)
-                continue
-        out.append(line)
-    for k, v in clean.items():
-        if k not in replaced:
-            out.append(f"{k}={v}")
-    tmp = env_file.with_suffix(f".writing.{os.getpid()}.{threading.get_ident()}")
-    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
-    last_exc = None
-    for attempt in range(40):
-        try:
-            os.replace(tmp, env_file)
-            last_exc = None
-            break
-        except PermissionError as exc:
-            last_exc = exc
-            time.sleep(0.04)
-    if last_exc is not None:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise last_exc
-    for k, v in clean.items():
-        os.environ[k] = v
-    return {"ok": True, "message": f"已保存 {', '.join(clean.keys())} 到 .env"}
+    """兼容旧版键值批量更新接口：统一原子写入根目录 config.json。"""
+    return _app_config.save_env_compat_updates(updates, root=root)
 
 
 def save_env_key(key: str, value: str, root: Path = ROOT) -> dict:
-    """安全写入或更新项目根目录 .env 中的单个键值（保留其余配置行）。"""
+    """安全写入或更新单个配置键值到根目录 config.json。"""
     return save_env_keys({key: value}, root=root)
 
 

@@ -25,6 +25,7 @@ venv/
 *.tmp
 *.log
 .app_version.json
+config.json
 自动改卷工作台.exe.old
 自动改卷工作台.exe.new
 

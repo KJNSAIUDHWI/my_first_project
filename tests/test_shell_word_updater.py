@@ -305,6 +305,10 @@ class TestUpdaterGitAndZip(unittest.TestCase):
         (install_dir / "batches" / "b1").mkdir(parents=True)
         (install_dir / "models").mkdir(parents=True)
 
+        (install_dir / "config.json").write_text(
+            json.dumps({"schema_version": 2, "vlm": {"active": "doubao", "profiles": {"doubao": {"api_key": "keep-config-secret"}}}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
         (install_dir / ".env").write_text("VLM_API_KEY=keep-secret\n", encoding="utf-8")
         (install_dir / "data" / "m3" / "keep.txt").write_text("my-dataset", encoding="utf-8")
         (install_dir / "batches" / "b1" / "keep.txt").write_text("my-batch", encoding="utf-8")
@@ -320,6 +324,7 @@ class TestUpdaterGitAndZip(unittest.TestCase):
             zf.writestr("repo-main/apps/hello.py", "OLD = False\nNEW = True\n")
             zf.writestr("repo-main/requirements.txt", "pillow\nopencv-python\n")
             # 试图覆盖受保护目录与路径穿越，必须被跳过
+            zf.writestr("repo-main/config.json", '{"vlm":{"profiles":{"doubao":{"api_key":"OVERWRITTEN"}}}}')
             zf.writestr("repo-main/.env", "VLM_API_KEY=OVERWRITTEN\n")
             zf.writestr("repo-main/data/m3/keep.txt", "CORRUPTED")
             zf.writestr("repo-main/batches/b1/keep.txt", "CORRUPTED")
@@ -342,7 +347,10 @@ class TestUpdaterGitAndZip(unittest.TestCase):
         self.assertTrue(res["updated"])
         self.assertTrue(res["requirements_changed"])
         self.assertEqual((install_dir / "apps" / "hello.py").read_text(encoding="utf-8"), "OLD = False\nNEW = True\n")
-        # 严格校验个人配置与数据丝毫未动，且未发生路径穿越
+        # 严格校验个人配置（含 config.json 明文 API Key）与数据丝毫未动，且未发生路径穿越
+        saved_cfg = json.loads((install_dir / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved_cfg["vlm"]["profiles"]["doubao"]["api_key"], "keep-config-secret")
+        self.assertEqual(saved_cfg["version"]["sha"], "abcdef1234567890")
         self.assertEqual((install_dir / ".env").read_text(encoding="utf-8"), "VLM_API_KEY=keep-secret\n")
         self.assertEqual((install_dir / "data" / "m3" / "keep.txt").read_text(encoding="utf-8"), "my-dataset")
         self.assertEqual((install_dir / "batches" / "b1" / "keep.txt").read_text(encoding="utf-8"), "my-batch")

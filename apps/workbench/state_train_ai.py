@@ -234,6 +234,16 @@ class WorkbenchTrainAiMixin:
             use_grid = bool(use_grid)
         prepare_m4 = bool(payload.get("prepare_m4", False)) and task == "m4"
         concurrency = max(1, min(12, int(payload.get("concurrency") or (core.get_infer_settings(self.batches_root).get("api_concurrency") or 4))))
+        req_profile = str(payload.get("vlm_profile") or "").strip() or None
+        frozen_vlm = None
+        vlm_summary = None
+        if eff_engine == "vlm_api":
+            try:
+                frozen_vlm, vlm_summary = self._resolve_frozen_vlm(req_profile)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if not frozen_vlm.get("api_key"):
+                return {"ok": False, "error": f"档案「{vlm_summary['label']}」尚未配置视觉大模型 API Key，请先在工作台顶栏「API」配置"}
 
         with self._lock:
             if self.prelabel_job.get("running"):
@@ -245,6 +255,7 @@ class WorkbenchTrainAiMixin:
                 "running": True,
                 "task": task,
                 "engine": eff_engine,
+                "vlm_profile": vlm_summary,
                 "total": 0,
                 "done": 0,
                 "succeeded": 0,
@@ -255,7 +266,7 @@ class WorkbenchTrainAiMixin:
                 "stopped_by": "",
                 "status": "running",
                 "message": f"正在准备 {task.upper()}（{eff_engine}）预标注任务...",
-                "logs": [f"[{core.now_str()}] 启动 {task.upper()} 预标注（引擎={eff_engine}, 上限={limit or '不限'}, 预算=¥{max_cost:.2f}）"],
+                "logs": [f"[{core.now_str()}] 启动 {task.upper()} 预标注（引擎={eff_engine}" + (f", 锁定模型={vlm_summary['label']}/{vlm_summary['model']}" if vlm_summary else "") + f", 上限={limit or '不限'}, 预算=¥{max_cost:.2f}）"],
                 "errors": [],
             }
 
@@ -293,6 +304,7 @@ class WorkbenchTrainAiMixin:
                     concurrency=concurrency,
                     progress_cb=_on_prog,
                     cancel_event=self._prelabel_cancel,
+                    vlm_cfg=frozen_vlm,
                 )
                 ok_flag = bool(res.get("ok"))
                 msg = str(res.get("message") or res.get("error") or "")

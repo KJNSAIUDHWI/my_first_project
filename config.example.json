@@ -1,0 +1,59 @@
+{
+  "schema_version": 2,
+  "vlm": {
+    "active": "doubao",
+    "profiles": {
+      "doubao": {
+        "label": "豆包（火山方舟）",
+        "provider": "doubao",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "doubao-seed-2-1-lite-260915",
+        "api_key": ""
+      },
+      "mimo": {
+        "label": "小米 MiMo（按量付费）",
+        "provider": "mimo",
+        "base_url": "https://api.xiaomimimo.com/v1",
+        "model": "mimo-v2.6-flash",
+        "api_key": ""
+      }
+    }
+  },
+  "recognition": {
+    "infer_device": "auto",
+    "yolo_batch": 0,
+    "cpu_workers": 0,
+    "api_concurrency": 4,
+    "memory_crops": true,
+    "filter_unmatched_m3": false
+  },
+  "workbench": {
+    "work_mode": "grading",
+    "training_db_dir": "",
+    "training_db_enabled": true,
+    "dismissed_env_warnings": {},
+    "last_benchmark": null
+  },
+  "ai_helper": {
+    "provider": "auto",
+    "default_mode": "yolo",
+    "default_screenshot": false,
+    "agent_paths": {},
+    "custom_cmd": "",
+    "opencode_path": "",
+    "zcode_exe": "",
+    "zcode_cli": ""
+  },
+  "version": {
+    "sha": "",
+    "short": "",
+    "code_sha256": "",
+    "branch": "main",
+    "repo": "KJNSAIUDHWI/my_first_project",
+    "mode": "",
+    "commit_date": "",
+    "commit_subject": "",
+    "source": "",
+    "updated_at": ""
+  }
+}

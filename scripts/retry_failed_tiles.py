@@ -113,6 +113,8 @@ def retry_failed_grids(
     max_tiles_per_grid: int | None = None,
     client_factory=None,
     actor: str = 'system',
+    vlm_profile: str | None = None,
+    vlm_cfg: dict | None = None,
 ) -> dict:
     """只重跑失败的图块或重排失败的单个题块；JSON/结构异常降级为单题重试，绝不重发已成功的题块。"""
     out_dir = Path(out_dir).resolve()
@@ -130,19 +132,21 @@ def retry_failed_grids(
             'message': '当前批次没有失败或未转录的图块，无需补跑。',
         }
 
+    eff_vlm_cfg = dict(vlm_cfg) if isinstance(vlm_cfg, dict) else None
     if client_factory is None:
-        cfg = load_vlm_config(ROOT)
+        cfg = eff_vlm_cfg or load_vlm_config(ROOT, profile_id=vlm_profile)
         if not cfg.get('api_key'):
             return {
                 'ok': False,
                 'exit_code': EXIT_API_CONFIG_ERROR,
-                'error': '未配置有效的大模型 API Key，请先在工作台右上角「⚙ 大模型 API」完成配置后再补跑。',
+                'error': '未配置有效的大模型 API Key，请先在工作台右上角「API」完成配置后再补跑。',
             }
+        eff_vlm_cfg = cfg
 
     results_path = out_dir / 'results.json'
     bak_path = _backup_results(out_dir, results_path)
 
-    client = client_factory(out_dir) if client_factory is not None else VlmClient(out_dir)
+    client = client_factory(out_dir) if client_factory is not None else VlmClient(out_dir, vlm_cfg=eff_vlm_cfg, profile_id=vlm_profile)
     run_log = RunLogger(
         out_dir,
         kind='retry',
@@ -414,12 +418,14 @@ def main() -> int:
     ap.add_argument('--dir', type=Path, required=True, help='识别输出目录（包含 results.json）')
     ap.add_argument('--concurrency', type=int, default=4, choices=range(1, 9))
     ap.add_argument('--max-tiles-per-grid', type=int, default=None, help='每个补跑拼图最多容纳题块数（结构异常自动降级为 1）')
+    ap.add_argument('--vlm-profile', default=None, help='指定本次补跑使用的 VLM 配置档案 ID')
     args = ap.parse_args()
     res = retry_failed_grids(
         args.dir,
         concurrency=args.concurrency,
         max_tiles_per_grid=args.max_tiles_per_grid,
         progress_cb=lambda m: print(m, flush=True),
+        vlm_profile=args.vlm_profile,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
     return 0 if res.get('ok') else int(res.get('exit_code') or 1)

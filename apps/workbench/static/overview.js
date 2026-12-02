@@ -55,8 +55,12 @@ function renderOverview(data) {
   if ($('btnOpenMemDialog')) $('btnOpenMemDialog').classList.toggle('hidden', !isHost);
   $('hostBatchActions').classList.toggle('hidden', !isHost);
   $('btnOpenAi').classList.toggle('hidden', !isHost);
+  if ($('vlmQuickWrap')) $('vlmQuickWrap').classList.toggle('hidden', !isHost);
   $('btnOpenVlm').classList.toggle('hidden', !isHost);
   if ($('btnOpenUpdate')) $('btnOpenUpdate').classList.toggle('hidden', !isHost);
+  if (isHost && typeof syncVlmSwitchers === 'function' && data.vlm) {
+    syncVlmSwitchers(data.vlm, data.vlm_lock);
+  }
   if ($('lanUrlText')) $('lanUrlText').textContent = data.lan_url;
   if (isHost && data.last_check) updateEnvStatusPill(data.last_check);
   else if (isHost) updateEnvStatusPill(CHECK);
@@ -287,8 +291,15 @@ function connectSSE() {
       const isLiveProgressTick = ev.step === 'recognize' && ev.status === 'running' && !!ev.progress;
       const isSelfModeEcho = ev.step === 'work_mode' && (ev.source || 'gui') === 'gui' && ev.work_mode === WORK_MODE;
       if (ev.message && !isLiveProgressTick && !isSelfModeEcho) showBanner(ev.source || 'gui', ev.message, 4000);
+      if (ev.vlm && OVERVIEW) OVERVIEW.vlm = ev.vlm;
+      if (ev.vlm_lock && OVERVIEW) OVERVIEW.vlm_lock = ev.vlm_lock;
+      if ((ev.vlm || ev.vlm_lock) && typeof syncVlmSwitchers === 'function') {
+        syncVlmSwitchers(ev.vlm || OVERVIEW?.vlm, ev.vlm_lock || OVERVIEW?.vlm_lock);
+      }
       if (ev.step === 'work_mode' && (ev.work_mode === 'grading' || ev.work_mode === 'iteration') && ev.work_mode !== WORK_MODE) {
         applyWorkModeUI(ev.work_mode, true);
+      } else if (ev.step === 'vlm' || ev.step === 'vlm_lock') {
+        if (ev.step === 'vlm') highlightElement('vlmQuickWrap');
       } else if (ev.step === 'check') highlightElement('tabCheck');
       else if (ev.step === 'ingest') highlightElement('tabIngest');
       else if (ev.step === 'recognize') {
