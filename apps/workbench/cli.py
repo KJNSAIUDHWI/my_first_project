@@ -215,9 +215,10 @@ def main():
     p_cfg.add_argument("--include-secrets", action="store_true", help="export 时包含明文 API Key（用于迁移到另一台电脑）")
     p_cfg.add_argument("--test", action="store_true", help="写入 VLM 密钥后立刻测试视觉连通性")
 
-    p_wt = sub.add_parser("weights", parents=[common], help="解压加密模型权重包")
-    p_wt.add_argument("action", nargs="?", default="unpack", choices=["unpack"])
-    p_wt.add_argument("--password", required=True)
+    p_wt = sub.add_parser("weights", parents=[common], help="查看、校验解压或可选清理根目录模型权重压缩包")
+    p_wt.add_argument("action", nargs="?", default="unpack", choices=["status", "unpack", "clean"])
+    p_wt.add_argument("--password", default="", help="加密权重包解压密码（未加密 .zip 可留空）")
+    p_wt.add_argument("--delete-archive", action="store_true", help="unpack 校验解压全部自训模型就绪后自动删除原压缩包（默认保留）")
 
     p_agts = sub.add_parser("agents", parents=[common], help="快探或测试本机可用 CLI Agent")
     p_agts.add_argument("action", nargs="?", default="list", choices=["list", "test"])

@@ -232,6 +232,16 @@ function renderCheck(rep) {
   }
   $('btnRepairPip').classList.toggle('hidden', !(rep.missing_packages && rep.missing_packages.length));
   $('btnUnpackWeights').classList.toggle('hidden', !(rep.missing_weights && rep.missing_weights.length && rep.has_encrypted_weights));
+  const cleanArchiveBtn = $('btnCleanWeightArchive');
+  if (cleanArchiveBtn) {
+    const canCleanArchive = Boolean(rep.has_encrypted_weights && !(rep.missing_weights && rep.missing_weights.length));
+    cleanArchiveBtn.classList.toggle('hidden', !canCleanArchive);
+    if (canCleanArchive && $('btnCleanWeightArchiveText')) {
+      const mb = Number(rep.weight_archive_size_mb || 0);
+      $('btnCleanWeightArchiveText').textContent = mb > 0 ? `清理权重包 (${mb} MB)` : '清理权重包';
+      cleanArchiveBtn.title = `检测到 ${rep.weight_archive_rel || rep.weight_archive_name || '权重压缩包'}，当前全部模型已就绪，可按需删除释放空间（不删也不影响使用）`;
+    }
+  }
   const vlmKeyItem = itemById.vlm_api_key || itemById.ark_key;
   $('btnSetVlmKey').classList.toggle('hidden', !vlmKeyItem || vlmKeyItem.ok);
   const dismissBtn = $('btnDismissWarns');

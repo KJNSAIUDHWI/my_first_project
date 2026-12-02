@@ -95,6 +95,8 @@ from apps.workbench.core_env import (
     benchmark_mirrors,
     install_packages,
     find_weight_archive,
+    describe_weight_archive,
+    delete_weight_archive,
     unpack_weights,
     collect_machine_info,
 )

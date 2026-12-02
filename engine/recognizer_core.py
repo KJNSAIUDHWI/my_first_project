@@ -770,7 +770,7 @@ def _preflight_check(args, out: Path) -> None:
             'module': '模型权重加载',
             'title': '缺少必要的推理模型权重文件',
             'reason': '以下权重文件不存在：' + '、'.join(missing_w),
-            'fix': '请回到工作台「第 1 步：运行环境」输入密码解压加密权重，或在终端运行 python scripts/download_weights.py 补齐官方与自训权重。',
+            'fix': '请将权重压缩包（.7z / .zip）放到项目根目录后，回到工作台「第 1 步：运行环境」点击解压模型权重，或在终端运行 python scripts/download_weights.py 补齐官方与自训权重。',
             'exit_code': EXIT_WEIGHTS_MISSING,
             'raw': ', '.join(missing_w),
         }

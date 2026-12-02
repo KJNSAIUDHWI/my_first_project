@@ -86,8 +86,8 @@ EXIT_CODE_MAP: dict[int, dict[str, str]] = {
     },
     EXIT_API_CONFIG_ERROR: {
         "title": "大模型视觉 API 未配置或鉴权失败",
-        "reason": "未配置有效的 API Key（或仍为 .env.example 中的占位符），或服务商拒绝了该密钥/余额不足。",
-        "fix": "请点击右上角「⚙ 大模型 API」填入有效密钥并点击「测试连通性」（确认支持看图）后再启动识别。",
+        "reason": "未配置有效的 API Key（或仍为 config.example.json 中的占位符），或服务商拒绝了该密钥/余额不足。",
+        "fix": "请点击右上角「API」填入有效密钥并点击「测试连通性」（确认支持看图）后再启动识别。",
     },
     EXIT_IO_PERMISSION: {
         "title": "文件读写权限冲突或磁盘异常",
@@ -102,7 +102,7 @@ EXIT_CODE_MAP: dict[int, dict[str, str]] = {
     EXIT_WEIGHTS_MISSING: {
         "title": "模型权重文件缺失或未解压",
         "reason": "models/ 目录中缺少必要的推理权重文件（orient/M1/M2/M3/choice 或 PP-OCRv6 ONNX 模型）。",
-        "fix": "请回到「第 1 步：运行环境」输入密码解压加密权重，或在终端运行 python scripts/download_weights.py 拉取官方与自训权重。",
+        "fix": "请将权重压缩包（.7z / .zip）放到项目根目录后，回到「第 1 步：运行环境」一键解压，或在终端运行 python scripts/download_weights.py 拉取官方与自训权重。",
     },
 }
 
@@ -337,7 +337,7 @@ def diagnose_exception(exc_or_text: BaseException | str, default_module: str = "
             "module": "模型权重加载",
             "title": "缺少必要的模型权重文件",
             "reason": f"未能找到或读取所需权重文件：{msg[:160]}",
-            "fix": "请回到「第 1 步：运行环境」输入密码解压加密权重，或在终端运行 `python scripts/download_weights.py` 补齐官方 PP-OCRv6 与自训模型权重。",
+            "fix": "请将权重压缩包（.7z / .zip）放到项目根目录后，回到「第 1 步：运行环境」点击解压模型权重，或在终端运行 `python scripts/download_weights.py` 补齐官方 PP-OCRv6 与自训模型权重。",
             "exit_code": EXIT_WEIGHTS_MISSING,
             "raw": raw[:320],
         }

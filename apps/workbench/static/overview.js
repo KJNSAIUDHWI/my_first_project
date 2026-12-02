@@ -524,16 +524,59 @@ $('btnRepairPip').onclick = async () => {
   } catch (err) { alert(err.message); }
   finally { $('btnRepairPip').disabled = false; }
 };
-$('btnUnpackWeights').onclick = () => { $('pwdErr').textContent = ''; $('pwdInput').value = ''; $('pwdDialog').showModal(); };
+$('btnUnpackWeights').onclick = () => {
+  $('pwdErr').textContent = '';
+  $('pwdInput').value = '';
+  if ($('pwdDeleteArchive')) $('pwdDeleteArchive').checked = false;
+  const archRel = CHECK?.weight_archive_rel || CHECK?.weight_archive_name || '';
+  const archMb = Number(CHECK?.weight_archive_size_mb || 0);
+  const archEnc = CHECK?.weight_archive_encrypted !== false;
+  if ($('pwdArchiveHint')) {
+    if (archRel) {
+      const szTxt = archMb > 0 ? `（${archMb} MB）` : '';
+      $('pwdArchiveHint').textContent = archEnc
+        ? `已检测到权重包：${archRel}${szTxt}。输入密码校验后将自动解压至 models/。`
+        : `已检测到未加密 ZIP 权重包：${archRel}${szTxt}。密码可留空，点击开始解压即可写入 models/。`;
+    } else {
+      $('pwdArchiveHint').textContent = '支持直接将 .7z / .zip 权重包放到项目根目录，校验后自动解压至 models/。';
+    }
+  }
+  $('pwdInput').placeholder = archEnc ? '输入解压密码' : '当前为未加密 ZIP 包，可直接留空点开始解压';
+  $('pwdDialog').showModal();
+};
 $('btnCancelPwd').onclick = () => $('pwdDialog').close();
 $('btnConfirmPwd').onclick = async () => {
   $('btnConfirmPwd').disabled = true;
   $('pwdErr').textContent = '';
   try {
-    const res = await api('/api/repair/weights', { method: 'POST', body: JSON.stringify({ password: $('pwdInput').value }) });
+    const res = await api('/api/repair/weights', {
+      method: 'POST',
+      body: JSON.stringify({
+        password: $('pwdInput').value,
+        delete_archive: Boolean($('pwdDeleteArchive')?.checked),
+      }),
+    });
     $('pwdDialog').close();
-    showBanner('gui', res.message || '解压完成', 4000);
+    showBanner('gui', res.message || '解压完成', 4500);
     renderCheck(await api('/api/check'));
   } catch (err) { $('pwdErr').textContent = err.message; }
   finally { $('btnConfirmPwd').disabled = false; }
 };
+if ($('btnCleanWeightArchive')) {
+  $('btnCleanWeightArchive').onclick = async () => {
+    const rel = CHECK?.weight_archive_rel || CHECK?.weight_archive_name || '根目录权重压缩包';
+    const mb = Number(CHECK?.weight_archive_size_mb || 0);
+    const szTxt = mb > 0 ? `（约 ${mb} MB）` : '';
+    if (!confirm(`模型权重已全部就绪，确认删除 ${rel}${szTxt} 释放空间吗？\n（可选操作，点「取消」即可继续保留）`)) return;
+    $('btnCleanWeightArchive').disabled = true;
+    try {
+      const res = await api('/api/repair/weights/delete-archive', { method: 'POST', body: '{}' });
+      showBanner('gui', res.message || '已清理权重压缩包', 4500);
+      renderCheck(await api('/api/check'));
+    } catch (err) {
+      alert('清理失败：' + err.message);
+    } finally {
+      $('btnCleanWeightArchive').disabled = false;
+    }
+  };
+}

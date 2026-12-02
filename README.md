@@ -69,11 +69,11 @@ pip install -r requirements.txt
 :: 3. 拉取百度官方 PP-OCRv6 + 下载 GitHub Release 精简推理权重（45.7 MB）并按提示输密码解压
 python scripts\download_weights.py
 
-:: 4. 配置视觉大模型 API 密钥（复制 .env.example 为 .env，或在工作台网页右上角可视化填写）
-copy .env.example .env
+:: 4. 配置视觉大模型 API 密钥（复制 config.example.json 为 config.json，或在工作台网页右上角可视化填写）
+copy config.example.json config.json
 ```
 
-> **手动下载兜底**：如命令行访问 GitHub 较慢，可先点右上角 **Code → Download ZIP** 下载源码，再从 [Releases](https://github.com/KJNSAIUDHWI/my_first_project/releases/tag/v2026.11.27) 手动下载 `autograde_weights_v20261127.7z` 放进 `weights/` 目录，然后执行 `python scripts\download_weights.py`（或打开工作台点「输入密码解压加密权重」）。校验指纹见 [`weights/SHA256SUMS.txt`](weights/SHA256SUMS.txt) 与 [`weights/manifest.json`](weights/manifest.json)。
+> **手动下载兜底**：如命令行访问 GitHub 较慢，可先点右上角 **Code → Download ZIP** 下载源码，再从 [Releases](https://github.com/KJNSAIUDHWI/my_first_project/releases/tag/v2026.11.27) 手动下载 `autograde_weights_v20261127.7z`（或 `.zip` 权重包）**直接放到项目根目录**，然后执行 `python scripts\download_weights.py`（或打开工作台点「解压模型权重」，解压后可按需选择是否删除压缩包）。校验指纹见 [`scripts/weights_manifest.json`](scripts/weights_manifest.json)。
 
 ---
 

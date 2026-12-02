@@ -199,7 +199,7 @@ def build_computer_use_prompt(
         f"  `python -m apps.workbench memory preflight [--batch <id>] --hub {hub_url} --json`",
         f"- 配置与密钥导入（支持直接写入根目录明文 config.json 多档案配置并刷新界面，运行中严禁热切大模型；切勿在回复中回显明文密钥）：",
         f"  `python -m apps.workbench config get|set|profiles|set-vlm|select-vlm|delete-vlm|import|export --hub {hub_url} --json`",
-        f"  `python -m apps.workbench weights unpack --password <密码> --hub {hub_url} --json`",
+        f"  `python -m apps.workbench weights status|unpack|clean [--password <密码>] [--delete-archive] --hub {hub_url} --json`",
         f"- 8904 审阅数据 CRUD（页级锁防竞争冒险，修改实时推给前端，含选中父框触发下一级 M3/M4 API 标框）：",
         f"  `python -m apps.workbench review status|page|set-text|set-blank|set-choice|delete-box|re-ocr|re-ocr-subbox|prelabel-child|purge-unmatched|judge-blank|grading|confirm|nav --review-url {review_url} --json`",
         f"- 界面聚焦/投送焦点/元素操作（让前台自动高亮、滚动并聚焦到指定按钮或题框）：",

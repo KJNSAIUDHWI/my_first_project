@@ -303,7 +303,7 @@ def check_environment(root: Path = ROOT, batches_root: Path = DEFAULT_BATCHES_RO
             "ok": ok,
             "severity": "ok" if ok else "error",
             "detail": f"就绪 ({size_mb} MB)" if ok else f"未找到 {wp.name}",
-            "fix": None if ok else "请点击上方「输入密码解压加密权重」，或先运行 python scripts/download_weights.py 下载权重包。",
+            "fix": None if ok else "请将权重压缩包（.7z / .zip）放到项目根目录后点击上方「解压模型权重」，或运行 python scripts/download_weights.py 下载权重包。",
             "path": str(wp),
         })
 
@@ -333,8 +333,9 @@ def check_environment(root: Path = ROOT, batches_root: Path = DEFAULT_BATCHES_RO
         "fix": api_fix,
     })
 
-    # 7. 加密权重包与 7z / opencode / ZCode 探测（辅助信息）
-    archive_001 = find_weight_archive(root)
+    # 7. 根目录权重压缩包与 7z / opencode / ZCode 探测（辅助信息）
+    archive_info = describe_weight_archive(root)
+    archive_001 = Path(archive_info["path"]) if archive_info.get("found") else None
     seven_zip = find_7z()
     opencode_path = find_opencode(cfg)
     zcode_info = find_zcode(cfg)
@@ -374,6 +375,12 @@ def check_environment(root: Path = ROOT, batches_root: Path = DEFAULT_BATCHES_RO
         "missing_weights": missing_weights + (["PaddleOCR 权重"] if paddle_missing else []),
         "has_encrypted_weights": archive_001 is not None,
         "encrypted_archive": str(archive_001) if archive_001 else "",
+        "weight_archive": archive_info,
+        "weight_archive_name": archive_info.get("name", ""),
+        "weight_archive_rel": archive_info.get("rel_path", ""),
+        "weight_archive_size_mb": archive_info.get("size_mb", 0.0),
+        "weight_archive_encrypted": bool(archive_info.get("encrypted", True)),
+        "weight_archive_format": archive_info.get("format", ""),
         "seven_zip": seven_zip or "",
         "opencode_path": opencode_path or "",
         "zcode": zcode_info,
@@ -429,50 +436,118 @@ def install_packages(packages: list[str], progress_cb=None) -> dict:
     }
 
 
+def _load_weights_module(root: Path = ROOT):
+    """按需加载 scripts/download_weights.py（临时测试目录缺失时自动回退仓库本体脚本）。"""
+    for cand in (Path(root) / "scripts" / "download_weights.py", ROOT / "scripts" / "download_weights.py"):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("_dl_weights_shared", str(cand))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("未找到 scripts/download_weights.py，请检查仓库完整性")
+
+
 def find_weight_archive(root: Path = ROOT) -> Path | None:
-    """查找 weights/ 目录下的加密权重压缩包（优先单文件 .7z，兼容旧版 .7z.001 分卷）。"""
-    wdir = root / "weights"
-    if not wdir.is_dir():
+    """查找权重压缩包：优先项目根目录（支持 .7z / .zip / .7z.001），向后兼容旧 weights/ 目录。"""
+    try:
+        mod = _load_weights_module(root)
+        return mod.find_weight_archive(Path(root))
+    except Exception:
         return None
-    single = sorted(wdir.glob("*.7z"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if single:
-        return single[0]
-    parts = sorted(wdir.glob("*.7z.001"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return parts[0] if parts else None
 
 
-def unpack_weights(password: str, root: Path = ROOT) -> dict:
-    """用本机 7-Zip 解压加密权重包到项目根目录，并按需自动拉取百度官方 PP-OCRv6。"""
-    if not password:
-        return {"ok": False, "error": "请输入解压密码"}
-    seven_zip = find_7z()
-    if not seven_zip:
-        return {"ok": False, "error": "未找到 7-Zip，请先安装 7-Zip 或求助 AI"}
-    archive = find_weight_archive(root)
+def describe_weight_archive(root: Path = ROOT) -> dict:
+    """返回当前探测到的权重压缩包元信息（文件名、相对路径、大小、格式与是否加密）。"""
+    try:
+        mod = _load_weights_module(root)
+        return mod.describe_weight_archive(Path(root))
+    except Exception:
+        return {
+            "found": False,
+            "path": "",
+            "rel_path": "",
+            "name": "",
+            "format": "",
+            "size_bytes": 0,
+            "size_mb": 0.0,
+            "encrypted": True,
+            "in_legacy_dir": False,
+            "parts": [],
+        }
+
+
+def delete_weight_archive(root: Path = ROOT, *, require_weights_ready: bool = True) -> dict:
+    """可选安全清理根目录权重压缩包（默认仅在 5 个核心自训模型均就绪后才允许删除）。"""
+    try:
+        mod = _load_weights_module(root)
+        return mod.delete_weight_archive(Path(root), require_weights_ready=require_weights_ready)
+    except Exception as exc:
+        return {"ok": False, "deleted": False, "error": f"清理权重压缩包失败：{exc}"}
+
+
+def unpack_weights(password: str = "", root: Path = ROOT, *, delete_archive: bool = False) -> dict:
+    """校验并安全解压根目录（或兼容旧 weights/）的 .7z / .zip 权重包到 models/，支持成功后可选删除，并按需拉取官方 PP-OCRv6。"""
+    root = Path(root)
+    try:
+        mod = _load_weights_module(root)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    archive = mod.find_weight_archive(root)
     if not archive:
-        return {"ok": False, "error": "weights/ 目录下未找到加密权重包 (.7z)，请先运行 python scripts/download_weights.py 或从 GitHub Releases 下载"}
-    cmd = [seven_zip, "x", str(archive), f"-o{root}", f"-p{password}", "-y"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        return {"ok": False, "error": "解压失败（请检查密码是否正确）", "detail": (proc.stderr or proc.stdout)[-1500:]}
+        return {
+            "ok": False,
+            "error": "项目根目录未找到权重压缩包（.7z / .zip），请将权重包直接放到项目根目录，或运行 python scripts/download_weights.py 下载",
+        }
+
+    try:
+        res = mod.extract_archive(
+            archive,
+            password=password or "",
+            root=root,
+            verify_archive_sha256=True,
+            delete_archive=bool(delete_archive),
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
     # 若缺少官方 PP-OCRv6 权重，尝试自动从百度飞桨官方源补齐
     paddle_missing = [rel for rel in PADDLE_FILES if not (root / rel).is_file()]
+    clean_note = (
+        f"，并已删除原压缩包（释放 {res.get('freed_mb', 0.0)} MB）"
+        if res.get("deleted_archive")
+        else "（原压缩包已保留，可随时可选清理）"
+    )
     if paddle_missing:
         try:
-            import importlib.util
-            dl_script = root / "scripts" / "download_weights.py"
-            if dl_script.is_file():
-                spec = importlib.util.spec_from_file_location("_dl_weights", str(dl_script))
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                mod.ensure_paddle_ocr(root)
+            mod.ensure_paddle_ocr(root)
         except Exception as exc:
             return {
                 "ok": True,
-                "message": f"自训推理权重已解压就绪；官方 PP-OCRv6 自动下载失败（{exc}），请稍后运行 python scripts/download_weights.py --only-paddle",
+                "archive_name": res.get("archive_name", ""),
+                "format": res.get("format", ""),
+                "deleted_archive": bool(res.get("deleted_archive")),
+                "deleted_files": list(res.get("deleted_files") or []),
+                "freed_mb": float(res.get("freed_mb") or 0.0),
+                "archive_kept": res.get("archive_kept", ""),
+                "message": (
+                    f"自训推理权重已解压校验就绪{clean_note}；官方 PP-OCRv6 自动下载失败（{exc}），"
+                    "请稍后运行 python scripts/download_weights.py --only-paddle"
+                ),
             }
-    return {"ok": True, "message": "模型权重已全部就绪"}
+    return {
+        "ok": True,
+        "archive_name": res.get("archive_name", ""),
+        "format": res.get("format", ""),
+        "deleted_archive": bool(res.get("deleted_archive")),
+        "deleted_files": list(res.get("deleted_files") or []),
+        "freed_mb": float(res.get("freed_mb") or 0.0),
+        "archive_kept": res.get("archive_kept", ""),
+        "message": f"模型权重已全部就绪{clean_note}",
+    }
 
 
 def collect_machine_info(root: Path = ROOT, batches_root: Path = DEFAULT_BATCHES_ROOT, *, probe_zcode_version: bool = False) -> dict:

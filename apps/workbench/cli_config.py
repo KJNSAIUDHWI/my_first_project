@@ -249,17 +249,101 @@ def cmd_config(args, t0: float) -> int:
 
 def cmd_weights(args, t0: float) -> int:
     hub = _hub_url(args)
+    action = str(getattr(args, "action", "unpack") or "unpack").strip().lower()
+    if action == "status":
+        info = core.describe_weight_archive(ROOT)
+        rep = core.check_environment(ROOT, core.DEFAULT_BATCHES_ROOT, deep=False)
+        missing = list(rep.get("missing_weights") or [])
+        lines = []
+        if info.get("found"):
+            enc_txt = "加密" if info.get("encrypted") else "未加密"
+            lines.append(f"已检测到权重包：{info.get('rel_path')}（{info.get('size_mb')} MB · {str(info.get('format') or '').upper()} · {enc_txt}）")
+        else:
+            lines.append("根目录未检测到权重压缩包（.7z / .zip）")
+        lines.append("本地模型权重：" + ("全部就绪" if not missing else f"缺少 {', '.join(missing)}"))
+        return _emit_output(
+            args,
+            command="weights.status",
+            ok=True,
+            exit_code=0,
+            data={"archive": info, "missing_weights": missing, "weights_ready": len(missing) == 0},
+            t0=t0,
+            text_lines=lines,
+        )
+
+    if action == "clean":
+        if _hub_alive(hub):
+            ok_h, _, res = _hub_request(hub, "POST", "/api/repair/weights/delete-archive", {"source": "cli"}, timeout=max(30.0, args.timeout))
+            if ok_h:
+                ok = bool(res.get("ok"))
+                return _emit_output(
+                    args,
+                    command="weights.clean",
+                    ok=ok,
+                    exit_code=0 if ok else 1,
+                    data={**res, "via_hub": True},
+                    error="" if ok else str(res.get("error") or ""),
+                    t0=t0,
+                    text_lines=[str(res.get("message") or res.get("error") or "")],
+                )
+        res = core.delete_weight_archive(ROOT, require_weights_ready=True)
+        ok = bool(res.get("ok"))
+        return _emit_output(
+            args,
+            command="weights.clean",
+            ok=ok,
+            exit_code=0 if ok else 1,
+            data={**res, "via_hub": False},
+            error="" if ok else str(res.get("error") or ""),
+            t0=t0,
+            text_lines=[str(res.get("message") or res.get("error") or "")],
+        )
+
     pwd = str(getattr(args, "password", "") or "")
-    if not pwd:
-        return _emit_output(args, command="weights.unpack", ok=False, exit_code=2, data={}, error="请通过 --password 提供权重包解压密码", t0=t0)
+    delete_archive = bool(getattr(args, "delete_archive", False))
+    info = core.describe_weight_archive(ROOT)
+    if not pwd and (not info.get("found") or info.get("encrypted", True)):
+        return _emit_output(
+            args,
+            command="weights.unpack",
+            ok=False,
+            exit_code=2,
+            data={},
+            error="请通过 --password 提供加密权重包解压密码（未加密 .zip 可直接省略）",
+            t0=t0,
+        )
     if _hub_alive(hub):
-        ok_h, _, res = _hub_request(hub, "POST", "/api/repair/weights", {"password": pwd}, timeout=max(60.0, args.timeout))
+        ok_h, _, res = _hub_request(
+            hub,
+            "POST",
+            "/api/repair/weights",
+            {"password": pwd, "delete_archive": delete_archive},
+            timeout=max(60.0, args.timeout),
+        )
         if ok_h:
             ok = bool(res.get("ok"))
-            return _emit_output(args, command="weights.unpack", ok=ok, exit_code=0 if ok else 1, data={**res, "via_hub": True}, error="" if ok else str(res.get("error") or ""), t0=t0, text_lines=[str(res.get("message") or res.get("error") or "")])
-    res = core.unpack_weights(pwd, root=ROOT)
+            return _emit_output(
+                args,
+                command="weights.unpack",
+                ok=ok,
+                exit_code=0 if ok else 1,
+                data={**res, "via_hub": True},
+                error="" if ok else str(res.get("error") or ""),
+                t0=t0,
+                text_lines=[str(res.get("message") or res.get("error") or "")],
+            )
+    res = core.unpack_weights(pwd, root=ROOT, delete_archive=delete_archive)
     ok = bool(res.get("ok"))
-    return _emit_output(args, command="weights.unpack", ok=ok, exit_code=0 if ok else 1, data={**res, "via_hub": False}, error="" if ok else str(res.get("error") or ""), t0=t0, text_lines=[str(res.get("message") or res.get("error") or "")])
+    return _emit_output(
+        args,
+        command="weights.unpack",
+        ok=ok,
+        exit_code=0 if ok else 1,
+        data={**res, "via_hub": False},
+        error="" if ok else str(res.get("error") or ""),
+        t0=t0,
+        text_lines=[str(res.get("message") or res.get("error") or "")],
+    )
 
 
 def cmd_agents(args, t0: float) -> int:

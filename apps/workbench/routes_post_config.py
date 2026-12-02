@@ -331,10 +331,26 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
 
     if path == "/api/repair/weights":
         pwd = str(body.get("password") or "")
-        state.bus.publish({"source": "gui", "step": "repair_weights", "status": "running", "message": "正在解压加密模型权重..."})
-        res = core.unpack_weights(pwd, root=state.root)
+        delete_archive = bool(body.get("delete_archive"))
+        state.bus.publish({"source": "gui", "step": "repair_weights", "status": "running", "message": "正在校验并解压模型权重..."})
+        res = core.unpack_weights(pwd, root=state.root, delete_archive=delete_archive)
+        if res.get("ok"):
+            state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
         state.bus.publish({"source": "gui", "step": "repair_weights", "status": "done" if res["ok"] else "error", "message": res.get("message") or res.get("error") or ""})
         self._send_json(200 if res["ok"] else 400, res)
+        return True
+
+    if path == "/api/repair/weights/delete-archive":
+        res = core.delete_weight_archive(root=state.root, require_weights_ready=True)
+        if res.get("ok"):
+            state.last_check = core.check_environment(state.root, state.batches_root, deep=False)
+        state.bus.publish({
+            "source": str(body.get("source") or "gui"),
+            "step": "repair_weights",
+            "status": "done" if res.get("ok") else "error",
+            "message": res.get("message") or res.get("error") or "",
+        })
+        self._send_json(200 if res.get("ok") else 400, res)
         return True
 
     if path == "/api/vlm/select":

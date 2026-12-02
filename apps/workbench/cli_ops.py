@@ -134,7 +134,7 @@ def cmd_capabilities(args, t0: float) -> int:
             {"name": "benchmark", "safety": "long_task", "args": ["--samples", "--detach", "--json"], "desc": "执行零 API 费用本机性能压测"},
             {"name": "repair-pip", "safety": "mutating", "args": ["[packages...]", "--dry-run", "--json"], "desc": "测速选源安装缺失 Python 依赖"},
             {"name": "config", "safety": "mutating", "args": ["get|set|profiles|set-vlm|select-vlm|delete-vlm|import|export", "--json"], "desc": "查看/修改统一 config.json 配置与多 VLM 档案，或整包导入导出配置"},
-            {"name": "weights", "safety": "mutating", "args": ["unpack --password <pwd>", "--json"], "desc": "解压加密模型权重包"},
+            {"name": "weights", "safety": "mutating", "args": ["status|unpack|clean", "--password <pwd>", "--delete-archive", "--json"], "desc": "查看、校验解压或可选清理根目录权重压缩包 (.7z/.zip)"},
             {"name": "agents", "safety": "read_only", "args": ["list|test", "--deep", "--probe-version", "--json"], "desc": "探测或测试本机可用 CLI Agent（ZCode/OpenCode/CodeBuddy/豆包/Antigravity）"},
             {"name": "capture", "safety": "read_only", "args": ["--target workbench|review", "--mode auto|ui|canvas", "--page", "--item", "--view", "--work-mode", "--dialog", "--expand-arch", "--full-page", "--selector", "--crop", "--with-elements", "--som", "--json"], "desc": "后台离屏无遮挡截图并导出交互元素清单（支持只读视图/模式/弹窗覆盖）"},
             {"name": "ui", "safety": "mutating", "args": ["state|focus|navigate|click", "--target workbench|review", "--selector", "--page", "--item", "--view", "--json"], "desc": "查询前台 UI 焦点或向浏览器投送高亮焦点/跳转指令"},

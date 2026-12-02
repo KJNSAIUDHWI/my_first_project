@@ -6,7 +6,7 @@
 2. 严格保护用户个人数据与配置（`.env` / `data/` / `batches/` / `models/` / `train/` / `logs/` 等），绝不覆盖或清空；
 3. Git 模式下若存在本地未提交改动，默认拦截并列出明细，绝不静默覆盖（仅在用户明确允许时自动 `git stash`）；
 4. 若升级涉及正在运行的 `自动改卷工作台.exe`，利用 Windows 同卷改名机制先迁出 `.exe.old` 再落新文件（失败则落 `.exe.new` 由重启接力脚本原子替换）；
-5. 自动检测 `requirements.txt` 与 `weights/` 变更，提示用户是否顺手安装增量依赖或同步权重。
+5. 自动检测 `requirements.txt` 与 `scripts/weights_manifest.json` 变更，提示用户是否顺手安装增量依赖或同步权重。
 """
 from __future__ import annotations
 
@@ -375,7 +375,10 @@ def _summarize_changed_files(changed_files: list[str]) -> dict[str, Any]:
         "files_count": len(norm),
         "exe_changed": any(f == EXE_NAME or f.endswith("/" + EXE_NAME) for f in norm),
         "requirements_changed": any(f == "requirements.txt" for f in norm),
-        "weights_changed": any(f.startswith("weights/") or f == "scripts/download_weights.py" for f in norm),
+        "weights_changed": any(
+            f.startswith("weights/") or f in ("scripts/download_weights.py", "scripts/weights_manifest.json")
+            for f in norm
+        ),
         "sample_files": norm[:15],
     }
 
@@ -1337,6 +1340,7 @@ def apply_update(
 
     old_req_hash = _file_sha256(root / "requirements.txt")
     old_weights_hash = _file_sha256(root / "scripts" / "download_weights.py")
+    old_manifest_hash = _file_sha256(root / "scripts" / "weights_manifest.json")
     updated_count = 0
     skipped_protected = 0
     exe_updated = False
@@ -1427,8 +1431,13 @@ def apply_update(
 
     new_req_hash = _file_sha256(root / "requirements.txt")
     new_weights_hash = _file_sha256(root / "scripts" / "download_weights.py")
+    new_manifest_hash = _file_sha256(root / "scripts" / "weights_manifest.json")
     requirements_changed = bool(new_req_hash and new_req_hash != old_req_hash)
-    weights_changed = weights_changed or bool(new_weights_hash and new_weights_hash != old_weights_hash)
+    weights_changed = (
+        weights_changed
+        or bool(new_weights_hash and new_weights_hash != old_weights_hash)
+        or bool(new_manifest_hash and new_manifest_hash != old_manifest_hash)
+    )
 
     arch_after = _read_archive_meta(root)
     new_sha = chk.get("remote_sha") or zip_comment_sha or arch_after.get("sha") or ""

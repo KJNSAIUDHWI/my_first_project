@@ -81,6 +81,7 @@
         <p class="lead" id="checkSummary">正在检查系统各环节状态...</p>
       </div>
       <div class="row">
+        <button class="btn sm ghost hidden" id="btnCleanWeightArchive" type="button" title="所有模型权重已就绪，可按需删除根目录残留的权重压缩包释放空间（不删也不影响使用）"><i data-ico="trash" class="ui-ico-xs"></i><span id="btnCleanWeightArchiveText">清理权重包</span></button>
         <button class="btn sm" id="btnRecheck" type="button"><i data-ico="refresh"></i><span>重新检查</span></button>
         <button class="btn sm" id="btnRunBenchmark" type="button"><i data-ico="gauge"></i><span>一键测速</span></button>
         <button class="btn primary sm hidden" id="btnToIngest" type="button">下一步 →</button>
@@ -1307,9 +1308,13 @@
 
 <!-- 解压权重密码弹窗 -->
 <dialog id="pwdDialog">
-  <h3 style="margin:0 0 6px">解压加密模型权重</h3>
-  <p class="muted" style="margin:0 0 12px">输入密码后自动解压到 <code>models/</code>。</p>
+  <h3 style="margin:0 0 6px">解压模型权重</h3>
+  <p id="pwdArchiveHint" class="muted" style="margin:0 0 12px">支持直接将 <code>.7z</code> / <code>.zip</code> 权重包放到项目根目录，校验后自动解压至 <code>models/</code>。</p>
   <input id="pwdInput" type="password" class="input" placeholder="输入解压密码">
+  <label class="row" style="gap:7px;margin-top:10px;font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none">
+    <input id="pwdDeleteArchive" type="checkbox">
+    <span>解压并校验自训模型全部就绪后，自动删除该压缩包（可选，不勾选则保留）</span>
+  </label>
   <div id="pwdErr" style="color:var(--err);font-size:12.5px;margin-top:6px"></div>
   <div class="row" style="justify-content:flex-end;margin-top:14px">
     <button class="btn sm" id="btnCancelPwd" type="button">取消</button>
