@@ -78,6 +78,7 @@ from apps.workbench.cli_ops import (  # noqa: E402
     cmd_runs,
     cmd_status,
     cmd_stop,
+    cmd_update,
     cmd_vlm_test,
 )
 from apps.workbench.cli_review_schema import (  # noqa: E402
@@ -229,7 +230,7 @@ def main():
     p_cap.add_argument("--no-elements", action="store_true")
     p_cap.add_argument("--view", default="", choices=["", "check", "ingest", "overview", "train"], help="仅在离屏预览中切换工作台视图（不改前台）")
     p_cap.add_argument("--work-mode", default="", choices=["", "grading", "iteration"], help="仅在离屏预览中切换改试卷/模型迭代皮肤（不写配置）")
-    p_cap.add_argument("--dialog", default="", choices=["", "ai", "vlm", "lan", "schema", "mem", "guide"], help="仅在离屏预览中展开指定弹窗/抽屉")
+    p_cap.add_argument("--dialog", default="", choices=["", "ai", "vlm", "lan", "schema", "mem", "guide", "update"], help="仅在离屏预览中展开指定弹窗/抽屉")
     p_cap.add_argument("--expand-arch", action="store_true", help="离屏预览工作台总览时展开 7 节点数据流向图")
     p_cap.add_argument("--overview", default="", choices=["", "0", "1"], help="离屏预览 8904 时控制右侧整页总览栏开关")
     p_cap.add_argument("--full-page", action="store_true", help="按内容总高度自动扩展视口截完整长图")
@@ -305,6 +306,11 @@ def main():
     p_rt.add_argument("--reset", action="store_true", help="cluster 时重置已有选区为全本地 YOLO")
     p_rt.add_argument("--detach", action="store_true", help="提交后台任务后立即返回")
 
+    p_upd = sub.add_parser("update", parents=[common], help="检查并一键获取 GitHub 最新版本（支持 Git 与绿色压缩包双通道）")
+    p_upd.add_argument("action", nargs="?", default="check", choices=["check", "apply"])
+    p_upd.add_argument("--no-fetch", action="store_true", help="check 时跳过 git fetch，仅对比本地缓存")
+    p_upd.add_argument("--stash", action="store_true", help="Git 模式下允许自动 git stash 本地未提交改动后再拉取")
+
     args = ap.parse_args()
     if args.cmd == "serve":
         wb_serve.run_server(port=args.port, open_browser=args.open)
@@ -335,6 +341,7 @@ def main():
         "schema": cmd_schema,
         "memory": cmd_memory,
         "routing": cmd_routing,
+        "update": cmd_update,
     }[args.cmd](args, t0)
 
 

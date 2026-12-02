@@ -107,6 +107,21 @@ class DesktopBridge:
         except Exception as exc:
             return {"ok": False, "error": f"在浏览器中打开失败：{exc}"}
 
+    def navigate(self, target_url: str) -> dict:
+        """在当前桌面壳窗口内无缝导航到本地子页面（8888 / 8904 / 8900 / 8901 / 8905）。"""
+        raw = str(target_url or "").strip()
+        parsed = urllib.parse.urlparse(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": f"不支持的网页地址：{raw}"}
+        win = self.window
+        if win is None:
+            return {"ok": False, "error": "桌面窗口未就绪"}
+        try:
+            win.load_url(raw)
+            return {"ok": True, "url": raw}
+        except Exception as exc:
+            return {"ok": False, "error": f"壳内跳转失败：{exc}"}
+
 
 def _extract_drop_paths(event: dict) -> list[str]:
     if not isinstance(event, dict):

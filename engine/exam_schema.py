@@ -39,6 +39,7 @@ from engine.schema_io import (
     summarize_schema,
 )
 from engine.schema_parse import (
+    ANSWER_SUPPORTED_EXTS,
     build_answer_schema_parse_prompt,
     build_dynamic_prompt_hint,
     build_subbox_prompt,
@@ -60,6 +61,7 @@ __all__ = [
     "save_batch_schema",
     "summarize_schema",
     "_sub_sort_key",
+    "ANSWER_SUPPORTED_EXTS",
     "build_answer_schema_parse_prompt",
     "build_dynamic_prompt_hint",
     "build_subbox_prompt",

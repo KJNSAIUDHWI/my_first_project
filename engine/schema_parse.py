@@ -5,16 +5,28 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 import shutil
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
 from engine.schema_io import _clean_qno, _now_str, _sub_sort_key, normalize_schema
+
+ANSWER_SUPPORTED_EXTS = (
+    '.pdf', '.doc', '.docx',
+    '.png', '.jpg', '.jpeg', '.bmp', '.webp',
+    '.txt', '.md', '.json', '.csv',
+)
+_WORD_MEDIA_IMG_EXTS = {'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif', '.tif', '.tiff'}
 
 def build_dynamic_prompt_hint(grid_items: list[dict], schema: dict | None) -> str:
     """为当前拼图生成动态结构约束提示词。
@@ -99,8 +111,347 @@ def build_subbox_prompt(question_number: str, targets: list[dict]) -> str:
     )
 
 
-def extract_answer_source(source_path: Path, out_dir: Path, max_pages: int = 16, dpi: int = 170) -> dict:
-    """将答案 PDF / 图片 / 文本文件规范化提取到批次 answer_source/ 目录，供 AI 帮手或 VLM 解析。"""
+def _render_pdf_to_images_and_text(
+    pdf_path: Path,
+    dest: Path,
+    max_pages: int = 16,
+    dpi: int = 170,
+) -> tuple[int, list[str], list[str]]:
+    """使用 PyMuPDF 将 PDF 高清渲染为 PNG 页图并提取文字层。"""
+    import fitz  # PyMuPDF
+
+    images: list[str] = []
+    text_parts: list[str] = []
+    doc = fitz.open(str(pdf_path))
+    try:
+        page_count = len(doc)
+        zoom = dpi / 72.0
+        mat = fitz.Matrix(zoom, zoom)
+        for idx in range(min(page_count, max_pages)):
+            page = doc.load_page(idx)
+            txt = (page.get_text('text') or '').strip()
+            if txt:
+                text_parts.append(f'--- 第 {idx + 1} 页文本 ---\n{txt}')
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            im = Image.frombytes('RGB', [pix.width, pix.height], pix.samples)
+            if max(im.width, im.height) > 1800:
+                im.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+            img_path = dest / f'page_{idx + 1:02d}.png'
+            im.save(img_path, format='PNG', optimize=True)
+            im.close()
+            images.append(str(img_path))
+    finally:
+        doc.close()
+    return page_count, images, text_parts
+
+
+def _find_libreoffice_exe() -> str | None:
+    """探测本机 LibreOffice (soffice) 可执行文件路径。"""
+    for name in ('soffice', 'libreoffice'):
+        found = shutil.which(name)
+        if found:
+            return found
+    if os.name == 'nt':
+        candidates = (
+            Path(os.environ.get('PROGRAMFILES', r'C:\Program Files')) / 'LibreOffice' / 'program' / 'soffice.exe',
+            Path(os.environ.get('PROGRAMFILES(X86)', r'C:\Program Files (x86)')) / 'LibreOffice' / 'program' / 'soffice.exe',
+        )
+        for p in candidates:
+            if p.is_file():
+                return str(p)
+    return None
+
+
+def _convert_word_via_office_com(src_path: Path, out_pdf: Path, timeout: float = 45.0) -> tuple[bool, str]:
+    """Windows 下优先尝试 Microsoft Word / WPS Office COM 无损导出 PDF（完整保留理科公式与排版）。"""
+    if os.name != 'nt':
+        return False, ''
+    ps_exe = shutil.which('powershell') or shutil.which('pwsh')
+    if not ps_exe:
+        return False, ''
+    ps_script = r"""
+$ErrorActionPreference = 'Stop'
+$src = $env:AGY_WORD_SRC
+$dst = $env:AGY_WORD_PDF
+$progIds = @('Word.Application', 'KWPS.Application', 'wps.Application')
+foreach ($pidName in $progIds) {
+  $app = $null
+  $doc = $null
+  try {
+    $app = New-Object -ComObject $pidName
+    try { $app.Visible = $false } catch {}
+    try { $app.DisplayAlerts = 0 } catch {}
+    $doc = $app.Documents.Open($src, $false, $true)
+    try {
+      $doc.ExportAsFixedFormat($dst, 17)
+    } catch {
+      try {
+        $doc.SaveAs2($dst, 17)
+      } catch {
+        $doc.SaveAs($dst, 17)
+      }
+    }
+    if ((Test-Path -LiteralPath $dst) -and ((Get-Item -LiteralPath $dst).Length -gt 100)) {
+      Write-Output ("OK:" + $pidName)
+      exit 0
+    }
+  } catch {
+    # 尝试下一个 COM ProgID
+  } finally {
+    if ($doc -ne $null) { try { $doc.Close($false) } catch {} }
+    if ($app -ne $null) { try { $app.Quit() } catch {} }
+  }
+}
+exit 1
+"""
+    env = dict(os.environ, AGY_WORD_SRC=str(src_path.resolve()), AGY_WORD_PDF=str(out_pdf.resolve()))
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    try:
+        proc = subprocess.run(
+            [ps_exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps_script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            creationflags=creationflags,
+        )
+        if proc.returncode == 0 and out_pdf.is_file() and out_pdf.stat().st_size > 100:
+            out_line = (proc.stdout or '').strip().splitlines()
+            tag = out_line[-1].strip() if out_line else ''
+            if 'WPS' in tag.upper():
+                return True, 'wps_com'
+            return True, 'word_com'
+    except Exception:
+        pass
+    return False, ''
+
+
+def _convert_word_via_libreoffice(src_path: Path, out_pdf: Path, timeout: float = 45.0) -> tuple[bool, str]:
+    """使用 LibreOffice headless 将 .doc / .docx 无损转换为 PDF。"""
+    soffice = _find_libreoffice_exe()
+    if not soffice:
+        return False, ''
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    with tempfile.TemporaryDirectory(prefix='agy_lo_') as tmp_dir:
+        tmp_p = Path(tmp_dir)
+        profile_uri = (tmp_p / 'profile').resolve().as_uri()
+        try:
+            proc = subprocess.run(
+                [
+                    soffice,
+                    '--headless',
+                    '--nologo',
+                    '--nodefault',
+                    '--nofirststartwizard',
+                    f'-env:UserInstallation={profile_uri}',
+                    '--convert-to', 'pdf',
+                    '--outdir', str(tmp_p),
+                    str(src_path.resolve()),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                creationflags=creationflags,
+            )
+            if proc.returncode == 0:
+                candidate = tmp_p / (src_path.stem + '.pdf')
+                if not candidate.is_file():
+                    pdfs = sorted(tmp_p.glob('*.pdf'))
+                    candidate = pdfs[0] if pdfs else candidate
+                if candidate.is_file() and candidate.stat().st_size > 100:
+                    shutil.move(str(candidate), str(out_pdf))
+                    return True, 'libreoffice'
+        except Exception:
+            pass
+    return False, ''
+
+
+def _convert_word_to_pdf(
+    src_path: Path,
+    out_pdf: Path,
+    *,
+    allow_com: bool = True,
+    allow_libreoffice: bool = True,
+) -> tuple[bool, str]:
+    """按优先级检测本机 Word/WPS COM 或 LibreOffice，将 .doc/.docx 无损转为 PDF。"""
+    if allow_com:
+        ok, method = _convert_word_via_office_com(src_path, out_pdf)
+        if ok:
+            return True, method
+    if allow_libreoffice:
+        ok, method = _convert_word_via_libreoffice(src_path, out_pdf)
+        if ok:
+            return True, method
+    return False, ''
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit('}', 1)[-1] if '}' in tag else tag
+
+
+def _omml_to_text(node: ET.Element) -> str:
+    """将 Word OMML 公式节点（m:oMath / m:f / m:sSup / m:sSub / m:rad）轻量还原为可读 LaTeX 风格文本。"""
+    lname = _local_tag(node.tag)
+    if lname == 't':
+        return node.text or ''
+    if lname == 'f':
+        num = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'num').strip()
+        den = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'den').strip()
+        return f'\\frac{{{num}}}{{{den}}}' if (num or den) else ''
+    if lname == 'sSup':
+        base = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'e').strip()
+        sup = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'sup').strip()
+        return f'{base}^{{{sup}}}' if sup else base
+    if lname == 'sSub':
+        base = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'e').strip()
+        sub = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'sub').strip()
+        return f'{base}_{{{sub}}}' if sub else base
+    if lname == 'sSubSup':
+        base = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'e').strip()
+        sub = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'sub').strip()
+        sup = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'sup').strip()
+        return f'{base}_{{{sub}}}^{{{sup}}}'
+    if lname == 'rad':
+        deg = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'deg').strip()
+        body = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'e').strip()
+        return f'\\sqrt[{deg}]{{{body}}}' if deg else f'\\sqrt{{{body}}}'
+    if lname == 'd':
+        inner = ''.join(_omml_to_text(c) for c in node if _local_tag(c.tag) == 'e').strip()
+        return f'({inner})' if inner else ''
+    return ''.join(_omml_to_text(c) for c in node)
+
+
+def _extract_docx_paragraph_text(p_elem: ET.Element) -> str:
+    """按顺序提取 Word 段落（w:p）中的正文、换行、制表符与 OMML 公式。"""
+    parts: list[str] = []
+
+    def _walk(el: ET.Element) -> None:
+        lname = _local_tag(el.tag)
+        if lname in ('oMath', 'oMathPara'):
+            formula = _omml_to_text(el).strip()
+            if formula:
+                parts.append(f'${formula}$')
+            return
+        if lname == 't':
+            if el.text:
+                parts.append(el.text)
+            return
+        if lname == 'tab':
+            parts.append('\t')
+            return
+        if lname in ('br', 'cr'):
+            parts.append('\n')
+            return
+        for child in el:
+            _walk(child)
+
+    _walk(p_elem)
+    return ''.join(parts).strip()
+
+
+def _extract_docx_xml_fallback(
+    docx_path: Path,
+    dest: Path,
+    max_images: int = 12,
+) -> tuple[list[str], list[str]]:
+    """无 Office/LibreOffice 环境下纯标准库解析 .docx（提取段落、表格、OMML 公式与 word/media/* 内嵌图片）。"""
+    text_lines: list[str] = []
+    images: list[str] = []
+
+    with zipfile.ZipFile(docx_path, 'r') as zf:
+        names = zf.namelist()
+        if 'word/document.xml' in names:
+            xml_bytes = zf.read('word/document.xml')
+            root = ET.fromstring(xml_bytes)
+            body = None
+            for el in root:
+                if _local_tag(el.tag) == 'body':
+                    body = el
+                    break
+            container = body if body is not None else root
+            for block in container:
+                btag = _local_tag(block.tag)
+                if btag == 'p':
+                    line = _extract_docx_paragraph_text(block)
+                    if line:
+                        text_lines.append(line)
+                elif btag == 'tbl':
+                    for tr in block:
+                        if _local_tag(tr.tag) != 'tr':
+                            continue
+                        cells: list[str] = []
+                        for tc in tr:
+                            if _local_tag(tc.tag) != 'tc':
+                                continue
+                            c_lines = [
+                                _extract_docx_paragraph_text(p)
+                                for p in tc
+                                if _local_tag(p.tag) == 'p'
+                            ]
+                            c_txt = ' '.join(x for x in c_lines if x).strip()
+                            cells.append(c_txt)
+                        if any(cells):
+                            text_lines.append(' | '.join(cells))
+
+        # 提取 word/media/* 内嵌图片（含公式截图/扫描答案图），过滤极小装饰图标
+        media_names = sorted(
+            n for n in names
+            if n.lower().startswith('word/media/')
+            and not n.endswith('/')
+            and Path(n).suffix.lower() in _WORD_MEDIA_IMG_EXTS
+        )
+        img_idx = 0
+        for mname in media_names:
+            if img_idx >= max_images:
+                break
+            try:
+                raw = zf.read(mname)
+                if not raw:
+                    continue
+                with Image.open(io.BytesIO(raw)) as im_raw:
+                    if min(im_raw.width, im_raw.height) < 24:
+                        continue
+                    im = im_raw.convert('RGB')
+                    if max(im.width, im.height) > 2000:
+                        im.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
+                    img_idx += 1
+                    out_p = dest / f'media_{img_idx:02d}.png'
+                    im.save(out_p, format='PNG', optimize=True)
+                    im.close()
+                    images.append(str(out_p))
+            except Exception:
+                continue
+
+    text_parts = ['\n'.join(text_lines)] if text_lines else []
+    return images, text_parts
+
+
+def _try_extract_text_like_doc(doc_path: Path) -> str:
+    """兼容部分题库网站导出为 HTML/XML/RTF 但后缀命名为 .doc 的答案文件。"""
+    raw = doc_path.read_bytes()
+    head = raw[:512].lstrip().lower()
+    if head.startswith((b'<html', b'<!doctype', b'<?xml', b'<w:worddocument')):
+        txt = raw.decode('utf-8', errors='ignore')
+        if not txt.strip() or txt.count('\ufffd') > len(txt) * 0.15:
+            txt = raw.decode('gb18030', errors='ignore')
+        txt = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', txt)
+        txt = re.sub(r'(?i)<(br|/p|/div|/tr|/li)[^>]*>', '\n', txt)
+        txt = re.sub(r'<[^>]+>', ' ', txt)
+        txt = re.sub(r'[ \t]+', ' ', txt)
+        txt = re.sub(r'\n{3,}', '\n\n', txt).strip()
+        return txt
+    return ''
+
+
+def extract_answer_source(
+    source_path: Path,
+    out_dir: Path,
+    max_pages: int = 16,
+    dpi: int = 170,
+    *,
+    word_converter=None,
+) -> dict:
+    """将答案 PDF / Word(.doc/.docx) / 图片 / 文本规范化提取到批次 answer_source/ 目录，供 AI 帮手或 VLM 解析。"""
     src = Path(source_path)
     if not src.is_file():
         raise FileNotFoundError(f'答案源文件不存在：{src}')
@@ -114,29 +465,39 @@ def extract_answer_source(source_path: Path, out_dir: Path, max_pages: int = 16,
     images: list[str] = []
     text_parts: list[str] = []
     page_count = 0
+    conversion_method = ''
 
     if ext == '.pdf':
-        import fitz  # PyMuPDF
-        doc = fitz.open(str(copied))
-        try:
-            page_count = len(doc)
-            zoom = dpi / 72.0
-            mat = fitz.Matrix(zoom, zoom)
-            for idx in range(min(page_count, max_pages)):
-                page = doc.load_page(idx)
-                txt = (page.get_text('text') or '').strip()
-                if txt:
-                    text_parts.append(f'--- 第 {idx + 1} 页文本 ---\n{txt}')
-                pix = page.get_pixmap(matrix=mat, alpha=False)
-                im = Image.frombytes('RGB', [pix.width, pix.height], pix.samples)
-                if max(im.width, im.height) > 1800:
-                    im.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
-                img_path = dest / f'page_{idx + 1:02d}.png'
-                im.save(img_path, format='PNG', optimize=True)
-                im.close()
-                images.append(str(img_path))
-        finally:
-            doc.close()
+        page_count, images, text_parts = _render_pdf_to_images_and_text(copied, dest, max_pages=max_pages, dpi=dpi)
+        conversion_method = 'pdf_native'
+    elif ext in ('.doc', '.docx'):
+        conv_pdf = dest / 'converted_word.pdf'
+        converter_fn = word_converter or _convert_word_to_pdf
+        converted_ok, method = converter_fn(copied, conv_pdf)
+        if converted_ok and conv_pdf.is_file() and conv_pdf.stat().st_size > 100:
+            page_count, images, text_parts = _render_pdf_to_images_and_text(
+                conv_pdf, dest, max_pages=max_pages, dpi=dpi
+            )
+            conversion_method = method or 'word_pdf'
+        else:
+            is_zip_docx = zipfile.is_zipfile(copied)
+            if ext == '.docx' or is_zip_docx:
+                images, text_parts = _extract_docx_xml_fallback(copied, dest, max_images=min(max_pages, 12))
+                if not images and not text_parts:
+                    raise ValueError(f'未能从 Word 文档中提取到正文或图片：{src.name}')
+                page_count = max(1, len(images))
+                conversion_method = 'docx_xml_fallback'
+            else:
+                html_txt = _try_extract_text_like_doc(copied)
+                if html_txt:
+                    text_parts.append(html_txt)
+                    page_count = 1
+                    conversion_method = 'doc_html_fallback'
+                else:
+                    raise ValueError(
+                        '本机未检测到 Microsoft Word、WPS Office 或 LibreOffice，无法直接解析旧版 .doc 二进制文档；'
+                        '请安装 WPS/Office，或将文件另存为 .docx / .pdf 后再拖入。'
+                    )
     elif ext in ('.png', '.jpg', '.jpeg', '.bmp', '.webp'):
         im = Image.open(copied).convert('RGB')
         if max(im.width, im.height) > 2000:
@@ -146,13 +507,15 @@ def extract_answer_source(source_path: Path, out_dir: Path, max_pages: int = 16,
         im.close()
         images.append(str(img_path))
         page_count = 1
+        conversion_method = 'image_native'
     elif ext in ('.txt', '.md', '.json', '.csv'):
         txt = copied.read_text(encoding='utf-8-sig', errors='ignore').strip()
         if txt:
             text_parts.append(txt)
         page_count = 1
+        conversion_method = 'text_native'
     else:
-        raise ValueError(f'暂不支持该答案文件类型：{ext}（支持 PDF / 图片 / TXT / JSON）')
+        raise ValueError(f'暂不支持该答案文件类型：{ext}（支持 PDF / Word(.doc/.docx) / 图片 / TXT / JSON）')
 
     full_text = '\n\n'.join(text_parts)
     if full_text:
@@ -161,6 +524,7 @@ def extract_answer_source(source_path: Path, out_dir: Path, max_pages: int = 16,
         'source_name': src.name,
         'source_copy': str(copied),
         'ext': ext,
+        'conversion_method': conversion_method,
         'page_count': page_count,
         'rendered_images': images,
         'text_length': len(full_text),

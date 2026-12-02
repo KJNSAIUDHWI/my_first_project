@@ -16,7 +16,24 @@ if (-not $csc) {
 }
 
 Write-Host "正在编译启动器：$ExeFile"
-& $csc /nologo /target:winexe /optimize+ /utf8output /r:System.Windows.Forms.dll /out:$ExeFile $CsFile
+$wvCandidates = @(
+    (Join-Path $ToolDir "webview2"),
+    $RootDir
+)
+try {
+    $pyWv = & python -c "import webview, pathlib; print(pathlib.Path(webview.__file__).parent / 'lib')" 2>$null
+    if ($pyWv) { $wvCandidates += $pyWv.Trim() }
+} catch {}
+$wvDir = $wvCandidates | Where-Object {
+    $_ -and (Test-Path (Join-Path $_ "Microsoft.Web.WebView2.Core.dll")) -and (Test-Path (Join-Path $_ "Microsoft.Web.WebView2.WinForms.dll"))
+} | Select-Object -First 1
+if (-not $wvDir) {
+    throw "未找到 Microsoft.Web.WebView2.*.dll（可先 pip install pywebview 或将 WebView2 DLL 放入 apps\workbench\webview2）"
+}
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /utf8output `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
+    /r:"$wvDir\Microsoft.Web.WebView2.Core.dll" /r:"$wvDir\Microsoft.Web.WebView2.WinForms.dll" `
+    /out:$ExeFile $CsFile
 if ($LASTEXITCODE -ne 0) { throw "编译 launcher.cs 失败" }
 
 $Desktop = [Environment]::GetFolderPath("Desktop")

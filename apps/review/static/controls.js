@@ -170,6 +170,25 @@ document.addEventListener("click", (e) => {
 });
 $("btnLowConf").onclick = () => jumpNextLowConf();
 $("btnGuide").onclick = () => { $("moreMenu").classList.remove("open"); startTour(); };
+if ($("btnBackWorkbench")) {
+  $("btnBackWorkbench").onclick = () => {
+    const hasUnsaved = Boolean(state.boxesModified || state.itemsModified || Object.keys(state.itemEdits || {}).length > 0);
+    if (hasUnsaved && !confirm("当前页还有未保存的修改，确定返回工作台吗？")) return;
+    // 确认离开时清空 dirty 标志，避免二次触发浏览器 beforeunload 弹窗
+    state.boxesModified = false;
+    state.itemsModified = false;
+    state.itemEdits = {};
+    const p = currentPage();
+    if (p && navigator.sendBeacon) {
+      try { navigator.sendBeacon("/api/release", JSON.stringify({ client_id: CLIENT_ID, page_id: p.id, token: TOKEN })); } catch (_) {}
+    }
+    const qs = new URLSearchParams(window.location.search);
+    const rawPort = String(qs.get("wb_port") || "8888").trim();
+    const wbPort = /^\d{2,5}$/.test(rawPort) ? rawPort : "8888";
+    const wbUrl = `${window.location.protocol}//${window.location.hostname || "127.0.0.1"}:${wbPort}/`;
+    window.location.href = wbUrl;
+  };
+}
 $("btnToggleLeft").onclick = () => { $("sidebarLeft").classList.toggle("collapsed"); setTimeout(resizeCanvas, 200); };
 $("btnToggleRight").onclick = () => { $("moreMenu").classList.remove("open"); $("sidebarRight").classList.toggle("collapsed"); setTimeout(resizeCanvas, 200); };
 $("btnKeybinds").onclick = () => {

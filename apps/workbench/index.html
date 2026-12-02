@@ -32,6 +32,7 @@
       <button id="btnLanShare" class="btn sm hidden" type="button" title="复制局域网网址，邀请同网设备一起审阅"><i data-ico="share"></i><span>协作</span></button>
       <button id="btnOpenAi" class="btn sm hidden" type="button" title="打开可拖动 AI 帮手浮窗"><i data-ico="sparkles"></i><span>AI 帮手</span></button>
       <button id="btnOpenVlm" class="btn sm hidden" type="button" title="配置大模型视觉 API"><i data-ico="settings"></i><span>API</span></button>
+      <button id="btnOpenUpdate" class="btn sm hidden" type="button" title="检查并一键获取 GitHub 最新版本"><i data-ico="cloudDownload"></i><span>更新</span></button>
       <button id="btnOpenGuide" class="btn sm" type="button" title="操作引导"><i data-ico="help"></i><span>引导</span></button>
       <span id="rolePill" class="role-pill collab hidden"><i class="dot"></i><span>协作者</span></span>
       <button id="btnUser" class="user-btn" type="button" title="点击修改你的称呼"><i class="dot" style="color:var(--primary)"></i><span id="btnUserLabel">主机</span></button>
@@ -401,8 +402,8 @@
           <!-- 状态 A：默认拖放画布 -->
           <div class="drop-hero" id="answerDropHero">
             <div class="drop-hero-mark"><i data-ico="bookCheck" class="ui-ico-xl"></i></div>
-            <div class="drop-hero-title">拖入答案 PDF / 照片 / JSON</div>
-            <div class="drop-hero-sub">放手立刻流式生成判分标准并实时展示 tok/s，也可 Ctrl+V 贴图/文本</div>
+            <div class="drop-hero-title">拖入答案 PDF / Word / 照片 / JSON</div>
+            <div class="drop-hero-sub">支持 .pdf / .doc / .docx / 图片 / JSON，放手即流式生成判分标准并展示 tok/s</div>
             <div class="drop-hero-actions">
               <button class="btn sm" id="btnPickAnswerFile" type="button"><i data-ico="upload"></i><span>选答案文件</span></button>
               <button class="btn sm path-trigger-card" id="btnToggleAnswerPath" type="button"><i data-ico="keyboard"></i><span>粘贴文字 / 路径</span></button>
@@ -412,8 +413,8 @@
           <!-- 状态 B：居中粘贴文字 / 本地路径切换态 -->
           <div class="drop-center-overlay hidden" id="answerPathOverlay">
             <div class="drop-center-box">
-              <div class="drop-center-title">粘贴标准答案文本或本地 PDF / 图片路径</div>
-              <textarea id="inputAnswerPaste" class="drop-paste-area" placeholder="粘贴标准答案文字、或粘贴答案 PDF/图片本地路径（当前仍可直接拖入文件）..."></textarea>
+              <div class="drop-center-title">粘贴标准答案文本或本地 PDF / Word / 图片路径</div>
+              <textarea id="inputAnswerPaste" class="drop-paste-area" placeholder="粘贴标准答案文字、或粘贴答案 PDF / Word(.doc/.docx) / 图片本地路径（当前仍可直接拖入文件）..."></textarea>
               <div class="drop-center-foot">
                 <button class="btn xs ghost" id="btnCloseAnswerPath" type="button">返回拖放</button>
                 <button class="btn primary sm" id="btnConfirmAnswerPaste" type="button"><i data-ico="sparkles" class="ui-ico-xs"></i><span>开始流式整理</span></button>
@@ -476,7 +477,7 @@
           </div>
         </div>
 
-        <input id="answerStageFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.bmp,.webp,.txt,.json" class="hidden">
+        <input id="answerStageFileInput" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.bmp,.webp,.txt,.md,.json,.csv" class="hidden">
 
         <div id="answerErrorTip" class="hidden" style="font-size:12px;color:var(--err);background:var(--err-soft);padding:6px 10px;border-radius:9px"></div>
 
@@ -542,14 +543,14 @@
       </div>
 
       <!-- 单行极简答案与成绩条（不堆按钮，详细判分规则收进弹窗） -->
-      <div id="schemaStrip" class="batch-substrip hidden" title="可直接把答案 PDF / 图片拖到这里自动交 AI 解析">
+      <div id="schemaStrip" class="batch-substrip hidden" title="可直接把答案 PDF / Word(.doc/.docx) / 图片拖到这里自动交 AI 解析">
         <div class="row" style="gap:8px;flex:1;min-width:200px">
           <span class="badge warn" id="schemaBadge">无标准答案</span>
-          <span id="schemaMetaText" class="muted">未配答案（仍可识别，拖入答案 PDF 即可自动判分）</span>
+          <span id="schemaMetaText" class="muted">未配答案（仍可识别，拖入答案 PDF / Word 即可自动判分）</span>
         </div>
         <div class="row" style="gap:6px">
-          <input id="answerPdfInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.json" class="hidden">
-          <button class="btn soft xs" id="btnUploadAnswerPdf" type="button" title="选择或拖拽答案 PDF/图片，默认直接唤醒 AI 帮手整理"><i data-ico="upload" class="ui-ico-xs"></i><span>贴入答案</span></button>
+          <input id="answerPdfInput" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.bmp,.webp,.txt,.md,.json,.csv" class="hidden">
+          <button class="btn soft xs" id="btnUploadAnswerPdf" type="button" title="选择或拖拽答案 PDF / Word(.doc/.docx) / 图片，默认直接唤醒 AI 帮手整理"><i data-ico="upload" class="ui-ico-xs"></i><span>贴入答案</span></button>
           <button class="btn xs" id="btnToggleSchemaAdv" type="button"><i data-ico="sliders" class="ui-ico-xs"></i><span>判分规则</span></button>
           <button class="btn xs hidden" id="btnExportGradesCsv" type="button" title="导出带总分与逐题得分的 Excel 成绩单 CSV"><i data-ico="barChart" class="ui-ico-xs"></i><span>导出成绩 CSV</span></button>
         </div>
@@ -1141,6 +1142,7 @@
   <p class="muted" style="margin:0 0 12px">同局域网内的电脑或平板浏览器打开下方网址，即可一起分工审阅试卷，不重复领卷。</p>
   <div class="row" style="gap:8px;padding:10px 12px;border-radius:11px;background:var(--soft);border:1px solid var(--line)">
     <span id="lanUrlText" class="lan-url" style="flex:1">http://192.168.x.x:8888</span>
+    <button class="btn sm" id="btnOpenWbBrowser" type="button" title="在系统默认浏览器中打开工作台"><i data-ico="externalLink" class="ui-ico-xs"></i><span>浏览器打开</span></button>
     <button class="btn primary sm" id="btnCopyLan" type="button">复制网址</button>
   </div>
 </dialog>
@@ -1288,6 +1290,41 @@
   <div class="brush-grid" id="brushPaperGrid"></div>
 </dialog>
 
+<!-- 一键获取更新弹窗（Git 快进 + 绿色安装包安全增量双通道，严格保护本地数据） -->
+<dialog id="updateDialog" style="width:min(540px,92vw)">
+  <div class="between" style="margin-bottom:8px">
+    <div class="row" style="gap:8px">
+      <h3 class="h-ico" style="margin:0;font-size:16px"><i data-ico="cloudDownload"></i><span>检查与一键更新</span></h3>
+      <span id="updateModeBadge" class="badge ok">检测中</span>
+    </div>
+    <button class="btn xs" id="btnCloseUpdateDlg" type="button">关闭</button>
+  </div>
+  <p id="updateStatusText" class="muted" style="margin:0 0 10px">点击下方按钮连接 GitHub 检查最新版本...</p>
+  <div id="updateVersionGrid" class="upd-ver-grid"></div>
+  <div id="updateFlagsWrap" class="upd-flags hidden"></div>
+  <div id="updateCommitsWrap" class="upd-commits-wrap hidden">
+    <div class="upd-section-title">待更新内容摘要</div>
+    <div id="updateCommitsList" class="upd-commits-list"></div>
+  </div>
+  <div id="updateDirtyWrap" class="upd-dirty-box hidden">
+    <div style="font-weight:600;color:var(--warn);margin-bottom:4px">检测到本地有未提交改动（为防覆盖已默认保护）：</div>
+    <div id="updateDirtyList" class="muted" style="font-size:12px;margin-bottom:6px;word-break:break-all"></div>
+    <label class="row" style="gap:6px;cursor:pointer;font-size:12.5px">
+      <input id="chkAllowDirtyStash" type="checkbox">
+      <span>更新前自动暂存本地改动（<code>git stash</code>），绝不丢失修改</span>
+    </label>
+  </div>
+  <div id="updateErrText" class="hidden" style="color:var(--err);background:var(--err-soft);padding:8px 10px;border-radius:9px;font-size:12.5px;margin-top:8px"></div>
+  <div class="between" style="margin-top:14px;gap:8px;flex-wrap:wrap">
+    <button class="btn sm" id="btnRecheckUpdate" type="button"><i data-ico="refresh" class="ui-ico-xs"></i><span>重新检查</span></button>
+    <div class="row" style="gap:6px">
+      <button class="btn sm hidden" id="btnUpdateInstallPip" type="button">安装新增依赖</button>
+      <button class="btn primary sm hidden" id="btnRestartWorkbench" type="button"><i data-ico="refresh" class="ui-ico-xs"></i><span>立即重启工作台</span></button>
+      <button class="btn primary sm" id="btnApplyUpdate" type="button" disabled>一键更新</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- 暂存标准答案 JSON 预览/微调弹窗 -->
 <dialog id="stagedSchemaDialog" style="width:min(760px,92vw)">
   <div class="between" style="margin-bottom:10px">
@@ -1317,6 +1354,7 @@
 <script src="/static/ingest_paper.js"></script>
 <script src="/static/ingest_answer.js"></script>
 <script src="/static/vlm_modal.js"></script>
+<script src="/static/updater.js"></script>
 <script src="/static/train.js"></script>
 <script src="/static/modes_schema.js"></script>
 </body>

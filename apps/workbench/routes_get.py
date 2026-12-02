@@ -9,7 +9,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from apps.workbench import agent_providers, core, train_bridge
+from apps.workbench import agent_providers, core, train_bridge, updater
 from apps.workbench.state_services import _load_pricing_mod, _load_run_log_mod
 from engine import exam_schema as exam_schema_mod
 
@@ -55,6 +55,15 @@ def handle_get(self, state, path: str, parsed) -> bool:
         deep = qs.get("deep", ["0"])[0] in ("1", "true", "yes")
         rep = state.run_check(deep=deep)
         self._send_json(200, rep)
+        return True
+
+    if path == "/api/update/check":
+        if not self._require_host():
+            return True
+        qs = urllib.parse.parse_qs(parsed.query)
+        fetch = qs.get("fetch", ["1"])[0] not in ("0", "false", "no")
+        rep = updater.check_for_updates(state.root, fetch=fetch)
+        self._send_json(200 if rep.get("ok") else 400, rep)
         return True
 
     if path == "/api/benchmark/status":

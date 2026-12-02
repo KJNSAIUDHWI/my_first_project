@@ -263,7 +263,8 @@ window.pywebview = {
     is_desktop: function(){ return Promise.resolve(true); },
     pick_folder: function(initialDir){ return callNative('pick_folder', { initial_dir: String(initialDir || '') }); },
     open_path: function(targetPath){ return callNative('open_path', { target_path: String(targetPath || '') }); },
-    open_url: function(targetUrl){ return callNative('open_url', { target_url: String(targetUrl || '') }); }
+    open_url: function(targetUrl){ return callNative('open_url', { target_url: String(targetUrl || '') }); },
+    navigate: function(targetUrl){ return callNative('navigate', { target_url: String(targetUrl || '') }); }
   }
 };
 function bindNativeDrop(el, zone){
@@ -391,6 +392,16 @@ else attachDrops();
         {
             e.Handled = true;
             string uri = e.Uri ?? "";
+            if (IsLocalWorkbenchUrl(uri))
+            {
+                try
+                {
+                    if (_webView != null && !_webView.IsDisposed && _webView.CoreWebView2 != null)
+                        _webView.CoreWebView2.Navigate(uri);
+                }
+                catch { }
+                return;
+            }
             if (IsHttpUrl(uri))
             {
                 OpenInSystemBrowser(uri);
@@ -482,6 +493,39 @@ else attachDrops();
                     }
                     SendRpcResult(id, true, res, null);
                 }
+                else if (string.Equals(method, "navigate", StringComparison.Ordinal))
+                {
+                    string targetUrl = args != null ? GetStr(args, "target_url") : "";
+                    var res = new Dictionary<string, object>();
+                    if (!IsHttpUrl(targetUrl))
+                    {
+                        res["ok"] = false;
+                        res["error"] = "不支持的网页地址：" + targetUrl;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (_webView != null && !_webView.IsDisposed && _webView.CoreWebView2 != null)
+                            {
+                                _webView.CoreWebView2.Navigate(targetUrl);
+                                res["ok"] = true;
+                                res["url"] = targetUrl;
+                            }
+                            else
+                            {
+                                res["ok"] = false;
+                                res["error"] = "桌面窗口未就绪";
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            res["ok"] = false;
+                            res["error"] = "壳内跳转失败：" + ex.Message;
+                        }
+                    }
+                    SendRpcResult(id, true, res, null);
+                }
                 else if (string.Equals(method, "open_url", StringComparison.Ordinal))
                 {
                     string targetUrl = args != null ? GetStr(args, "target_url") : "";
@@ -550,6 +594,18 @@ else attachDrops();
             return Uri.TryCreate(raw, UriKind.Absolute, out u) &&
                    (string.Equals(u.Scheme, "http", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsLocalWorkbenchUrl(string raw)
+        {
+            Uri u;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out u)) return false;
+            if (!string.Equals(u.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string host = (u.Host ?? "").ToLowerInvariant();
+            if (host != "127.0.0.1" && host != "localhost") return false;
+            return u.Port == 8888 || u.Port == 8900 || u.Port == 8901 || u.Port == 8904 || u.Port == 8905;
         }
 
         private static bool OpenInSystemBrowser(string url)
@@ -635,6 +691,12 @@ else attachDrops();
         private static void RunMain()
         {
             string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            try
+            {
+                string oldExe = Path.Combine(root, "自动改卷工作台.exe.old");
+                if (File.Exists(oldExe)) File.Delete(oldExe);
+            }
+            catch { }
             string serveScript = Path.Combine(root, "apps", "workbench", "server.py");
 
             if (!File.Exists(serveScript))

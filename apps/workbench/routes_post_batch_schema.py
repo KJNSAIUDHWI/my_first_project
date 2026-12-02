@@ -60,7 +60,7 @@ def pick_windows_folder(initial_dir: Path | str | None = None, timeout_seconds: 
         return {"ok": False, "path": "", "error": f"打开系统文件夹弹窗失败：{exc}"}
 
 
-_SAFE_OPEN_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".pdf", ".txt", ".md", ".json", ".csv"}
+_SAFE_OPEN_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".pdf", ".doc", ".docx", ".txt", ".md", ".json", ".csv"}
 
 
 def _send_sse_event(handler, event_name: str, data: dict) -> None:
@@ -214,19 +214,29 @@ def handle_post_raw(self, state, path: str, parsed) -> bool:
                 })
                 return True
 
+            is_word = src_file_path.suffix.lower() in (".doc", ".docx")
             _send_sse_event(self, "status", {
                 "stage": "extracting",
                 "source_path": str(src_file_path),
                 "source_name": src_file_path.name,
-                "message": f"正在提取答案页：{src_file_path.name}...",
+                "message": (
+                    f"正在转换 Word 答案并提取页面：{src_file_path.name}..."
+                    if is_word else f"正在提取答案页：{src_file_path.name}..."
+                ),
             })
             manifest = extract_answer_source(src_file_path, stage_dir)
+            conv_note = ""
+            cm = str(manifest.get("conversion_method") or "")
+            if cm in ("word_com", "wps_com", "libreoffice"):
+                conv_note = "（Word 无损转 PDF）"
+            elif cm == "docx_xml_fallback":
+                conv_note = "（DOCX 正文与内嵌图直提）"
             _send_sse_event(self, "status", {
                 "stage": "streaming",
                 "source_path": str(manifest.get("source_copy") or src_file_path),
                 "source_name": manifest.get("source_name") or src_file_path.name,
                 "page_count": manifest.get("page_count") or 1,
-                "message": f"已提取 {manifest.get('page_count') or 1} 页，正在流式生成标准答案 JSON...",
+                "message": f"已提取 {manifest.get('page_count') or 1} 页{conv_note}，正在流式生成标准答案 JSON...",
             })
             res = stream_parse_schema_via_vlm(
                 manifest,
@@ -523,12 +533,12 @@ def handle_post_batch_schema(self, state, path: str, body: dict) -> bool:
         except OSError:
             self._send_json(400, {"ok": False, "error": f"无效文件路径：{cleaned}"})
             return True
-        allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".txt", ".md", ".json", ".csv"}
+        allowed_ext = set(exam_schema_mod.ANSWER_SUPPORTED_EXTS)
         if not p.is_file():
             self._send_json(400, {"ok": False, "error": f"找不到该答案文件：{p}"})
             return True
         if p.suffix.lower() not in allowed_ext:
-            self._send_json(400, {"ok": False, "error": f"暂不支持该答案文件类型：{p.suffix}"})
+            self._send_json(400, {"ok": False, "error": f"暂不支持该答案文件类型：{p.suffix}（支持 PDF / Word(.doc/.docx) / 图片 / TXT / JSON）"})
             return True
         self._send_json(200, {
             "ok": True,

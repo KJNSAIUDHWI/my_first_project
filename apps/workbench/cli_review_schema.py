@@ -275,7 +275,7 @@ def cmd_schema(args, t0: float) -> int:
     if action == "parse-pdf":
         fpath = str(getattr(args, "file", "") or "").strip()
         if not fpath or not Path(fpath).is_file():
-            return _emit_output(args, command="schema.parse-pdf", ok=False, exit_code=2, data={}, error="请提供 --file <答案PDF或图片路径>", t0=t0)
+            return _emit_output(args, command="schema.parse-pdf", ok=False, exit_code=2, data={}, error="请提供 --file <答案PDF/Word/图片路径>", t0=t0)
         manifest = extract_answer_source(Path(fpath), bdir / "answer_source")
         if getattr(args, "vlm", False):
             parsed_sc = parse_schema_via_vlm(manifest, root=ROOT, subject=str(batch.get("subject") or ""), title=batch["batch_id"])

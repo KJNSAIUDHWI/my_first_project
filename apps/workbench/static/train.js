@@ -228,15 +228,22 @@ async function refreshTrainOverview(force = true) {
   catch (err) { $('trainHwInfo').textContent = '读取失败：' + err.message; }
   finally { TRAIN_INFLIGHT = false; }
 }
-async function openMonitor(runName = '') {
+async function openMonitor(runName = '', opts = {}) {
   const desktop = isDesktopShell();
+  const openInBrowser = Boolean(opts && opts.external);
   const pendingWin = desktop ? null : window.open('about:blank', '_blank');
   try {
     const res = await api('/api/train/monitor', { method: 'POST', body: JSON.stringify({ run: runName }) });
-    const url = `http://${window.location.hostname || '127.0.0.1'}:${res.port}/`;
+    const wbPort = window.location.port || String(OVERVIEW?.port || 8888);
+    const qs = wbPort ? `?wb_port=${encodeURIComponent(wbPort)}` : '';
+    const url = `http://${window.location.hostname || '127.0.0.1'}:${res.port}/${qs}`;
     if (desktop) {
-      await openExternalUrl(url);
-      showBanner('gui', `已在系统浏览器中打开训练监控（端口 ${res.port}）`, 3500);
+      if (openInBrowser) {
+        await openExternalUrl(url);
+        showBanner('gui', `已在系统浏览器中打开训练监控（端口 ${res.port}）`, 3500);
+      } else {
+        await navigateInShell(url);
+      }
     } else if (pendingWin && !pendingWin.closed) {
       pendingWin.location.href = url;
     } else {

@@ -56,6 +56,7 @@ function renderOverview(data) {
   $('hostBatchActions').classList.toggle('hidden', !isHost);
   $('btnOpenAi').classList.toggle('hidden', !isHost);
   $('btnOpenVlm').classList.toggle('hidden', !isHost);
+  if ($('btnOpenUpdate')) $('btnOpenUpdate').classList.toggle('hidden', !isHost);
   if ($('lanUrlText')) $('lanUrlText').textContent = data.lan_url;
   if (isHost && data.last_check) updateEnvStatusPill(data.last_check);
   else if (isHost) updateEnvStatusPill(CHECK);
@@ -129,6 +130,7 @@ function renderOverview(data) {
           <span class="muted" style="font-size:11.5px">${esc(t.extra)}</span>
           <div class="row">
             ${isHost && t.running ? `<button class="btn xs ghost" data-stop-task="${esc(t.id)}" type="button">停止</button>` : ''}
+            ${t.available ? `<button class="btn xs ghost" data-open-task-ext="${esc(t.id)}" type="button" title="在系统浏览器新窗口中打开（便于局域网多人协作或双屏对照）">${typeof uiIcon === 'function' ? uiIcon('externalLink', 'ui-ico-xs') : '↗'}</button>` : ''}
             <button class="btn primary sm" data-open-task="${esc(t.id)}" ${t.available ? '' : 'disabled'} type="button">进去审 →</button>
           </div>
         </div>
@@ -146,6 +148,11 @@ function renderOverview(data) {
     btn.onclick = () => {
       if (btn.dataset.openTask === 'review') PipeFlow.triggerReviewPulse('开始审阅');
       openTask(btn.dataset.openTask, hostForLinks);
+    };
+  });
+  document.querySelectorAll('[data-open-task-ext]').forEach(btn => {
+    btn.onclick = () => {
+      openTask(btn.dataset.openTaskExt, hostForLinks, { external: true });
     };
   });
   document.querySelectorAll('[data-stop-task]').forEach(btn => {
@@ -193,7 +200,10 @@ function renderOverview(data) {
 }
 
 async function openTask(taskId, hostForLinks, extra = {}) {
-  showBanner('gui', '正在启动并打开审核页...', 5000);
+  const openInBrowser = Boolean(extra && extra.external);
+  const ensurePayload = { task_id: taskId, ...extra };
+  delete ensurePayload.external;
+  showBanner('gui', openInBrowser ? '正在启动并在浏览器中打开...' : '正在启动并进入页面...', 5000);
   const desktop = isDesktopShell();
   let pendingWin = null;
   if (!desktop) {
@@ -206,23 +216,30 @@ async function openTask(taskId, hostForLinks, extra = {}) {
     }
   }
   try {
-    const res = await api('/api/service/ensure', { method: 'POST', body: JSON.stringify({ task_id: taskId, ...extra }) });
+    const res = await api('/api/service/ensure', { method: 'POST', body: JSON.stringify(ensurePayload) });
     const who = getUserName();
     const params = new URLSearchParams();
     if (who) params.set('reviewer', who);
     if (extra && extra.filter) params.set('filter', extra.filter);
+    const wbPort = window.location.port || String(OVERVIEW?.port || 8888);
+    if (wbPort) params.set('wb_port', wbPort);
     const qs = params.toString() ? ('?' + params.toString()) : '';
     const url = `http://${hostForLinks}:${res.port}/${qs}`;
     pingPresence(taskId);
     if (desktop) {
-      await openExternalUrl(url);
-      showBanner('gui', `已在系统浏览器中打开（端口 ${res.port}）`, 3500);
+      if (openInBrowser) {
+        await openExternalUrl(url);
+        showBanner('gui', `已在系统浏览器中打开（端口 ${res.port}）`, 3500);
+        await refreshOverview();
+      } else {
+        await navigateInShell(url);
+      }
     } else if (pendingWin && !pendingWin.closed) {
       pendingWin.location.href = url;
+      await refreshOverview();
     } else {
       window.location.href = url;
     }
-    await refreshOverview();
   } catch (err) {
     if (pendingWin && !pendingWin.closed) pendingWin.close();
     alert(err.message);
@@ -343,6 +360,13 @@ if ($('btnBackFromCheck')) {
 }
 if ($('btnLanShare')) $('btnLanShare').onclick = () => $('lanDialog')?.showModal();
 if ($('btnCloseLanDlg')) $('btnCloseLanDlg').onclick = () => $('lanDialog')?.close();
+if ($('btnOpenWbBrowser')) {
+  $('btnOpenWbBrowser').onclick = async () => {
+    const target = OVERVIEW?.lan_url || window.location.href;
+    await openExternalUrl(target);
+    showBanner('gui', '已在系统浏览器中打开工作台', 3000);
+  };
+}
 if ($('btnOpenMemDialog')) {
   $('btnOpenMemDialog').onclick = () => {
     $('memPreflightDialog')?.showModal();

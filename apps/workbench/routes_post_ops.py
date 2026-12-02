@@ -2,10 +2,12 @@
 """工作台 POST AI 助手、UI 指令、流水线调度与训练控制路由模块。"""
 from __future__ import annotations
 
+import os
+import threading
 import time
 from pathlib import Path
 
-from apps.workbench import agent_providers, core, train_bridge
+from apps.workbench import agent_providers, core, train_bridge, updater
 
 
 def handle_post_ops(self, state, path: str, body: dict) -> bool:
@@ -174,6 +176,51 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
             self._send_json(200, {**res, "run": run_name})
         except Exception as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/update/apply":
+        allow_stash = bool(body.get("allow_dirty_stash", False))
+        state.bus.publish({"source": str(body.get("source") or "gui"), "step": "update", "status": "running", "message": "正在获取并应用最新版本..."})
+        res = updater.apply_update(state.root, allow_dirty_stash=allow_stash)
+        if res.get("ok"):
+            state.bus.publish({
+                "source": str(body.get("source") or "gui"),
+                "step": "update",
+                "status": "done",
+                "updated": bool(res.get("updated")),
+                "message": res.get("message") or "更新完成",
+            })
+        else:
+            state.bus.publish({
+                "source": str(body.get("source") or "gui"),
+                "step": "update",
+                "status": "error",
+                "message": res.get("error") or "更新失败",
+            })
+        self._send_json(200 if res.get("ok") else 400, res)
+        return True
+
+    if path == "/api/update/restart":
+        relaunch_desktop = bool(body.get("relaunch_desktop", False))
+        res = updater.spawn_restart_helper(state.root, port=state.port, relaunch_desktop=relaunch_desktop)
+        state.bus.publish({"source": "gui", "step": "update", "status": "restarting", "message": "工作台正在重启以应用新版本..."})
+        self._send_json(200, res)
+        srv = getattr(self, "server", None)
+
+        def _graceful_exit():
+            time.sleep(0.55)
+            try:
+                state.shutdown_all()
+            except Exception:
+                pass
+            try:
+                if srv is not None:
+                    srv.shutdown()
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Thread(target=_graceful_exit, daemon=True, name="workbench-restart").start()
         return True
 
     return False

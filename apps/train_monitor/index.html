@@ -139,6 +139,7 @@
 <body>
 <div id="wrap">
   <div class="bar">
+    <button id="btnBackWorkbench" type="button" title="返回自动改卷工作台 (8888)" style="display:inline-flex;align-items:center;gap:5px;background:#172938;color:#d8fff4;border:1px solid #355a6e;border-radius:8px;padding:6px 11px 6px 9px;font:600 12.5px 'Microsoft YaHei';cursor:pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg><span>返回工作台</span></button>
     <h1>训练监控</h1>
     <span id="dot"></span><span id="status" class="tag">连接中…</span>
     <span id="run"></span>
@@ -633,6 +634,15 @@ document.getElementById('btnMonHelp').onclick = () => {
     },
   ], { theme: 'dark', accent: '#38BDF8' });
 };
+const _btnBackWb = document.getElementById('btnBackWorkbench');
+if (_btnBackWb) {
+  _btnBackWb.onclick = () => {
+    const qs = new URLSearchParams(location.search);
+    const rawPort = String(qs.get('wb_port') || '8888').trim();
+    const wbPort = /^\d{2,5}$/.test(rawPort) ? rawPort : '8888';
+    location.href = `${location.protocol}//${location.hostname || '127.0.0.1'}:${wbPort}/`;
+  };
+}
 </script>
 <script src="/shared/tour.js"></script>
 </body>

@@ -288,6 +288,7 @@ function collectWbUiState() {
   else if ($('lanDialog')?.open) openDlg = 'lan';
   else if ($('schemaRuleDialog')?.open) openDlg = 'schema';
   else if ($('memPreflightDialog')?.open) openDlg = 'mem';
+  else if ($('updateDialog')?.open) openDlg = 'update';
   return {
     client_id: CLIENT_ID,
     view: CURRENT_VIEW,
@@ -359,6 +360,8 @@ async function applyMirrorUiStateIfNeeded() {
       $('schemaRuleDialog')?.showModal();
     } else if (targetDlg === 'mem') {
       $('memPreflightDialog')?.showModal();
+    } else if (targetDlg === 'update' && typeof openUpdateDialog === 'function') {
+      await openUpdateDialog();
     }
 
     if (!qView && st.scroll_y) window.scrollTo(0, Number(st.scroll_y) || 0);
@@ -417,6 +420,18 @@ async function api(url, opts = {}) {
 
 function isDesktopShell() {
   return Boolean(window.__IS_DESKTOP_SHELL__ || window.pywebview?.api);
+}
+
+async function navigateInShell(url) {
+  const absUrl = new URL(url, window.location.origin).href;
+  if (window.pywebview?.api?.navigate) {
+    try {
+      const res = await window.pywebview.api.navigate(absUrl);
+      if (res && res.ok) return true;
+    } catch (_) {}
+  }
+  window.location.href = absUrl;
+  return true;
 }
 
 async function openExternalUrl(url) {

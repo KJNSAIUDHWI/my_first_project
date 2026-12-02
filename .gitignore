@@ -24,6 +24,9 @@ venv/
 *.pending
 *.tmp
 *.log
+.app_version.json
+自动改卷工作台.exe.old
+自动改卷工作台.exe.new
 
 # 编辑器/系统
 .vscode/

@@ -1157,6 +1157,25 @@
     .stepper.mode-grading .step-tab.step-wing{display:none}
     .perf-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   }
+  /* 一键获取更新弹窗 */
+  .upd-ver-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+  .upd-ver-card{padding:9px 11px;border-radius:10px;background:var(--soft);border:1px solid var(--line);min-width:0}
+  .upd-ver-card.is-new{border-color:var(--primary);background:var(--primary-soft)}
+  .upd-ver-label{font-size:11px;color:var(--muted);margin-bottom:3px}
+  .upd-ver-sha{font-size:14px;font-weight:700;margin-bottom:3px}
+  .upd-ver-sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .upd-flags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+  .upd-flag-chip{font-size:11.5px;padding:3px 8px;border-radius:999px;background:var(--soft);border:1px solid var(--line);color:var(--text)}
+  .upd-commits-wrap{margin-bottom:10px}
+  .upd-section-title{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
+  .upd-commits-list{max-height:175px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+  .upd-commit-row{display:flex;align-items:baseline;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line);font-size:12px}
+  .upd-commit-row:last-child{border-bottom:none}
+  .upd-commit-sha{font-size:11.5px;color:var(--primary);flex-shrink:0}
+  .upd-commit-msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+  .upd-commit-date{font-size:11px;color:var(--muted);flex-shrink:0}
+  .upd-dirty-box{padding:9px 11px;border-radius:10px;background:var(--warn-soft);border:1px solid #f6d39c;margin-bottom:8px;font-size:12.5px}
+
   /* 16:10 笔记本或 1080p@125% 普通浏览器窗口（地址栏+书签栏扣减后视口偏矮）：自动收紧垂直留白，首屏直达主操作区 */
   @media(max-height:820px) and (min-width:960px){
     .wrap{padding:11px 22px 48px}

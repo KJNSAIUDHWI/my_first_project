@@ -139,6 +139,7 @@ def cmd_capabilities(args, t0: float) -> int:
             {"name": "capture", "safety": "read_only", "args": ["--target workbench|review", "--mode auto|ui|canvas", "--page", "--item", "--view", "--work-mode", "--dialog", "--expand-arch", "--full-page", "--selector", "--crop", "--with-elements", "--som", "--json"], "desc": "后台离屏无遮挡截图并导出交互元素清单（支持只读视图/模式/弹窗覆盖）"},
             {"name": "ui", "safety": "mutating", "args": ["state|focus|navigate|click", "--target workbench|review", "--selector", "--page", "--item", "--view", "--json"], "desc": "查询前台 UI 焦点或向浏览器投送高亮焦点/跳转指令"},
             {"name": "review", "safety": "mutating", "args": ["status|page|set-text|set-choice|delete-box|re-ocr|confirm|nav", "--review-url", "--json"], "desc": "8904 审阅页同构 CRUD 操作（页级锁防竞争冒险并实时推给前端）"},
+            {"name": "update", "safety": "mutating", "args": ["check|apply", "--no-fetch", "--stash", "--json"], "desc": "检查并一键获取 GitHub 最新版本（Git 快进 / ZIP 安全增量双通道，保护本地数据）"},
         ],
         "agents": agent_providers.detect_all_agents(core.load_config(), deep=False),
         "tools": info["tools"],
@@ -497,3 +498,66 @@ def cmd_prelabel(args, t0: float) -> int:
         data=res, error="" if ok else str(res.get("error") or ""), t0=t0,
         text_lines=[str(res.get("message") or res.get("error") or "")],
     )
+
+
+def cmd_update(args, t0: float) -> int:
+    from apps.workbench import updater  # noqa: E402
+
+    hub = _hub_url(args)
+    action = str(getattr(args, "action", "check") or "check").lower()
+    if action == "check":
+        fetch = not bool(getattr(args, "no_fetch", False))
+        res = None
+        if _hub_alive(hub):
+            ok_h, _, body = _hub_request(hub, "GET", f"/api/update/check?fetch={'1' if fetch else '0'}", timeout=max(30.0, args.timeout))
+            if isinstance(body, dict) and ("mode" in body or "error" in body):
+                res = body
+        if res is None:
+            res = updater.check_for_updates(ROOT, fetch=fetch)
+        ok = bool(res.get("ok"))
+        lines = [str(res.get("message") or res.get("error") or "")]
+        if ok:
+            lines.append(
+                f"模式：{res.get('mode')} | 分支：{res.get('branch')} | 本地：{res.get('local_short') or '-'} | 远端：{res.get('remote_short') or '-'}"
+            )
+            for c in (res.get("commits") or [])[:8]:
+                lines.append(f"  - [{c.get('short')}] {c.get('date')} {c.get('subject')}")
+        return _emit_output(
+            args,
+            command="update.check",
+            ok=ok,
+            exit_code=0 if ok else 1,
+            data=res,
+            error="" if ok else str(res.get("error") or "检查更新失败"),
+            t0=t0,
+            text_lines=lines,
+        )
+
+    if action == "apply":
+        allow_stash = bool(getattr(args, "stash", False))
+        res = None
+        if _hub_alive(hub):
+            _, _, body = _hub_request(
+                hub,
+                "POST",
+                "/api/update/apply",
+                {"allow_dirty_stash": allow_stash, "source": "cli"},
+                timeout=max(60.0, args.timeout),
+            )
+            if isinstance(body, dict) and ("mode" in body or "error" in body):
+                res = body
+        if res is None:
+            res = updater.apply_update(ROOT, allow_dirty_stash=allow_stash)
+        ok = bool(res.get("ok"))
+        return _emit_output(
+            args,
+            command="update.apply",
+            ok=ok,
+            exit_code=0 if ok else 1,
+            data=res,
+            error="" if ok else str(res.get("error") or "应用更新失败"),
+            t0=t0,
+            text_lines=[str(res.get("message") or res.get("error") or "")],
+        )
+
+    return _emit_output(args, command="update", ok=False, exit_code=2, data={}, error=f"不支持的 update 操作：{action}", t0=t0)

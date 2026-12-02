@@ -124,6 +124,13 @@
     background: #f8faf9; color: var(--text); border-color: var(--line); font-weight: 600;
   }
   .btn-subtle:hover:not(:disabled) { background: #f0f4f2; border-color: #c2cec7; }
+  .btn-back-wb {
+    background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border);
+    font-weight: 600; padding: 5px 10px 5px 8px;
+  }
+  .btn-back-wb:hover:not(:disabled) {
+    background: var(--accent-soft-2); border-color: var(--accent-bright); color: var(--accent-hover);
+  }
 
   /* 调框模式选中框浮动快捷操作条（自动避让不遮挡框内手写） */
   .edit-box-bar {
