@@ -15,20 +15,27 @@
 <div id="modeWaveOverlay" class="mode-wave" aria-hidden="true"></div>
 <div class="wrap">
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-logo">改</div>
-      <div>
-        <h1>自动改卷工作台</h1>
-        <div class="sub" id="topSub">正在连接...</div>
+    <div class="topbar-left">
+      <div class="brand">
+        <div class="brand-logo">改</div>
+        <div>
+          <h1>自动改卷工作台</h1>
+          <div class="sub" id="topSub">正在连接...</div>
+        </div>
       </div>
-    </div>
-    <div id="workModePill" class="mode-capsule hidden" data-mode="grading" role="tablist" aria-label="工作模式切换" title="切换「改试卷模式（暖色）」与「模型迭代模式（冷色）」">
-      <span class="mode-capsule-thumb" id="workModeThumb"></span>
-      <button class="mode-cap-btn active" type="button" data-work-mode="grading" role="tab" aria-selected="true"><i data-ico="fileCheck" class="ui-ico-sm"></i><span>改试卷</span></button>
-      <button class="mode-cap-btn" type="button" data-work-mode="iteration" role="tab" aria-selected="false"><i data-ico="flask" class="ui-ico-sm"></i><span>模型迭代</span></button>
-    </div>
-    <div class="row" style="gap:6px">
       <button id="btnEnvPill" class="env-status-pill ok hidden" type="button" title="查看运行环境与高级硬件调参"><i class="dot"></i><span id="envPillText">就绪</span></button>
+      <span id="rolePill" class="role-pill collab hidden"><i class="dot"></i><span>协作者</span></span>
+    </div>
+    <div id="workModeWrap" class="topbar-center hidden">
+      <span class="mode-fx-spacer" aria-hidden="true"></span>
+      <div id="workModePill" class="mode-capsule hidden" data-mode="grading" role="tablist" aria-label="工作模式切换" title="切换「改试卷模式（暖色）」与「模型迭代模式（冷色）」">
+        <span class="mode-capsule-thumb" id="workModeThumb"></span>
+        <button class="mode-cap-btn active" type="button" data-work-mode="grading" role="tab" aria-selected="true"><i data-ico="fileCheck" class="ui-ico-sm"></i><span>改试卷</span></button>
+        <button class="mode-cap-btn" type="button" data-work-mode="iteration" role="tab" aria-selected="false"><i data-ico="flask" class="ui-ico-sm"></i><span>模型迭代</span></button>
+      </div>
+      <button id="btnModeFx" class="mode-fx-btn hidden" type="button" data-fx="wave_flip" aria-label="切换模式转场动效" title="当前切模式动效：水波翻牌（背景水波 + 3D 翻牌），点击切换为渐变翻牌"><i data-ico="waves" class="ui-ico-sm"></i></button>
+    </div>
+    <div class="topbar-actions">
       <button id="btnLanShare" class="btn sm hidden" type="button" title="复制局域网网址，邀请同网设备一起审阅"><i data-ico="share"></i><span>协作</span></button>
       <button id="btnOpenAi" class="btn sm hidden" type="button" title="打开可拖动 AI 帮手浮窗"><i data-ico="sparkles"></i><span>AI 帮手</span></button>
       <div id="vlmQuickWrap" class="vlm-quick-wrap hidden" title="任务开始前切换视觉大模型（运行中锁定）">
@@ -38,7 +45,6 @@
       </div>
       <button id="btnOpenUpdate" class="btn sm hidden" type="button" title="检查并一键获取 GitHub 最新版本"><i data-ico="cloudDownload"></i><span>更新</span></button>
       <button id="btnOpenGuide" class="btn sm" type="button" title="操作引导"><i data-ico="help"></i><span>引导</span></button>
-      <span id="rolePill" class="role-pill collab hidden"><i class="dot"></i><span>协作者</span></span>
       <button id="btnUser" class="user-btn" type="button" title="点击修改你的称呼"><i class="dot" style="color:var(--primary)"></i><span id="btnUserLabel">主机</span></button>
     </div>
   </header>
@@ -70,6 +76,8 @@
     </button>
   </nav>
 
+  <!-- 主内容转场舞台：提供独立 3D 透视景深，与底层 .bg-stage 严格分层（前景翻牌 / 翻页互不截断） -->
+  <div id="viewStage" class="view-stage">
   <!-- ==================== 视图 1：运行环境与高级依赖自检（模型迭代专属 / 改试卷按需展开） ==================== -->
   <section id="viewCheck" class="card view-pane hidden">
     <div class="between">
@@ -1069,6 +1077,7 @@
       </div>
     </div>
   </section>
+  </div>
 </div>
 
 <div id="liveBanner" class="live-banner">

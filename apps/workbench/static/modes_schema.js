@@ -1,23 +1,81 @@
 'use strict';
 // 初始化
-/* ==================== 双模式冷暖分色切换（Codex 胶囊 + 径向波纹动效）+ 答案弹窗 + 静默内存预算 ==================== */
+/* ==================== 双模式冷暖分色切换（双方案：水波翻牌 / 渐变翻牌）+ 答案弹窗 + 静默内存预算 ==================== */
 let WORK_MODE = 'grading';
 let WORK_MODE_PENDING = null;
 let WORK_MODE_LOCK_UNTIL = 0;
+let MODE_FX_LOCK_UNTIL = 0;
+let MODE_TRANSITION = (() => {
+  const saved = String(localStorage.getItem('wbModeTransition') || '').trim().toLowerCase();
+  return saved === 'fade_flip' ? 'fade_flip' : 'wave_flip';
+})();
 let LAST_PREFLIGHT_BATCH = '';
 let CURRENT_SCHEMA_OBJ = null;
 
-function playModeWave(mode, originPt) {
-  const pill = $('workModePill');
-  const pt = (originPt && Number.isFinite(originPt.x) && Number.isFinite(originPt.y))
-    ? originPt
-    : clickOriginFromEvent(null, pill);
-  playFallbackWave(mode === 'iteration' ? 'cool' : 'warm', pt);
+function normalizeModeTransition(raw) {
+  return String(raw || '').trim().toLowerCase() === 'fade_flip' ? 'fade_flip' : 'wave_flip';
+}
+
+function syncModeFxButtonUI(pop = false) {
+  const btn = $('btnModeFx');
+  if (!btn) return;
+  const isWave = MODE_TRANSITION === 'wave_flip';
+  btn.dataset.fx = MODE_TRANSITION;
+  btn.innerHTML = typeof uiIcon === 'function'
+    ? uiIcon(isWave ? 'waves' : 'flipCard', 'ui-ico-sm')
+    : (isWave ? '波' : '翻');
+  btn.title = isWave
+    ? '模式切换动效：水波翻牌（背景水波 + 前景 3D 翻牌）· 点击切换为「渐变翻牌」'
+    : '模式切换动效：渐变翻牌（背景色温渐变 + 前景 3D 翻牌）· 点击切换为「水波翻牌」';
+  btn.setAttribute('aria-label', isWave ? '当前模式切换动效：水波翻牌，点击改为渐变翻牌' : '当前模式切换动效：渐变翻牌，点击改为水波翻牌');
+  if (pop) {
+    btn.classList.remove('fx-pop');
+    void btn.offsetWidth;
+    btn.classList.add('fx-pop');
+    clearTimeout(btn._pt);
+    btn._pt = setTimeout(() => btn.classList.remove('fx-pop'), 380);
+  }
+}
+
+function setModeTransitionScheme(raw, opts = null) {
+  const next = normalizeModeTransition(raw);
+  const pop = Boolean(opts && opts.pop);
+  MODE_TRANSITION = next;
+  try { localStorage.setItem('wbModeTransition', next); } catch (_) {}
+  syncModeFxButtonUI(pop);
+  return next;
+}
+
+syncModeFxButtonUI(false);
+
+if ($('btnModeFx')) {
+  $('btnModeFx').onclick = async () => {
+    const next = MODE_TRANSITION === 'wave_flip' ? 'fade_flip' : 'wave_flip';
+    MODE_FX_LOCK_UNTIL = Date.now() + 2600;
+    setModeTransitionScheme(next, { pop: true });
+    showBanner(
+      'gui',
+      next === 'wave_flip'
+        ? '模式切换动效：水波翻牌（底层水波荡开 + 前景卡片 3D 翻转）'
+        : '模式切换动效：渐变翻牌（背景色温渐变 + 前景卡片 3D 翻转）',
+      3400
+    );
+    try {
+      const res = await api('/api/config', { method: 'POST', body: JSON.stringify({ mode_transition: next }) });
+      if (OVERVIEW) {
+        OVERVIEW.mode_transition = res.mode_transition || next;
+        if (res.config) OVERVIEW.config = res.config;
+      }
+    } catch (err) {
+      showBanner('gui', '保存动效偏好失败：' + err.message, 3200);
+    }
+  };
 }
 
 function applyWorkModeDOM(m, animateStepper = false, opts = null) {
   const isGrading = m === 'grading';
   const deferMotion = Boolean(opts && opts.deferMotion);
+  const skipBg = Boolean(opts && opts.skipBg);
   const modeChanged = document.body.dataset.workMode !== m;
   WORK_MODE = m;
   document.body.dataset.workMode = m;
@@ -90,8 +148,8 @@ function applyWorkModeDOM(m, animateStepper = false, opts = null) {
     secWrap.classList.toggle('hidden', !OVERVIEW.is_host || isGrading || !hasSec);
   }
   if (isGrading && (CURRENT_VIEW === 'train' || CURRENT_VIEW === 'check')) {
-    applyViewDOM(OVERVIEW?.active_batch ? 'overview' : 'ingest', { instantBg: true, syncSvg: false });
-  } else {
+    applyViewDOM(OVERVIEW?.active_batch ? 'overview' : 'ingest', { instantBg: true, syncSvg: false, skipBg });
+  } else if (!skipBg) {
     syncBackgroundTheme(m, CURRENT_VIEW, { instant: true });
   }
   if ($('btnBackFromCheck')) {
@@ -112,54 +170,52 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
     $('chkMemoryCrops').checked = isGrading;
   }
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (!animate || reduceMotion) {
+  if (!animate || reduceMotion || IS_MIRROR_MODE) {
     applyWorkModeDOM(m, false);
     return Promise.resolve();
   }
   const pt = (originPt && Number.isFinite(originPt.x) && Number.isFinite(originPt.y))
     ? originPt
     : clickOriginFromEvent(null, $('workModePill'));
-  const hasVT = typeof document.startViewTransition === 'function' && !IS_MIRROR_MODE;
   const pill = $('workModePill');
   const stepper = $('hostStepper');
 
-  const syncFinalMotionState = () => {
-    const cur = WORK_MODE === 'iteration' ? 'iteration' : 'grading';
-    if (pill) {
-      pill.classList.remove('no-anim');
-      if (pill.dataset.mode !== cur) pill.dataset.mode = cur;
-    }
-    if (stepper) {
-      stepper.classList.remove('no-anim');
-      const wantGrading = cur === 'grading';
-      if (stepper.classList.contains('mode-grading') !== wantGrading) {
-        stepper.classList.toggle('mode-grading', wantGrading);
-      }
-    }
-  };
+  // 1) 首帧立即响应胶囊滑块与双翼步骤条（零延迟跟手）
+  if (pill) {
+    pill.classList.remove('no-anim');
+    pill.dataset.mode = m;
+    pill.querySelectorAll('.mode-cap-btn').forEach(btn => {
+      const on = btn.dataset.workMode === m;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+  if (stepper) {
+    stepper.classList.remove('no-anim');
+    stepper.classList.toggle('mode-grading', isGrading);
+  }
 
-  // 跟手水波揭屏 + 顶层胶囊滑块 + 双翼步骤条（2 步 ⇄ 4 步）即时协同：
-  // 1) 快照内保持胶囊滑块与双翼出发态（零阻塞重排 / 零同步 SVG 构图）
-  // 2) vt.ready 首帧立即无延迟起飞：水波从指尖高速涌出，胶囊浮于顶层跟手滑行，双翼丝滑展收
-  return runCircularTransition({
-    originPt: pt,
-    durationMs: 620,
-    easing: 'cubic-bezier(0.22, 0.82, 0.36, 1)',
-    waveTone: m === 'iteration' ? 'cool' : 'warm',
-    mutateDOM: () => applyWorkModeDOM(m, !hasVT, { deferMotion: hasVT }),
-    onReady: () => {
-      if (WORK_MODE !== m) return;
-      if (pill) {
-        pill.classList.remove('no-anim');
-        pill.dataset.mode = m;
-      }
-      if (stepper) {
-        stepper.classList.remove('no-anim');
-        stepper.classList.toggle('mode-grading', isGrading);
-      }
-    },
+  // 2) 底层背景舞台（z-index: 0）按所选方案立即起跑：
+  //    - wave_flip（默认）：仅背景舞台圆形水波从胶囊荡开换色
+  //    - fade_flip：背景随卡片翻转进度 480ms 平滑色温交叉渐变
+  const targetView = (isGrading && (CURRENT_VIEW === 'train' || CURRENT_VIEW === 'check'))
+    ? (OVERVIEW?.active_batch ? 'overview' : 'ingest')
+    : CURRENT_VIEW;
+  if (MODE_TRANSITION === 'fade_flip') {
+    syncBackgroundTheme(m, targetView, { modeFade: true });
+  } else {
+    syncBackgroundTheme(m, targetView, {
+      waveOrigin: pt,
+      waveTone: m === 'iteration' ? 'cool' : 'warm',
+      durationMs: 520,
+    });
+  }
+
+  // 3) 前景主内容卡片同步执行 3D 双面翻牌（中点 90° 侧缘瞬间完成暖⇄冷 DOM 换面，彻底告别水波拦腰截断）
+  return playModeCardFlip({
+    dir: m === 'iteration' ? 1 : -1,
+    mutateDOM: () => applyWorkModeDOM(m, true, { skipBg: true }),
     onFinish: () => {
-      syncFinalMotionState();
       if (CURRENT_VIEW === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(true);
       if (CURRENT_VIEW === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout(true);
       scheduleReportUiState();

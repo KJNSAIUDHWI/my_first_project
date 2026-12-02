@@ -420,10 +420,13 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   }
   const pw = pop.offsetWidth || 280;
   const ph = pop.offsetHeight || 72;
+  const _ins = (typeof getSafeInsets === "function") ? getSafeInsets() : { left: 0, right: 0 };
+  const minX = _ins.left + 10;
+  const maxX = Math.max(minX, rect.width - _ins.right - pw - 10);
 
   let left = Math.round(sx1);
-  if (left + pw > rect.width - 10) left = Math.round(rect.width - pw - 10);
-  left = Math.max(10, left);
+  if (left > maxX) left = Math.round(maxX);
+  left = Math.max(minX, left);
 
   let top;
   let posClass = "pos-above";
@@ -433,7 +436,7 @@ function renderFillHoverPopover(row, rect, reuseEl = null, animate = false) {
   } else if (sy2 + 8 + ph <= rect.height - 46) {
     top = Math.round(sy2 + 8);
     posClass = "pos-below";
-  } else if (sx2 + 10 + pw <= rect.width - 10) {
+  } else if (sx2 + 10 + pw <= rect.width - _ins.right - 10) {
     left = Math.round(sx2 + 10);
     top = Math.max(8, Math.min(rect.height - ph - 48, Math.round(sy1)));
     posClass = "pos-right";
@@ -506,8 +509,11 @@ function renderEditBoxActionBar() {
   overlayLayer.appendChild(bar);
   const bw = bar.offsetWidth || 160;
   const bh = bar.offsetHeight || 30;
-  let left = Math.round(Math.max(8, Math.min(rect.width - bw - 8, sx2 - bw)));
-  if (sx2 - sx1 < bw) left = Math.round(Math.max(8, Math.min(rect.width - bw - 8, sx1)));
+  const _ins = (typeof getSafeInsets === "function") ? getSafeInsets() : { left: 0, right: 0 };
+  const minX = _ins.left + 8;
+  const maxX = Math.max(minX, rect.width - _ins.right - bw - 8);
+  let left = Math.round(Math.max(minX, Math.min(maxX, sx2 - bw)));
+  if (sx2 - sx1 < bw) left = Math.round(Math.max(minX, Math.min(maxX, sx1)));
   let top = Math.round(sy1 - bh - 22);
   if (top < 8) top = Math.round(Math.min(rect.height - bh - 52, sy2 + 8));
   bar.style.left = left + "px";
@@ -516,15 +522,27 @@ function renderEditBoxActionBar() {
 
 let _overlayAnchorTx = 0;
 let _overlayAnchorTy = 0;
+let _overlayAnchorScale = 1;
 function syncOverlayPanTransform() {
-  const dx = state.tx - _overlayAnchorTx;
-  const dy = state.ty - _overlayAnchorTy;
-  overlayLayer.style.transform = (dx === 0 && dy === 0) ? "" : `translate3d(${dx}px, ${dy}px, 0)`;
+  const sr = state.scale / (_overlayAnchorScale || 1);
+  if (Math.abs(sr - 1) < 1e-5) {
+    const dx = state.tx - _overlayAnchorTx;
+    const dy = state.ty - _overlayAnchorTy;
+    overlayLayer.style.transformOrigin = "";
+    overlayLayer.style.transform = (dx === 0 && dy === 0) ? "" : `translate3d(${dx}px, ${dy}px, 0)`;
+  } else {
+    const dx = state.tx - _overlayAnchorTx * sr;
+    const dy = state.ty - _overlayAnchorTy * sr;
+    overlayLayer.style.transformOrigin = "0 0";
+    overlayLayer.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sr})`;
+  }
 }
 
 function renderOverlays() {
   _overlayAnchorTx = state.tx;
   _overlayAnchorTy = state.ty;
+  _overlayAnchorScale = state.scale || 1;
+  overlayLayer.style.transformOrigin = "";
   overlayLayer.style.transform = "";
   overlayLayer.innerHTML = "";
   const p = currentPage();
@@ -1040,8 +1058,10 @@ function renderLowConfDiagPopover() {
   overlayLayer.appendChild(pop);
   const pw = pop.offsetWidth || 320;
   const ph = pop.offsetHeight || 150;
+  const _ins = (typeof getSafeInsets === "function") ? getSafeInsets() : { left: 0, right: 0 };
   let left = Math.round(diag.sx + 10);
-  if (left + pw > rect.width - 10) left = Math.max(10, Math.round(diag.sx - pw - 10));
+  if (left + pw > rect.width - _ins.right - 10) left = Math.max(_ins.left + 10, Math.round(diag.sx - pw - 10));
+  left = Math.max(_ins.left + 10, left);
   let top = Math.round(diag.sy + 10);
   if (top + ph > rect.height - 14) top = Math.max(10, Math.round(diag.sy - ph - 10));
   pop.style.left = left + "px";

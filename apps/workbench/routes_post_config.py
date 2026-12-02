@@ -113,6 +113,9 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
         if "work_mode" in body:
             wm = str(body["work_mode"] or "grading").strip().lower()
             patch["work_mode"] = wm if wm in ("grading", "iteration") else "grading"
+        if "mode_transition" in body:
+            mt = str(body["mode_transition"] or "wave_flip").strip().lower()
+            patch["mode_transition"] = mt if mt in ("wave_flip", "fade_flip") else "wave_flip"
         if "memory_crops" in body:
             patch["memory_crops"] = bool(body["memory_crops"])
         if "filter_unmatched_m3" in body:
@@ -180,6 +183,7 @@ def handle_post_config(self, state, path: str, body: dict) -> bool:
             "ok": True,
             "config": cfg,
             "work_mode": cur_mode,
+            "mode_transition": str(cfg.get("mode_transition") or "wave_flip"),
             "training_db": core.get_training_db_status(state.root, state.batches_root),
             "agents": agents_res,
             "infer_settings": core.get_infer_settings(state.batches_root),

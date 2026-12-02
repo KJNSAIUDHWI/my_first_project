@@ -56,7 +56,7 @@ const TOUR_STEPS = [
     selector: "#sidebarLeft",
     title: "试卷列表、漏斗筛选与进度",
     desc: "左侧展示整批试卷的审核状态与分数。点顶部<b>漏斗图标</b>可隐藏无答题区背面页、只看未审页、一键批量标空页已审，或按需开启低置信度提醒与判分对错配色。",
-    onEnter: () => { $("sidebarLeft").classList.remove("collapsed"); setTimeout(resizeCanvas, 210); },
+    onEnter: () => { $("sidebarLeft").classList.remove("collapsed"); if (typeof animateCanvasToFit === "function") animateCanvasToFit(220); },
     delay: 240,
   },
   {
@@ -189,8 +189,17 @@ if ($("btnBackWorkbench")) {
     window.location.href = wbUrl;
   };
 }
-$("btnToggleLeft").onclick = () => { $("sidebarLeft").classList.toggle("collapsed"); setTimeout(resizeCanvas, 200); };
-$("btnToggleRight").onclick = () => { $("moreMenu").classList.remove("open"); $("sidebarRight").classList.toggle("collapsed"); setTimeout(resizeCanvas, 200); };
+$("btnToggleLeft").onclick = () => {
+  $("sidebarLeft").classList.toggle("collapsed");
+  if (typeof animateCanvasToFit === "function") animateCanvasToFit(220);
+  else { fitCanvas(); draw(); }
+};
+$("btnToggleRight").onclick = () => {
+  $("moreMenu").classList.remove("open");
+  $("sidebarRight").classList.toggle("collapsed");
+  if (typeof animateCanvasToFit === "function") animateCanvasToFit(220);
+  else { fitCanvas(); draw(); }
+};
 $("btnKeybinds").onclick = () => {
   $("moreMenu").classList.remove("open");
   state.listeningAction = null;
@@ -222,7 +231,6 @@ $("btnFillDisplayMode").onclick = () => {
   updateTopbar();
   renderRightPanel();
   syncRightSidebarVisibility(true);
-  draw();
   if (state.fillDisplayMode === "margin" && state.selectedItemId && typeof centerOverviewCard === "function") {
     setTimeout(() => centerOverviewCard(state.selectedItemId, 0), 60);
   }

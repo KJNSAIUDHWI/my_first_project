@@ -154,15 +154,23 @@
     font-size: 12px; font-weight: 700; color: var(--accent-strong); margin-bottom: 6px;
   }
 
-  /* 顶栏 */
+  /* 顶栏：三列对称网格，将模式切换胶囊绝对钉死在水平中心（0px 位移） */
   .topbar {
     height: 52px; background: var(--panel); border-bottom: 1px solid var(--line);
-    display: flex; align-items: center; justify-content: space-between;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
     padding: 0 12px; gap: 10px; user-select: none; position: relative; z-index: 70;
   }
   .top-left, .top-center, .top-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
-  .top-center, .top-right { flex-shrink: 0; }
-  .page-title { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+  .top-left { justify-self: start; max-width: 100%; overflow: hidden; }
+  .top-center { justify-self: center; justify-content: center; flex-shrink: 0; }
+  .top-right { justify-self: end; justify-content: flex-end; max-width: 100%; }
+  .page-title { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 190px; min-width: 48px; }
+  @media (max-width: 1360px) {
+    .topbar { padding: 0 8px; gap: 6px; }
+    .top-left, .top-right { gap: 4px; }
+    .top-right button { padding: 5px 8px; font-size: 12px; }
+  }
   .workload-bar {
     display: inline-flex; align-items: center; gap: 6px;
     background: #f4f7f5; border: 1px solid var(--line-soft);
@@ -270,17 +278,23 @@
   }
   .dirty-pill.show { display: inline-flex; align-items: center; }
 
-  /* 主体三栏 */
+  /* 主体舞台：画布底层全宽定尺寸，左右侧栏以纯 GPU translateX 停靠滑入（零 Canvas 显存重建卡顿） */
   .workspace {
-    display: flex; height: calc(100vh - 52px); width: 100%; overflow: hidden;
+    position: relative; height: calc(100vh - 52px); width: 100%; overflow: hidden;
+    --safe-left: 204px; --safe-right: 0px;
   }
 
   /* 左栏：极简页码列表 */
   .sidebar-left {
-    width: 204px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line);
-    display: flex; flex-direction: column; transition: width 0.18s ease;
+    position: absolute; left: 0; top: 0; bottom: 0; width: 204px; z-index: 40;
+    background: var(--panel); border-right: 1px solid var(--line);
+    box-shadow: 2px 0 12px rgba(15, 23, 42, 0.05);
+    display: flex; flex-direction: column;
+    transform: translateX(0);
+    transition: transform 0.22s cubic-bezier(.22, 1, .36, 1), box-shadow 0.22s ease;
+    will-change: transform;
   }
-  .sidebar-left.collapsed { width: 0; border-right: none; overflow: hidden; }
+  .sidebar-left.collapsed { transform: translateX(-100%); pointer-events: none; box-shadow: none; }
   .side-head {
     padding: 9px 11px; border-bottom: 1px solid var(--line-soft);
     display: flex; justify-content: space-between; align-items: center;
@@ -389,9 +403,9 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* 中栏：绝对主视觉原卷画布 + 透明 DOM 答案贴条层 */
+  /* 中栏：绝对主视觉原卷画布 + 透明 DOM 答案贴条层（固定占满工作区，侧栏开关零重排） */
   .stage-wrap {
-    flex: 1; min-width: 0; position: relative; background: var(--stage-bg);
+    position: absolute; inset: 0; background: var(--stage-bg);
     display: flex; flex-direction: column; overflow: hidden;
     transition: background-color 0.25s ease;
   }
@@ -564,23 +578,27 @@
   .choice-zone-badge .cz-score {
     background: #16a34a; color: #fff; border-radius: 999px; padding: 1px 8px; font-size: 12px;
   }
-  /* 局部真子集小框聚焦 HUD & 多空联合操作浮条 */
+  /* 局部真子集小框聚焦 HUD & 多空联合操作浮条（始终居中于左右侧栏之间的可视画布） */
   .subbox-hud {
-    position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 65;
+    position: absolute; top: 10px; left: calc(50% + (var(--safe-left, 0px) - var(--safe-right, 0px)) / 2);
+    transform: translateX(-50%); z-index: 65;
     display: none; align-items: center; gap: 10px;
     background: rgba(15, 23, 42, 0.94); color: #fff;
     padding: 7px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
     box-shadow: 0 8px 24px rgba(15,23,42,0.26); border: 1px solid rgba(96,165,250,0.45);
-    max-width: 92%; white-space: nowrap;
+    max-width: calc(100% - var(--safe-left, 0px) - var(--safe-right, 0px) - 24px); white-space: nowrap;
+    transition: left 0.22s cubic-bezier(.22, 1, .36, 1);
   }
   .subbox-hud.show { display: inline-flex; }
   #subboxHudText, #liveRunBannerText { display: inline-flex; align-items: center; gap: 6px; }
   .subbox-hud button { padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
   .multi-blank-bar {
-    position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 60;
+    position: absolute; bottom: 52px; left: calc(50% + (var(--safe-left, 0px) - var(--safe-right, 0px)) / 2);
+    transform: translateX(-50%); z-index: 60;
     display: none; align-items: center; gap: 8px;
     background: var(--accent); color: #fff; padding: 7px 14px; border-radius: 999px;
     font-size: 12.5px; font-weight: 600; box-shadow: 0 10px 26px var(--accent-shadow);
+    transition: left 0.22s cubic-bezier(.22, 1, .36, 1);
   }
   .multi-blank-bar.show { display: inline-flex; }
   .multi-blank-bar button { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
@@ -792,9 +810,11 @@
   /* 后台识别进行中运行态横幅 */
   .live-run-banner {
     display: none; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 7px 14px; font-size: 12.5px; font-weight: 600;
+    padding: 7px calc(14px + var(--safe-right, 0px)) 7px calc(14px + var(--safe-left, 0px));
+    font-size: 12.5px; font-weight: 600;
     background: #fffbeb; color: #92400e; border-bottom: 1px solid #fcd34d;
     z-index: 20;
+    transition: padding 0.22s cubic-bezier(.22, 1, .36, 1);
   }
   .live-run-banner.show { display: flex; }
   .live-run-banner.err { background: #fef2f2; color: #991b1b; border-bottom-color: #fca5a5; }
@@ -971,25 +991,33 @@
     font-size: 11.5px; color: var(--muted);
   }
 
-  /* 画布底部浮条 */
+  /* 画布底部浮条（自动居中于左右侧栏之间的可见画布） */
   .canvas-float-bar {
-    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+    position: absolute; bottom: 12px;
+    left: calc(50% + (var(--safe-left, 0px) - var(--safe-right, 0px)) / 2);
+    transform: translateX(-50%);
     background: rgba(255,255,255,0.96);
     border: 1px solid rgba(0,0,0,0.08); border-radius: 99px;
     padding: 4px 12px; display: flex; align-items: center; gap: 7px;
     box-shadow: 0 4px 14px rgba(0,0,0,0.08); font-size: 12px; color: var(--muted);
     user-select: none; z-index: 30; white-space: nowrap;
+    transition: left 0.22s cubic-bezier(.22, 1, .36, 1);
   }
   .canvas-float-bar button { padding: 3px 9px; border-radius: 99px; font-size: 12px; }
   .zoom-val { min-width: 42px; text-align: center; font-weight: 600; color: var(--text); }
 
-  /* 右栏：侧栏总览开启或调框模式自动平滑展开 */
+  /* 右栏：纯 GPU translateX 停靠滑入（零宽度动画导致的 Canvas 逐帧重建卡顿） */
   .sidebar-right {
-    width: 316px; flex-shrink: 0; background: var(--panel); border-left: 1px solid var(--line);
-    display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease;
+    position: absolute; right: 0; top: 0; bottom: 0; width: 316px; z-index: 40;
+    background: var(--panel); border-left: 1px solid var(--line);
+    box-shadow: -2px 0 14px rgba(15, 23, 42, 0.06);
+    display: flex; flex-direction: column; overflow: hidden;
+    transform: translateX(0);
+    transition: transform 0.22s cubic-bezier(.22, 1, .36, 1), box-shadow 0.22s ease;
+    will-change: transform;
   }
   .sidebar-right.overview-open { width: min(468px, 42vw); }
-  .sidebar-right.collapsed { width: 0; border-left: none; }
+  .sidebar-right.collapsed { transform: translateX(100%); pointer-events: none; box-shadow: none; }
   .right-scroll { position: relative; flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 
   /* 右侧停靠「整页答案总览栏」（按题号升序，零几何连线，纯 opacity 聚光压暗） */

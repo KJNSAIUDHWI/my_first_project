@@ -2,11 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -223,15 +227,262 @@ namespace AutoGradeLauncher
         }
     }
 
-    // 纯 C# 原生 Edge WebView2 桌面壳（零 pythonnet、零 Python GIL、零网络拦截死锁）
+    sealed class BackendBootResult
+    {
+        public bool Ok;
+        public string ErrorMessage;
+    }
+
+    // 毫秒级首屏暖宣纸风原生载入画布（窗口弹出即刻以 60fps 呈现，零白屏干等）
+    sealed class SplashOverlayControl : Control
+    {
+        private readonly float _scale;
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private string _statusText = "正在启动本地工作台引擎…";
+        private bool _backendDone;
+        private bool _webviewDone;
+        private bool _navStarted;
+        private bool _hasError;
+
+        public SplashOverlayControl(float dpiScale)
+        {
+            _scale = dpiScale > 0.5f ? dpiScale : 1.0f;
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true
+            );
+            this.Dock = DockStyle.Fill;
+            this.BackColor = Color.FromArgb(245, 236, 220);
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 16;
+            _animTimer.Tick += delegate
+            {
+                if (!this.IsDisposed && this.Visible) this.Invalidate();
+            };
+            _animTimer.Start();
+        }
+
+        public void SetProgress(string statusText, bool backendDone, bool webviewDone, bool navStarted, bool hasError)
+        {
+            _statusText = statusText ?? "";
+            _backendDone = backendDone;
+            _webviewDone = webviewDone;
+            _navStarted = navStarted;
+            _hasError = hasError;
+            if (!this.IsDisposed && this.Visible) this.Invalidate();
+        }
+
+        public void StopAnimation()
+        {
+            try
+            {
+                if (_animTimer != null)
+                {
+                    _animTimer.Stop();
+                    _animTimer.Dispose();
+                }
+            }
+            catch { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) StopAnimation();
+            base.Dispose(disposing);
+        }
+
+        private static GraphicsPath CreateRoundedRectPath(RectangleF rect, float radius)
+        {
+            var path = new GraphicsPath();
+            float d = Math.Max(1f, Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height)));
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            int w = Math.Max(1, this.ClientSize.Width);
+            int h = Math.Max(1, this.ClientSize.Height);
+            float cx = w * 0.5f;
+            float cy = h * 0.46f;
+            float s = _scale;
+            double t = _clock.Elapsed.TotalSeconds;
+
+            // 1. 暖宣纸柔和渐变底色 + 中央晨光微晕
+            using (var bgBrush = new LinearGradientBrush(
+                new Rectangle(0, 0, w, h),
+                Color.FromArgb(248, 240, 223),
+                Color.FromArgb(234, 217, 190),
+                148f))
+            {
+                g.FillRectangle(bgBrush, 0, 0, w, h);
+            }
+
+            float glowR = Math.Max(220f * s, Math.Min(w, h) * 0.42f);
+            using (var glowPath = new GraphicsPath())
+            {
+                glowPath.AddEllipse(cx - glowR, cy - glowR, glowR * 2f, glowR * 2f);
+                using (var pgb = new PathGradientBrush(glowPath))
+                {
+                    pgb.CenterColor = Color.FromArgb(115, 255, 252, 244);
+                    pgb.SurroundColors = new Color[] { Color.FromArgb(0, 255, 252, 244) };
+                    g.FillPath(pgb, glowPath);
+                }
+            }
+
+            // 2. 呼吸外光环（柔和琥珀金波纹）
+            float pulse = (float)(0.5 - 0.5 * Math.Cos(t * 2.6));
+            float boxSize = 72f * s;
+            float haloExpand = (10f + 12f * pulse) * s;
+            RectangleF haloRect = new RectangleF(
+                cx - boxSize * 0.5f - haloExpand,
+                cy - 54f * s - boxSize * 0.5f - haloExpand,
+                boxSize + haloExpand * 2f,
+                boxSize + haloExpand * 2f
+            );
+            using (var haloPath = CreateRoundedRectPath(haloRect, 26f * s))
+            using (var haloBrush = new SolidBrush(Color.FromArgb((int)(28 + 24 * (1f - pulse)), 200, 103, 16)))
+            {
+                g.FillPath(haloBrush, haloPath);
+            }
+
+            // 3. 品牌徽章（「改」暖陶渐变压印）
+            RectangleF logoRect = new RectangleF(
+                cx - boxSize * 0.5f,
+                cy - 54f * s - boxSize * 0.5f,
+                boxSize,
+                boxSize
+            );
+            RectangleF shadowRect = new RectangleF(logoRect.X, logoRect.Y + 6f * s, logoRect.Width, logoRect.Height);
+            using (var shadowPath = CreateRoundedRectPath(shadowRect, 18f * s))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(38, 120, 56, 16)))
+            {
+                g.FillPath(shadowBrush, shadowPath);
+            }
+            using (var logoPath = CreateRoundedRectPath(logoRect, 18f * s))
+            using (var logoBrush = new LinearGradientBrush(logoRect, Color.FromArgb(224, 122, 36), Color.FromArgb(176, 74, 22), 135f))
+            {
+                g.FillPath(logoBrush, logoPath);
+            }
+            using (var logoFont = new Font("Microsoft YaHei UI", 26f, FontStyle.Bold, GraphicsUnit.Point))
+            using (var whiteBrush = new SolidBrush(Color.White))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                RectangleF textRect = new RectangleF(logoRect.X, logoRect.Y - 1f * s, logoRect.Width, logoRect.Height);
+                g.DrawString("改", logoFont, whiteBrush, textRect, sf);
+            }
+
+            // 4. 标题与实时阶段文案
+            using (var titleFont = new Font("Microsoft YaHei UI", 16f, FontStyle.Bold, GraphicsUnit.Point))
+            using (var subFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point))
+            using (var titleBrush = new SolidBrush(Color.FromArgb(36, 29, 21)))
+            using (var subBrush = new SolidBrush(_hasError ? Color.FromArgb(185, 28, 28) : Color.FromArgb(112, 98, 82)))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.DrawString(Program.WindowTitle, titleFont, titleBrush, new RectangleF(cx - 220f * s, cy + 4f * s, 440f * s, 32f * s), sf);
+                g.DrawString(_statusText, subFont, subBrush, new RectangleF(cx - 260f * s, cy + 36f * s, 520f * s, 24f * s), sf);
+            }
+
+            // 5. 丝滑流光进度条
+            float barW = 248f * s;
+            float barH = 5f * s;
+            RectangleF trackRect = new RectangleF(cx - barW * 0.5f, cy + 72f * s, barW, barH);
+            using (var trackPath = CreateRoundedRectPath(trackRect, barH * 0.5f))
+            using (var trackBrush = new SolidBrush(Color.FromArgb(224, 209, 184)))
+            {
+                g.FillPath(trackBrush, trackPath);
+                g.SetClip(trackPath);
+                if (_hasError)
+                {
+                    using (var errBrush = new SolidBrush(Color.FromArgb(185, 28, 28)))
+                    {
+                        g.FillRectangle(errBrush, trackRect);
+                    }
+                }
+                else
+                {
+                    float segW = barW * 0.40f;
+                    float cycle = (float)((t * 0.85) % 1.0);
+                    float gx = trackRect.X - segW + (barW + segW) * cycle;
+                    RectangleF segRect = new RectangleF(gx, trackRect.Y, segW, barH);
+                    using (var segBrush = new LinearGradientBrush(segRect, Color.FromArgb(245, 158, 11), Color.FromArgb(184, 83, 27), 0f))
+                    {
+                        g.FillRectangle(segBrush, segRect);
+                    }
+                }
+                g.ResetClip();
+            }
+
+            // 6. 三阶段真实状态胶囊（本地引擎 · 桌面视图 · 载入工作台）
+            DrawStagePill(g, cx - 102f * s, cy + 98f * s, s, "本地引擎", _backendDone, !_backendDone && !_hasError, t);
+            DrawStagePill(g, cx, cy + 98f * s, s, "桌面视图", _webviewDone, !_webviewDone && !_hasError, t + 0.4);
+            DrawStagePill(g, cx + 102f * s, cy + 98f * s, s, "载入工作台", false, _navStarted && !_hasError, t + 0.8);
+        }
+
+        private static void DrawStagePill(Graphics g, float centerX, float centerY, float s, string label, bool done, bool active, double phase)
+        {
+            float pw = 90f * s;
+            float ph = 24f * s;
+            RectangleF rect = new RectangleF(centerX - pw * 0.5f, centerY - ph * 0.5f, pw, ph);
+            Color bg = done ? Color.FromArgb(237, 244, 238) : (active ? Color.FromArgb(253, 241, 230) : Color.FromArgb(244, 235, 219));
+            Color border = done ? Color.FromArgb(196, 218, 199) : (active ? Color.FromArgb(236, 200, 166) : Color.FromArgb(222, 207, 184));
+            Color ink = done ? Color.FromArgb(53, 93, 60) : (active ? Color.FromArgb(184, 83, 27) : Color.FromArgb(128, 114, 98));
+            int dotAlpha = active ? (int)(135 + 120 * (0.5 + 0.5 * Math.Sin(phase * 5.0))) : 255;
+            Color dotColor = done ? Color.FromArgb(74, 120, 82) : (active ? Color.FromArgb(dotAlpha, 184, 83, 27) : Color.FromArgb(176, 162, 142));
+
+            using (var path = CreateRoundedRectPath(rect, ph * 0.5f))
+            using (var bgBrush = new SolidBrush(bg))
+            using (var pen = new Pen(border, 1f))
+            {
+                g.FillPath(bgBrush, path);
+                g.DrawPath(pen, path);
+            }
+
+            float dotR = 3.2f * s;
+            using (var dotBrush = new SolidBrush(dotColor))
+            {
+                g.FillEllipse(dotBrush, rect.X + 10f * s - dotR, centerY - dotR, dotR * 2f, dotR * 2f);
+            }
+            using (var font = new Font("Microsoft YaHei UI", 8.25f, done || active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point))
+            using (var textBrush = new SolidBrush(ink))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+            {
+                g.DrawString(label, font, textBrush, new RectangleF(rect.X + 18f * s, rect.Y, rect.Width - 20f * s, rect.Height), sf);
+            }
+        }
+    }
+
+    // 纯 C# 原生 Edge WebView2 桌面壳（零 pythonnet、零 Python GIL、零网络拦截死锁、并行瞬开载入画布）
     sealed class NativeWebViewHost : Form
     {
         private readonly string _appUrl;
         private readonly string _rootDir;
+        private readonly Func<BackendBootResult> _backendStarter;
         private readonly WebView2 _webView;
+        private readonly SplashOverlayControl _splash;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private Task<BackendBootResult> _backendTask;
+        private System.Windows.Forms.Timer _revealFallbackTimer;
         private bool _initFailed;
         private bool _initialized;
+        private bool _backendDone;
+        private bool _webviewDone;
+        private bool _navStarted;
+        private bool _splashDismissed;
 
         private const string BridgeInitScript = @"(function(){
 if(window.__AUTOGRADE_NATIVE_BRIDGE__) return;
@@ -288,14 +539,15 @@ if(document.readyState === 'loading') document.addEventListener('DOMContentLoade
 else attachDrops();
 })();";
 
-        public NativeWebViewHost(string appUrl, string rootDir)
+        public NativeWebViewHost(string appUrl, string rootDir, Func<BackendBootResult> backendStarter)
         {
             _appUrl = appUrl;
             _rootDir = rootDir;
+            _backendStarter = backendStarter;
             _json.MaxJsonLength = 16 * 1024 * 1024;
 
             this.Text = Program.WindowTitle;
-            this.BackColor = Color.FromArgb(247, 243, 235);
+            this.BackColor = Color.FromArgb(245, 236, 220);
             this.StartPosition = FormStartPosition.CenterScreen;
 
             // 按当前屏幕 DPI 缩放逻辑尺寸 1440x900，并限幅在屏幕工作区 92%x90% 内（高分屏 150%/175% 下既清晰又饱满）
@@ -327,17 +579,103 @@ else attachDrops();
 
             _webView = new WebView2();
             _webView.Dock = DockStyle.Fill;
-            _webView.DefaultBackgroundColor = Color.FromArgb(255, 247, 243, 235);
+            _webView.DefaultBackgroundColor = Color.FromArgb(255, 245, 236, 220);
             this.Controls.Add(_webView);
+
+            _splash = new SplashOverlayControl(scale);
+            this.Controls.Add(_splash);
+            _splash.BringToFront();
 
             this.Shown += OnFormShown;
             this.FormClosed += OnFormClosed;
+        }
+
+        private void UpdateSplash(string text, bool hasError)
+        {
+            if (_splashDismissed || _splash == null || _splash.IsDisposed) return;
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(delegate { UpdateSplash(text, hasError); })); } catch { }
+                return;
+            }
+            _splash.SetProgress(text, _backendDone, _webviewDone, _navStarted, hasError);
+        }
+
+        private void DismissSplash()
+        {
+            if (_splashDismissed) return;
+            _splashDismissed = true;
+            try
+            {
+                if (_revealFallbackTimer != null)
+                {
+                    _revealFallbackTimer.Stop();
+                    _revealFallbackTimer.Dispose();
+                    _revealFallbackTimer = null;
+                }
+            }
+            catch { }
+            try
+            {
+                if (_splash != null && !_splash.IsDisposed)
+                {
+                    _splash.StopAnimation();
+                    _splash.Visible = false;
+                    this.Controls.Remove(_splash);
+                    _splash.Dispose();
+                }
+            }
+            catch { }
+            try
+            {
+                if (_webView != null && !_webView.IsDisposed)
+                {
+                    _webView.BringToFront();
+                    _webView.Focus();
+                }
+            }
+            catch { }
+        }
+
+        private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (_splashDismissed || !_navStarted) return;
+            // 给 Chromium 首帧合成约 80ms，确保暖纸背景已绘完再揭开载入画布，零白闪
+            var settle = new System.Windows.Forms.Timer();
+            settle.Interval = 80;
+            settle.Tick += delegate
+            {
+                try { settle.Stop(); settle.Dispose(); } catch { }
+                if (!this.IsDisposed) DismissSplash();
+            };
+            settle.Start();
         }
 
         private async void OnFormShown(object sender, EventArgs e)
         {
             if (_initialized) return;
             _initialized = true;
+
+            // 1. 后台线程与 WebView2 初始化严格并行：立即拉起/探活 8888 引擎，不阻塞窗口首帧动画
+            if (_backendStarter != null)
+            {
+                _backendTask = Task.Run(delegate
+                {
+                    BackendBootResult r = _backendStarter();
+                    if (r != null && r.Ok)
+                    {
+                        _backendDone = true;
+                        UpdateSplash(_webviewDone ? "正在载入工作台界面…" : "本地引擎就绪，正在初始化桌面视图…", false);
+                    }
+                    return r;
+                });
+            }
+            else
+            {
+                _backendDone = true;
+                _backendTask = Task.FromResult(new BackendBootResult { Ok = true });
+            }
+
             try
             {
                 string userDataDir = Path.Combine(
@@ -349,7 +687,9 @@ else attachDrops();
 
                 var opts = new CoreWebView2EnvironmentOptions("--disable-features=ElasticOverscroll");
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userDataDir, opts);
+                if (this.IsDisposed) return;
                 await _webView.EnsureCoreWebView2Async(env);
+                if (this.IsDisposed) return;
 
                 CoreWebView2 core = _webView.CoreWebView2;
                 core.Settings.AreDefaultScriptDialogsEnabled = true;
@@ -364,10 +704,42 @@ else attachDrops();
 
                 core.NewWindowRequested += OnNewWindowRequested;
                 core.WebMessageReceived += OnWebMessageReceived;
+                core.NavigationCompleted += OnNavigationCompleted;
 
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeInitScript);
+                if (this.IsDisposed) return;
+
+                _webviewDone = true;
+                UpdateSplash(_backendDone ? "正在载入工作台界面…" : "桌面视图就绪，正在等待本地引擎响应…", false);
+
+                BackendBootResult boot = await _backendTask;
+                if (this.IsDisposed) return;
+
+                if (boot == null || !boot.Ok)
+                {
+                    string errMsg = (boot != null && !string.IsNullOrEmpty(boot.ErrorMessage))
+                        ? boot.ErrorMessage
+                        : "工作台服务启动失败。";
+                    UpdateSplash(errMsg, true);
+                    MessageBox.Show(this, errMsg, Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    try { this.Close(); } catch { }
+                    return;
+                }
+
+                _backendDone = true;
+                _navStarted = true;
+                UpdateSplash("正在载入工作台界面…", false);
+
+                // 兜底计时器：防止极端网络/脚本异常导致载入层滞留
+                _revealFallbackTimer = new System.Windows.Forms.Timer();
+                _revealFallbackTimer.Interval = 3500;
+                _revealFallbackTimer.Tick += delegate
+                {
+                    if (!this.IsDisposed) DismissSplash();
+                };
+                _revealFallbackTimer.Start();
+
                 core.Navigate(_appUrl);
-                _webView.Focus();
             }
             catch
             {
@@ -378,6 +750,7 @@ else attachDrops();
 
         private void OnFormClosed(object sender, FormClosedEventArgs e)
         {
+            DismissSplash();
             try
             {
                 if (_webView != null && !_webView.IsDisposed)
@@ -629,9 +1002,9 @@ else attachDrops();
             }
         }
 
-        public static bool RunHost(string appUrl, string rootDir)
+        public static bool RunHost(string appUrl, string rootDir, Func<BackendBootResult> backendStarter)
         {
-            using (var form = new NativeWebViewHost(appUrl, rootDir))
+            using (var form = new NativeWebViewHost(appUrl, rootDir, backendStarter))
             {
                 Application.Run(form);
                 return !form._initFailed;
@@ -713,8 +1086,17 @@ else attachDrops();
             string python = FindPython(root);
             if (string.IsNullOrEmpty(python))
             {
-                if (IsServerHealthy())
+                if (IsPortListeningOrHealthy())
                 {
+                    if (PrepareWebView2Assemblies(root, null))
+                    {
+                        try
+                        {
+                            if (NativeWebViewHost.RunHost(AppUrl, root, null))
+                                return;
+                        }
+                        catch { }
+                    }
                     OpenAppWindow(AppUrl);
                     return;
                 }
@@ -729,59 +1111,104 @@ else attachDrops();
                 return;
             }
 
-            // 1. 若本地服务尚未运行，先在后台启动 8888 HTTP 守护服务（关闭窗口后服务可保留，局域网协作不断线）
-            if (!IsServerHealthy())
-            {
-                try
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = python,
-                        Arguments = "-B \"" + serveScript + "\" --port " + Port,
-                        WorkingDirectory = root,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        WindowStyle = ProcessWindowStyle.Hidden
-                    };
-                    Process.Start(psi);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show("启动本地工作台失败：\n" + ex.Message, WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                bool ready = false;
-                for (int i = 0; i < 40; i++)
-                {
-                    if (IsServerHealthy()) { ready = true; break; }
-                    Thread.Sleep(250);
-                }
-                if (!ready)
-                {
-                    MessageBox.Show(
-                        "工作台服务启动超时（端口 " + Port + " 未响应）。\n可在项目目录运行 `python apps\\workbench\\cli.py serve --open` 查看详细日志。",
-                        WindowTitle,
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning
-                    );
-                    return;
-                }
-            }
-
-            // 2. 优先使用纯 C# 原生 WebView2 桌面壳（零 pythonnet / 零 GIL 死锁 / 持久化本地存储 / 原生拖拽真路径）
+            // 1. 优先使用纯 C# 原生 WebView2 桌面壳：50ms 内先弹窗口展示暖宣纸载入动画，后台并行拉起 8888 引擎与 WebView2
             if (PrepareWebView2Assemblies(root, python))
             {
                 try
                 {
-                    if (NativeWebViewHost.RunHost(AppUrl, root))
+                    if (NativeWebViewHost.RunHost(AppUrl, root, delegate { return EnsureBackendReady(root, python, serveScript); }))
                         return;
                 }
                 catch { }
             }
 
-            // 3. 若当前电脑尚未安装 WebView2 SDK/Runtime，无缝降级为 Edge/Chrome --app 独立窗口
+            // 2. 若当前电脑尚未安装 WebView2 SDK/Runtime，先确保后端就绪再降级为 Edge/Chrome --app 独立窗口
+            BackendBootResult boot = EnsureBackendReady(root, python, serveScript);
+            if (boot == null || !boot.Ok)
+            {
+                MessageBox.Show(
+                    (boot != null && !string.IsNullOrEmpty(boot.ErrorMessage))
+                        ? boot.ErrorMessage
+                        : "工作台服务启动失败。",
+                    WindowTitle,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+                return;
+            }
             OpenAppWindow(AppUrl);
+        }
+
+        private static int CheckPortListening(int port)
+        {
+            try
+            {
+                IPEndPoint[] listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+                for (int i = 0; i < listeners.Length; i++)
+                {
+                    if (listeners[i].Port == port) return 1;
+                }
+                return 0;
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        private static bool IsPortListeningOrHealthy()
+        {
+            int state = CheckPortListening(Port);
+            if (state == 0) return false;
+            return IsServerHealthy(450);
+        }
+
+        private static BackendBootResult EnsureBackendReady(string root, string python, string serveScript)
+        {
+            // 先查系统 TCP 监听表（<2ms，彻底跳过冷启动时 Windows 对关闭端口长达 1~2s 的 SYN 重试等待）
+            if (IsPortListeningOrHealthy())
+            {
+                return new BackendBootResult { Ok = true };
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = python,
+                    Arguments = "-B \"" + serveScript + "\" --port " + Port,
+                    WorkingDirectory = root,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                return new BackendBootResult
+                {
+                    Ok = false,
+                    ErrorMessage = "启动本地工作台失败：\n" + ex.Message
+                };
+            }
+
+            // 80ms 快速短间隔探活：端口未绑定前仅查本地 TCP 监听表，绑定后立即发 HTTP /api/health 确认
+            for (int i = 0; i < 160; i++)
+            {
+                int listenState = CheckPortListening(Port);
+                if (listenState != 0 && IsServerHealthy(380))
+                {
+                    return new BackendBootResult { Ok = true };
+                }
+                Thread.Sleep(80);
+            }
+
+            return new BackendBootResult
+            {
+                Ok = false,
+                ErrorMessage = "工作台服务启动超时（端口 " + Port + " 未响应）。\n可在项目目录运行 `python apps\\workbench\\cli.py serve --open` 查看详细日志。"
+            };
         }
 
         private static bool PrepareWebView2Assemblies(string root, string pythonExe)
@@ -861,13 +1288,15 @@ else attachDrops();
             return null;
         }
 
-        private static bool IsServerHealthy()
+        private static bool IsServerHealthy(int timeoutMs)
         {
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(HealthUrl);
-                req.Timeout = 800;
-                req.ReadWriteTimeout = 800;
+                req.Proxy = null;
+                req.KeepAlive = false;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
                     return resp.StatusCode == HttpStatusCode.OK;

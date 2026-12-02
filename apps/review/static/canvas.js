@@ -28,7 +28,52 @@ function resizeCanvas() {
   draw();
 }
 
-// 实时监听画布容器尺寸变化（含左右栏 0.18s 展开/收起动画每一帧），彻底杜绝 canvas 像素宽高与 DOM 叠层错位
+function getSafeInsets() {
+  const sbL = $("sidebarLeft");
+  const sbR = $("sidebarRight");
+  const left = (sbL && !sbL.classList.contains("collapsed")) ? (sbL.offsetWidth || 204) : 0;
+  let right = 0;
+  if (sbR && !sbR.classList.contains("collapsed")) {
+    right = sbR.offsetWidth || (sbR.classList.contains("overview-open") ? Math.min(468, Math.round(window.innerWidth * 0.42)) : 316);
+  }
+  return { left, right };
+}
+
+function syncWorkspaceSafeInsets() {
+  const ins = getSafeInsets();
+  const ws = document.querySelector(".workspace");
+  if (ws) {
+    ws.style.setProperty("--safe-left", ins.left + "px");
+    ws.style.setProperty("--safe-right", ins.right + "px");
+  }
+  return ins;
+}
+
+function computeFitTransform() {
+  if (!state.img) return null;
+  const rect = syncHostMetrics();
+  const ins = syncWorkspaceSafeInsets();
+  const pad = 16;
+  const availW = Math.max(220, rect.width - ins.left - ins.right - pad * 2);
+  const availH = Math.max(180, rect.height - pad * 2);
+  const sw = availW / state.img.width;
+  const sh = availH / state.img.height;
+  const scale = Math.max(0.05, Math.min(sw, sh));
+  const paperW = state.img.width * scale;
+  const tx = ins.left + pad + Math.max(0, (availW - paperW) / 2);
+  const ty = (rect.height - state.img.height * scale) / 2;
+  return { scale, tx, ty };
+}
+
+let _camAnimRaf = 0;
+function cancelCameraAnim() {
+  if (_camAnimRaf) {
+    cancelAnimationFrame(_camAnimRaf);
+    _camAnimRaf = 0;
+  }
+}
+
+// 监听窗口级容器尺寸变化（侧栏已改为纯 GPU translateX 停靠，开关侧栏不再触发画布位图重建）
 if (typeof ResizeObserver !== "undefined") {
   let _lastHostW = 0, _lastHostH = 0;
   const _canvasHostRo = new ResizeObserver(() => {
@@ -38,6 +83,7 @@ if (typeof ResizeObserver !== "undefined") {
     if (rw !== _lastHostW || rh !== _lastHostH) {
       _lastHostW = rw;
       _lastHostH = rh;
+      syncWorkspaceSafeInsets();
       resizeCanvas();
     }
   });
@@ -45,18 +91,65 @@ if (typeof ResizeObserver !== "undefined") {
 }
 
 function fitCanvas() {
-  if (!state.img) return;
-  const rect = syncHostMetrics();
-  const pad = 16;
-  const availW = Math.max(220, rect.width - pad * 2);
-  const availH = Math.max(180, rect.height - pad * 2);
-  const sw = availW / state.img.width;
-  const sh = availH / state.img.height;
-  state.scale = Math.max(0.05, Math.min(sw, sh));
-  const paperW = state.img.width * state.scale;
-  state.tx = pad + Math.max(0, (availW - paperW) / 2);
-  state.ty = (rect.height - state.img.height * state.scale) / 2;
+  cancelCameraAnim();
+  const tf = computeFitTransform();
+  if (!tf) return;
+  state.scale = tf.scale;
+  state.tx = tf.tx;
+  state.ty = tf.ty;
   $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
+}
+
+/** 切模式/展开收起侧栏时，与侧栏 220ms GPU 滑移同步平滑过渡画布视角（零 Canvas 位图销毁重建、零 210ms 二次跳闪） */
+function animateCanvasToFit(durationMs = 220) {
+  cancelCameraAnim();
+  syncWorkspaceSafeInsets();
+  if (!state.img) {
+    draw();
+    return;
+  }
+  const reduceMotion = (typeof REV_IS_MIRROR !== "undefined" && REV_IS_MIRROR)
+    || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const target = computeFitTransform();
+  if (!target) {
+    draw();
+    return;
+  }
+  const s0 = state.scale, tx0 = state.tx, ty0 = state.ty;
+  const ds = target.scale - s0, dtx = target.tx - tx0, dty = target.ty - ty0;
+  if (reduceMotion || durationMs <= 0 || (Math.abs(ds) < 0.0004 && Math.abs(dtx) < 0.5 && Math.abs(dty) < 0.5)) {
+    state.scale = target.scale;
+    state.tx = target.tx;
+    state.ty = target.ty;
+    $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
+    draw();
+    return;
+  }
+
+  // 先刷新一次目标模式的静态叠层（看答案→调框清空卡片；调框→看答案一次性建好卡片），滑移过程仅做 GPU transform 跟随
+  if (typeof renderOverlays === "function") renderOverlays();
+  const startTs = performance.now();
+  const step = (now) => {
+    const rawT = Math.min(1, (now - startTs) / durationMs);
+    const ease = 1 - Math.pow(1 - rawT, 3);
+    state.scale = s0 + ds * ease;
+    state.tx = tx0 + dtx * ease;
+    state.ty = ty0 + dty * ease;
+    $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
+    drawCanvasOnly();
+    if (typeof syncOverlayPanTransform === "function") syncOverlayPanTransform();
+    if (rawT < 1) {
+      _camAnimRaf = requestAnimationFrame(step);
+    } else {
+      _camAnimRaf = 0;
+      state.scale = target.scale;
+      state.tx = target.tx;
+      state.ty = target.ty;
+      $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
+      draw();
+    }
+  };
+  _camAnimRaf = requestAnimationFrame(step);
 }
 
 function screenToImg(sx, sy) { return [(sx - state.tx) / state.scale, (sy - state.ty) / state.scale]; }

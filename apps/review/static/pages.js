@@ -71,7 +71,7 @@ async function loadAll() {
   });
   if (startIdx === undefined) startIdx = pickPool.find(i => !isPageDone(state.pages[i]));
   if (startIdx === undefined) startIdx = pickPool.length ? pickPool[0] : 0;
-  syncRightSidebarVisibility(true);
+  syncRightSidebarVisibility(false);
   await openPage(startIdx, true, true);
 }
 

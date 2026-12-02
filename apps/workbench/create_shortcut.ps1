@@ -6,6 +6,8 @@ $ToolDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent (Split-Path -Parent $ToolDir)
 $CsFile  = Join-Path $ToolDir "launcher.cs"
 $ExeFile = Join-Path $RootDir "自动改卷工作台.exe"
+$TmpExe  = Join-Path $RootDir "自动改卷工作台.exe.new"
+$OldExe  = Join-Path $RootDir "自动改卷工作台.exe.old"
 
 $csc = Get-ChildItem "C:\Windows\Microsoft.NET\Framework64\v4*\csc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
 if (-not $csc) {
@@ -30,11 +32,21 @@ $wvDir = $wvCandidates | Where-Object {
 if (-not $wvDir) {
     throw "未找到 Microsoft.Web.WebView2.*.dll（可先 pip install pywebview 或将 WebView2 DLL 放入 apps\workbench\webview2）"
 }
+if (Test-Path $TmpExe) { Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue }
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /utf8output `
     /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
     /r:"$wvDir\Microsoft.Web.WebView2.Core.dll" /r:"$wvDir\Microsoft.Web.WebView2.WinForms.dll" `
-    /out:$ExeFile $CsFile
+    /out:$TmpExe $CsFile
 if ($LASTEXITCODE -ne 0) { throw "编译 launcher.cs 失败" }
+
+try {
+    Move-Item -Path $TmpExe -Destination $ExeFile -Force -ErrorAction Stop
+} catch {
+    if (Test-Path $OldExe) { Remove-Item $OldExe -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $ExeFile) { Rename-Item -Path $ExeFile -NewName "自动改卷工作台.exe.old" -Force }
+    Move-Item -Path $TmpExe -Destination $ExeFile -Force
+    Write-Host "提示：检测到旧版启动器正在运行，已安全热替换为新版（旧文件将在下次启动自动清理）"
+}
 
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $LnkPath = Join-Path $Desktop "自动改卷工作台.lnk"

@@ -92,6 +92,7 @@ _FLAT_KEY_MAP: dict[str, tuple[str, str]] = {
     "filter_unmatched_m3": ("recognition", "filter_unmatched_m3"),
     # workbench
     "work_mode": ("workbench", "work_mode"),
+    "mode_transition": ("workbench", "mode_transition"),
     "training_db_dir": ("workbench", "training_db_dir"),
     "training_db_enabled": ("workbench", "training_db_enabled"),
     "dismissed_env_warnings": ("workbench", "dismissed_env_warnings"),
@@ -167,6 +168,7 @@ def default_config() -> dict[str, Any]:
         },
         "workbench": {
             "work_mode": "grading",
+            "mode_transition": "wave_flip",
             "training_db_dir": "",
             "training_db_enabled": True,
             "dismissed_env_warnings": {},
@@ -348,6 +350,8 @@ def _normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     wb = base["workbench"]
     wm = str(wb.get("work_mode") or "grading").strip().lower()
     wb["work_mode"] = wm if wm in ("grading", "iteration") else "grading"
+    mt = str(wb.get("mode_transition") or "wave_flip").strip().lower()
+    wb["mode_transition"] = mt if mt in ("wave_flip", "fade_flip") else "wave_flip"
     wb["training_db_dir"] = str(wb.get("training_db_dir") or "").strip()
     wb["training_db_enabled"] = bool(wb.get("training_db_enabled", True))
     if not isinstance(wb.get("dismissed_env_warnings"), dict):

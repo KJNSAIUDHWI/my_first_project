@@ -351,6 +351,7 @@ def handle_get(self, state, path: str, parsed) -> bool:
             "port": state.port,
             "subjects": core.DEFAULT_SUBJECTS,
             "work_mode": core.get_work_mode(state.batches_root),
+            "mode_transition": str(cfg_cur.get("mode_transition") or "wave_flip"),
             "training_db": core.get_training_db_status(state.root, state.batches_root) if self._is_host() else None,
             "schema_summary": exam_schema_mod.summarize_schema(active_schema),
             "last_memory_plan": state.last_memory_plan if self._is_host() else None,

@@ -29,6 +29,7 @@
   },
   "workbench": {
     "work_mode": "grading",
+    "mode_transition": "wave_flip",
     "training_db_dir": "",
     "training_db_enabled": true,
     "dismissed_env_warnings": {},

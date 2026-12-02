@@ -99,8 +99,10 @@ function syncRightSidebarVisibility(triggerResize = true) {
   const shouldOpen = state.mode === "edit" || isOverview;
   sb.classList.toggle("overview-open", isOverview);
   sb.classList.toggle("collapsed", !shouldOpen);
+  if (typeof syncWorkspaceSafeInsets === "function") syncWorkspaceSafeInsets();
   if (triggerResize) {
-    setTimeout(() => { resizeCanvas(); fitCanvas(); draw(); }, 210);
+    if (typeof animateCanvasToFit === "function") animateCanvasToFit(220);
+    else { fitCanvas(); draw(); }
   }
 }
 
@@ -440,7 +442,8 @@ function renderRightPanel() {
         $("btnFillDisplayMode").click();
       } else {
         $("sidebarRight").classList.add("collapsed");
-        setTimeout(() => { resizeCanvas(); fitCanvas(); draw(); }, 210);
+        if (typeof animateCanvasToFit === "function") animateCanvasToFit(220);
+        else { fitCanvas(); draw(); }
       }
     };
   }

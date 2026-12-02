@@ -53,8 +53,21 @@ function highlightElement(id, durationMs = 2600) {
   el._st = setTimeout(() => el.classList.remove('spotlight'), durationMs);
 }
 
-let ACTIVE_VT = null;
-function isTransitionActive() { return Boolean(ACTIVE_VT); }
+let _activeBgSlot = 0;
+let _currentBgTheme = '';
+let _activeBgAnim = null;
+let _bgFadeTimer = 0;
+let _activeStepAnimOut = null;
+let _activeStepAnimIn = null;
+let _activeStepSeq = 0;
+let _activeModeFlipAnim = null;
+let _modeFlipBusy = false;
+let _modeFlipSeq = 0;
+let _svgLayoutRaf = 0;
+
+function isTransitionActive() {
+  return Boolean(_modeFlipBusy || _activeModeFlipAnim || _activeStepAnimOut || _activeStepAnimIn);
+}
 
 function clickOriginFromEvent(ev, fallbackEl = null) {
   if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY) && (ev.clientX !== 0 || ev.clientY !== 0)) {
@@ -79,81 +92,24 @@ function playFallbackWave(tone, originPt) {
   void wave.offsetWidth;
   wave.classList.add('play');
   clearTimeout(wave._wt);
-  wave._wt = setTimeout(() => wave.classList.remove('play'), 560);
-}
-
-/**
- * 高帧率圆形水波揭屏引擎（供模式切换与步骤切换共用）：
- * - 不使用 html * 全树 transition 锁死，零全树样式重算卡顿
- * - 舒展缓动曲线让水波弧线肉眼清晰扫过整屏，同时通过 onReady 协同触发胶囊滑块与双翼步骤条
- * - 连续快速点击自动安全中断上一次动画（skipTransition），绝不排队掉帧
- * - 返回完成 Promise，便于提示横幅在动画落定后再轻柔弹出
- */
-function runCircularTransition({
-  originPt = null,
-  durationMs = 620,
-  easing = 'cubic-bezier(0.22, 0.82, 0.36, 1)',
-  waveTone = 'warm',
-  mutateDOM,
-  onReady = null,
-  onFinish = null,
-  fallbackAfter = null,
-}) {
-  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduceMotion || IS_MIRROR_MODE || typeof mutateDOM !== 'function') {
-    if (typeof mutateDOM === 'function') mutateDOM();
-    if (typeof onFinish === 'function') onFinish();
-    return Promise.resolve();
-  }
-  const wx = Number.isFinite(originPt?.x) ? originPt.x : window.innerWidth * 0.5;
-  const wy = Number.isFinite(originPt?.y) ? originPt.y : 56;
-
-  if (typeof document.startViewTransition === 'function') {
-    if (ACTIVE_VT) {
-      try { ACTIVE_VT.skipTransition(); } catch (_) {}
-      ACTIVE_VT = null;
-    }
-    const maxR = Math.hypot(Math.max(wx, window.innerWidth - wx), Math.max(wy, window.innerHeight - wy));
-    let vt;
-    try {
-      vt = document.startViewTransition(() => {
-        mutateDOM();
-      });
-    } catch (_) {
-      mutateDOM();
-      if (typeof onFinish === 'function') onFinish();
-      return Promise.resolve();
-    }
-    ACTIVE_VT = vt;
-    vt.ready.then(() => {
-      if (ACTIVE_VT !== vt) return;
-      document.documentElement.animate(
-        { clipPath: [`circle(24px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`, `circle(${maxR.toFixed(0)}px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`] },
-        { duration: durationMs, easing, pseudoElement: '::view-transition-new(root)' }
-      );
-      if (typeof onReady === 'function') onReady();
-    }).catch(() => {});
-    return vt.finished.catch(() => {}).finally(() => {
-      if (ACTIVE_VT === vt) {
-        ACTIVE_VT = null;
-        if (typeof onFinish === 'function') onFinish();
-      }
-    });
-  }
-
-  mutateDOM();
-  if (typeof fallbackAfter === 'function') fallbackAfter();
-  playFallbackWave(waveTone, { x: wx, y: wy });
-  if (typeof onFinish === 'function') onFinish();
-  return Promise.resolve();
+  wave._wt = setTimeout(() => wave.classList.remove('play'), 620);
 }
 
 const VIEW_ORDER = { check: 0, ingest: 1, overview: 2, train: 3 };
 const VIEW_EL_MAP = { check: 'viewCheck', ingest: 'viewIngest', overview: 'viewOverview', train: 'viewTrain' };
-let _activeBgSlot = 0;
-let _currentBgTheme = '';
-let _activeViewAnim = null;
-let _svgLayoutRaf = 0;
+
+function _resetBgWaveClasses(layerA, layerB) {
+  if (_activeBgAnim) {
+    try { _activeBgAnim.cancel(); } catch (_) {}
+    _activeBgAnim = null;
+  }
+  [layerA, layerB].forEach(el => {
+    if (!el) return;
+    el.classList.remove('bg-wave-in');
+    el.style.clipPath = '';
+    el.style.zIndex = '';
+  });
+}
 
 function syncBackgroundTheme(mode, view, opts = null) {
   const stage = $('bgStage');
@@ -163,10 +119,15 @@ function syncBackgroundTheme(mode, view, opts = null) {
   const m = mode === 'iteration' ? 'iteration' : 'grading';
   const v = VIEW_EL_MAP[view] ? view : 'overview';
   const theme = `${m}:${v}`;
-  if (theme === _currentBgTheme) return;
+  const forceWave = Boolean(opts && opts.waveOrigin);
+  if (theme === _currentBgTheme && !forceWave) return;
   const instant = Boolean(opts && opts.instant) || IS_MIRROR_MODE
     || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   _currentBgTheme = theme;
+  clearTimeout(_bgFadeTimer);
+  _resetBgWaveClasses(layerA, layerB);
+  stage.classList.remove('mode-fade');
+
   const curEl = _activeBgSlot === 0 ? layerA : layerB;
   const nextEl = _activeBgSlot === 0 ? layerB : layerA;
   if (instant) {
@@ -177,7 +138,59 @@ function syncBackgroundTheme(mode, view, opts = null) {
     requestAnimationFrame(() => stage.classList.remove('instant'));
     return;
   }
+
+  // 方案 A（wave_flip）：水波仅在底层 .bg-stage 径向荡开换色，严格与前景 3D 翻牌分层互不截断
+  if (forceWave && typeof nextEl.animate === 'function') {
+    const pt = opts.waveOrigin;
+    const wx = Number.isFinite(pt?.x) ? pt.x : window.innerWidth * 0.5;
+    const wy = Number.isFinite(pt?.y) ? pt.y : 56;
+    const maxR = Math.hypot(Math.max(wx, window.innerWidth - wx), Math.max(wy, window.innerHeight - wy));
+    stage.classList.remove('instant');
+    curEl.classList.add('is-visible');
+    curEl.style.zIndex = '1';
+    nextEl.dataset.theme = theme;
+    nextEl.classList.remove('is-visible');
+    nextEl.classList.add('bg-wave-in');
+    nextEl.style.zIndex = '2';
+    const anim = nextEl.animate(
+      {
+        clipPath: [
+          `circle(14px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`,
+          `circle(${maxR.toFixed(0)}px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`,
+        ],
+      },
+      {
+        duration: Number(opts.durationMs) || 520,
+        easing: 'cubic-bezier(0.22, 0.82, 0.36, 1)',
+        fill: 'forwards',
+      }
+    );
+    _activeBgAnim = anim;
+    _activeBgSlot = _activeBgSlot === 0 ? 1 : 0;
+    const finalize = () => {
+      if (_activeBgAnim !== anim) return;
+      _activeBgAnim = null;
+      stage.classList.add('instant');
+      nextEl.classList.add('is-visible');
+      nextEl.classList.remove('bg-wave-in');
+      nextEl.style.clipPath = '';
+      nextEl.style.zIndex = '';
+      curEl.classList.remove('is-visible');
+      curEl.style.zIndex = '';
+      try { anim.cancel(); } catch (_) {}
+      requestAnimationFrame(() => stage.classList.remove('instant'));
+    };
+    anim.onfinish = finalize;
+    anim.oncancel = () => { if (_activeBgAnim === anim) _activeBgAnim = null; };
+    return;
+  }
+
+  // 方案 B（fade_flip）或步骤切换：双缓冲纯 GPU opacity 丝滑色温渐变
   stage.classList.remove('instant');
+  if (opts && opts.modeFade) {
+    stage.classList.add('mode-fade');
+    _bgFadeTimer = setTimeout(() => stage.classList.remove('mode-fade'), 520);
+  }
   nextEl.dataset.theme = theme;
   nextEl.classList.add('is-visible');
   curEl.classList.remove('is-visible');
@@ -193,14 +206,147 @@ function scheduleViewSvgLayout(view) {
   });
 }
 
-function applyViewDOM(view, opts = null) {
-  const prevView = CURRENT_VIEW;
-  CURRENT_VIEW = view;
-  document.body.dataset.view = view;
-  $('viewCheck').classList.toggle('hidden', view !== 'check');
-  $('viewIngest').classList.toggle('hidden', view !== 'ingest');
-  $('viewOverview').classList.toggle('hidden', view !== 'overview');
-  $('viewTrain').classList.toggle('hidden', view !== 'train');
+function cancelActiveViewTransition() {
+  _activeStepSeq += 1;
+  if (_activeStepAnimOut) {
+    try { _activeStepAnimOut.cancel(); } catch (_) {}
+    _activeStepAnimOut = null;
+  }
+  if (_activeStepAnimIn) {
+    try { _activeStepAnimIn.cancel(); } catch (_) {}
+    _activeStepAnimIn = null;
+  }
+  Object.entries(VIEW_EL_MAP).forEach(([v, id]) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.remove('is-leaving', 'is-entering');
+    el.style.transformOrigin = '';
+    el.classList.toggle('hidden', v !== CURRENT_VIEW);
+  });
+  const stage = $('viewStage');
+  if (stage) stage.style.minHeight = '';
+}
+
+function cancelActiveModeFlip() {
+  _modeFlipSeq += 1;
+  _modeFlipBusy = false;
+  if (_activeModeFlipAnim) {
+    try { _activeModeFlipAnim.cancel(); } catch (_) {}
+    _activeModeFlipAnim = null;
+  }
+  Object.values(VIEW_EL_MAP).forEach(id => {
+    const el = $(id);
+    if (el) el.style.transformOrigin = '';
+  });
+  const stage = $('viewStage');
+  if (stage) stage.style.minHeight = '';
+}
+
+/**
+ * 前景主内容卡片 3D 双面翻牌引擎（供「水波翻牌」与「渐变翻牌」共用）：
+ * - 前半程 0° → ±84° 收至纸面侧缘（绝不出现反向镜像文字）
+ * - 中点静默切换主题色/视图 DOM
+ * - 后半程 ∓84° → 0° 舒展落位，全程纯 GPU transform/opacity 合成零抖动
+ * - 连续快速点击自动递增序号安全中断，绝不残留半翻或隐藏状态
+ */
+function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = null }) {
+  cancelActiveViewTransition();
+  cancelActiveModeFlip();
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const oldEl = $(VIEW_EL_MAP[CURRENT_VIEW]);
+  if (reduceMotion || IS_MIRROR_MODE || !oldEl || typeof oldEl.animate !== 'function') {
+    if (typeof mutateDOM === 'function') mutateDOM();
+    if (typeof onHalfway === 'function') onHalfway();
+    if (typeof onFinish === 'function') onFinish();
+    return Promise.resolve();
+  }
+
+  const seq = ++_modeFlipSeq;
+  _modeFlipBusy = true;
+  const stage = $('viewStage');
+  const oldH = oldEl.offsetHeight || 0;
+  if (stage && oldH > 0) stage.style.minHeight = oldH + 'px';
+  const sign = dir >= 0 ? 1 : -1;
+
+  return new Promise(resolve => {
+    oldEl.style.transformOrigin = '50% 42%';
+    const half1 = oldEl.animate(
+      [
+        { opacity: 1, transform: 'rotateY(0deg) scale(1)' },
+        { opacity: 0.68, transform: `rotateY(${sign * 84}deg) scale(0.962)` },
+      ],
+      {
+        duration: 195,
+        easing: 'cubic-bezier(0.42, 0, 0.82, 0.52)',
+        fill: 'forwards',
+      }
+    );
+    _activeModeFlipAnim = half1;
+
+    const cleanupAndResolve = () => {
+      if (_modeFlipSeq === seq) {
+        _activeModeFlipAnim = null;
+        _modeFlipBusy = false;
+        if (stage) stage.style.minHeight = '';
+        Object.values(VIEW_EL_MAP).forEach(id => {
+          const el = $(id);
+          if (el) el.style.transformOrigin = '';
+        });
+      }
+      resolve();
+    };
+
+    half1.oncancel = cleanupAndResolve;
+    half1.onfinish = () => {
+      if (_modeFlipSeq !== seq) {
+        try { half1.cancel(); } catch (_) {}
+        resolve();
+        return;
+      }
+      try { half1.cancel(); } catch (_) {}
+      oldEl.style.transformOrigin = '';
+      if (typeof mutateDOM === 'function') mutateDOM();
+      if (typeof onHalfway === 'function') onHalfway();
+
+      const newEl = $(VIEW_EL_MAP[CURRENT_VIEW]);
+      if (!newEl || typeof newEl.animate !== 'function') {
+        if (typeof onFinish === 'function') onFinish();
+        cleanupAndResolve();
+        return;
+      }
+      if (stage) {
+        const nextH = newEl.offsetHeight || 0;
+        stage.style.minHeight = Math.max(oldH, nextH) + 'px';
+      }
+      newEl.style.transformOrigin = '50% 42%';
+      const half2 = newEl.animate(
+        [
+          { opacity: 0.68, transform: `rotateY(${-sign * 84}deg) scale(0.962)` },
+          { opacity: 1, transform: 'rotateY(0deg) scale(1)' },
+        ],
+        {
+          duration: 265,
+          easing: 'cubic-bezier(0.18, 0.88, 0.28, 1)',
+          fill: 'none',
+        }
+      );
+      _activeModeFlipAnim = half2;
+      half2.oncancel = cleanupAndResolve;
+      half2.onfinish = () => {
+        if (_modeFlipSeq === seq) {
+          newEl.style.transformOrigin = '';
+          _activeModeFlipAnim = null;
+          _modeFlipBusy = false;
+          if (stage) stage.style.minHeight = '';
+          if (typeof onFinish === 'function') onFinish();
+        }
+        resolve();
+      };
+    };
+  });
+}
+
+function _syncStepperTabsUI(view) {
   if ($('btnBackFromCheck')) {
     $('btnBackFromCheck').classList.toggle('hidden', !(view === 'check' && WORK_MODE === 'grading'));
   }
@@ -213,8 +359,23 @@ function applyViewDOM(view, opts = null) {
     btn.classList.toggle('active', isActive);
     btn.classList.toggle('is-passed', !isActive && !isWingHidden && idx < curIdx);
   });
-  const instantBg = Boolean(opts && opts.instantBg) || prevView === view;
-  syncBackgroundTheme(typeof WORK_MODE === 'string' ? WORK_MODE : 'grading', view, { instant: instantBg });
+}
+
+function applyViewDOM(view, opts = null) {
+  const prevView = CURRENT_VIEW;
+  CURRENT_VIEW = view;
+  document.body.dataset.view = view;
+  Object.entries(VIEW_EL_MAP).forEach(([v, id]) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.remove('is-leaving', 'is-entering');
+    el.classList.toggle('hidden', v !== view);
+  });
+  _syncStepperTabsUI(view);
+  if (!(opts && opts.skipBg)) {
+    const instantBg = Boolean(opts && opts.instantBg) || prevView === view;
+    syncBackgroundTheme(typeof WORK_MODE === 'string' ? WORK_MODE : 'grading', view, { instant: instantBg });
+  }
   if (opts && opts.syncSvg) {
     if (view === 'check' && typeof drawEnvArchConnectors === 'function') drawEnvArchConnectors(false);
     if (view === 'overview' && !ARCH_COLLAPSED && typeof PipeFlow !== 'undefined') PipeFlow.relayout();
@@ -223,44 +384,101 @@ function applyViewDOM(view, opts = null) {
   }
 }
 
-function playAppleStepSlide(view, dir) {
-  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduceMotion || IS_MIRROR_MODE) return;
-  const el = $(VIEW_EL_MAP[view]);
-  if (!el || typeof el.animate !== 'function') return;
-  if (_activeViewAnim) {
-    try { _activeViewAnim.cancel(); } catch (_) {}
-    _activeViewAnim = null;
+/**
+ * 模式内步骤切换：双卡片同步过渡 + 轻度 3D 翻书页斜角（约 9° 透视微偏转），
+ * 旧页按方向轻翻退场、新页同步承接落位，方向感清晰不眼晕。
+ */
+function playPageTurnTransition(prevView, nextView, dir) {
+  const prevEl = $(VIEW_EL_MAP[prevView]);
+  const nextEl = $(VIEW_EL_MAP[nextView]);
+  if (!prevEl || !nextEl || prevEl === nextEl || typeof nextEl.animate !== 'function') {
+    applyViewDOM(nextView, { instantBg: false, syncSvg: false });
+    return;
   }
-  const dx = dir >= 0 ? 26 : -26;
-  const anim = el.animate(
-    [
-      { opacity: 0.16, transform: `translate3d(${dx}px, 0, 0)` },
-      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
-    ],
-    {
-      duration: 240,
-      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-      fill: 'none',
+
+  const seq = ++_activeStepSeq;
+  const stage = $('viewStage');
+  const prevH = prevEl.offsetHeight || 0;
+
+  CURRENT_VIEW = nextView;
+  document.body.dataset.view = nextView;
+  _syncStepperTabsUI(nextView);
+  syncBackgroundTheme(typeof WORK_MODE === 'string' ? WORK_MODE : 'grading', nextView, { instant: false });
+
+  Object.entries(VIEW_EL_MAP).forEach(([v, id]) => {
+    const el = $(id);
+    if (!el) return;
+    if (v === prevView) {
+      el.classList.remove('hidden', 'is-entering');
+      el.classList.add('is-leaving');
+    } else if (v === nextView) {
+      el.classList.remove('hidden', 'is-leaving');
+      el.classList.add('is-entering');
+    } else {
+      el.classList.remove('is-leaving', 'is-entering');
+      el.classList.add('hidden');
     }
+  });
+
+  const nextH = nextEl.offsetHeight || 0;
+  if (stage) stage.style.minHeight = Math.max(prevH, nextH) + 'px';
+
+  const sign = dir >= 0 ? 1 : -1;
+  prevEl.style.transformOrigin = sign > 0 ? 'left center' : 'right center';
+  nextEl.style.transformOrigin = sign > 0 ? 'right center' : 'left center';
+
+  const timing = { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' };
+  const animOut = prevEl.animate(
+    [
+      { opacity: 1, transform: 'translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
+      { opacity: 0, transform: `translate3d(${-sign * 42}px, 0, -24px) rotateY(${-sign * 9}deg) scale(0.982)` },
+    ],
+    { ...timing, fill: 'forwards' }
   );
-  _activeViewAnim = anim;
-  anim.onfinish = () => { if (_activeViewAnim === anim) _activeViewAnim = null; };
-  anim.oncancel = () => { if (_activeViewAnim === anim) _activeViewAnim = null; };
+  const animIn = nextEl.animate(
+    [
+      { opacity: 0, transform: `translate3d(${sign * 46}px, 0, -24px) rotateY(${sign * 9.5}deg) scale(0.985)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
+    ],
+    timing
+  );
+
+  _activeStepAnimOut = animOut;
+  _activeStepAnimIn = animIn;
+
+  const finish = () => {
+    if (_activeStepSeq !== seq) return;
+    _activeStepAnimOut = null;
+    _activeStepAnimIn = null;
+    try { animOut.cancel(); } catch (_) {}
+    prevEl.classList.remove('is-leaving');
+    prevEl.classList.add('hidden');
+    prevEl.style.transformOrigin = '';
+    nextEl.classList.remove('is-entering');
+    nextEl.style.transformOrigin = '';
+    if (stage) stage.style.minHeight = '';
+    scheduleViewSvgLayout(nextView);
+  };
+  animIn.onfinish = finish;
+  animIn.oncancel = () => { if (_activeStepAnimIn === animIn) _activeStepAnimIn = null; };
+  animOut.oncancel = () => { if (_activeStepAnimOut === animOut) _activeStepAnimOut = null; };
 }
 
 function setView(view, opts = null) {
   if (!OVERVIEW?.is_host && view !== 'overview') view = 'overview';
+  cancelActiveViewTransition();
   const prevView = CURRENT_VIEW;
   const changed = view !== prevView;
-  const animate = Boolean(opts && opts.animate && changed);
-  applyViewDOM(view, {
-    instantBg: !animate,
-    syncSvg: false,
-  });
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animate = Boolean(opts && opts.animate && changed && !reduceMotion && !IS_MIRROR_MODE);
   if (animate) {
     const dir = (VIEW_ORDER[view] ?? 1) >= (VIEW_ORDER[prevView] ?? 1) ? 1 : -1;
-    playAppleStepSlide(view, dir);
+    playPageTurnTransition(prevView, view, dir);
+  } else {
+    applyViewDOM(view, {
+      instantBg: !changed || reduceMotion || IS_MIRROR_MODE,
+      syncSvg: false,
+    });
   }
   scheduleReportUiState();
 }

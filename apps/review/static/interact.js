@@ -4,6 +4,7 @@ let spaceDown = false;
 host.addEventListener("wheel", (ev) => {
   ev.preventDefault();
   if (!state.img) return;
+  if (typeof cancelCameraAnim === "function") cancelCameraAnim();
   const rect = getHostMetrics();
   const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
   const factor = ev.deltaY < 0 ? 1.14 : 1 / 1.14;
@@ -18,6 +19,7 @@ host.addEventListener("wheel", (ev) => {
 
 host.addEventListener("mousedown", (ev) => {
   if (typeof hideRevHoverTip === "function") hideRevHoverTip();
+  if (typeof cancelCameraAnim === "function") cancelCameraAnim();
   if (!state.img) return;
   const rect = syncHostMetrics();
   const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
@@ -152,6 +154,17 @@ let _hoverMoveRaf = 0;
 let _lastMoveEv = null;
 function processHoverMove(ev) {
   if (!state.img || state.drag) return;
+  const overDockOrChrome = ev.target && ev.target.closest && ev.target.closest("#sidebarLeft, #sidebarRight, .topbar, .canvas-float-bar");
+  if (overDockOrChrome) {
+    if (state.hoverBoxIdx !== -1) {
+      state.hoverBoxIdx = -1;
+      scheduleFxOnly();
+    }
+    if (state.mode === "view" && !getLockedFillItemId() && state.hoverItemId && state.hoverSource === "canvas" && !state.hoverInPopover) {
+      scheduleHoverClear();
+    }
+    return;
+  }
   const rect = getHostMetrics();
   const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
   const [ix, iy] = screenToImg(sx, sy);

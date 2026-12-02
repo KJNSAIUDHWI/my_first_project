@@ -45,7 +45,16 @@ function renderOverview(data) {
     ? (workMode === 'grading' ? '改试卷模式 · 暖色轻量批改' : '模型迭代模式 · 冷色训练调优')
     : `已连主机 ${window.location.host}`;
 
+  if ($('workModeWrap')) $('workModeWrap').classList.toggle('hidden', !isHost);
   $('workModePill').classList.toggle('hidden', !isHost);
+  if ($('btnModeFx')) $('btnModeFx').classList.toggle('hidden', !isHost);
+  if (isHost && typeof setModeTransitionScheme === 'function') {
+    const serverFx = data.mode_transition || data.config?.mode_transition;
+    const fxLocked = typeof MODE_FX_LOCK_UNTIL === 'number' && Date.now() < MODE_FX_LOCK_UNTIL;
+    if (serverFx && !fxLocked && !(typeof isTransitionActive === 'function' && isTransitionActive())) {
+      setModeTransitionScheme(serverFx, { pop: false });
+    }
+  }
   if (!(typeof isTransitionActive === 'function' && isTransitionActive())) {
     applyWorkModeUI(workMode, false);
   }
