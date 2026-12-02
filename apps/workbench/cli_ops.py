@@ -139,6 +139,7 @@ def cmd_capabilities(args, t0: float) -> int:
             {"name": "capture", "safety": "read_only", "args": ["--target workbench|review", "--mode auto|ui|canvas", "--page", "--item", "--view", "--work-mode", "--dialog", "--expand-arch", "--full-page", "--selector", "--crop", "--with-elements", "--som", "--json"], "desc": "后台离屏无遮挡截图并导出交互元素清单（支持只读视图/模式/弹窗覆盖）"},
             {"name": "ui", "safety": "mutating", "args": ["state|focus|navigate|click", "--target workbench|review", "--selector", "--page", "--item", "--view", "--json"], "desc": "查询前台 UI 焦点或向浏览器投送高亮焦点/跳转指令"},
             {"name": "review", "safety": "mutating", "args": ["status|page|set-text|set-choice|delete-box|re-ocr|confirm|nav", "--review-url", "--json"], "desc": "8904 审阅页同构 CRUD 操作（页级锁防竞争冒险并实时推给前端）"},
+            {"name": "train", "safety": "long_task", "args": ["plan|start", "--task m1|m2|m3|m4|choice", "--train-mode finetune|coco_retrain", "--epochs", "--lr", "--freeze", "--patience", "--replay-ratio", "--new-sample-repeat", "--detach", "--json"], "desc": "预览或启动模型双模训练（默认防遗忘微调 + 可选 COCO 全量重训）"},
             {"name": "update", "safety": "mutating", "args": ["check|apply", "--no-fetch", "--stash", "--json"], "desc": "检查并一键获取 GitHub 最新版本（Git 快进 / ZIP 安全增量双通道，保护本地数据）"},
         ],
         "agents": agent_providers.detect_all_agents(core.load_config(), deep=False),
@@ -511,6 +512,118 @@ def cmd_prelabel(args, t0: float) -> int:
         data=res, error="" if ok else str(res.get("error") or ""), t0=t0,
         text_lines=[str(res.get("message") or res.get("error") or "")],
     )
+
+
+def cmd_train(args, t0: float) -> int:
+    from apps.workbench import train_bridge  # noqa: E402
+
+    hub = _hub_url(args)
+    action = str(getattr(args, "action", "plan") or "plan").lower()
+    payload = {
+        "task": args.task,
+        "train_mode": getattr(args, "train_mode", "finetune") or "finetune",
+        "purpose": getattr(args, "purpose", None),
+        "epochs": getattr(args, "epochs", None),
+        "imgsz": getattr(args, "imgsz", None),
+        "batch": getattr(args, "batch", None),
+        "device": getattr(args, "device", None),
+        "lr": getattr(args, "lr", None),
+        "freeze": getattr(args, "freeze", None),
+        "patience": getattr(args, "patience", None),
+        "scale": getattr(args, "scale", None),
+        "translate": getattr(args, "translate", None),
+        "degrees": getattr(args, "degrees", None),
+        "fliplr": getattr(args, "fliplr", None),
+        "replay_enabled": (False if getattr(args, "no_replay", False) else None),
+        "replay_ratio": getattr(args, "replay_ratio", None),
+        "replay_max_old": getattr(args, "replay_max_old", None),
+        "new_sample_repeat": getattr(args, "new_sample_repeat", None),
+        "skip_dual_eval": bool(getattr(args, "skip_dual_eval", False)),
+    }
+    clean_payload = {k: v for k, v in payload.items() if v is not None}
+
+    if action == "plan":
+        if _hub_alive(hub):
+            ok_h, _, res = _hub_request(hub, "POST", "/api/train/strategy-preview", clean_payload, timeout=min(15.0, args.timeout))
+            if ok_h and isinstance(res, dict) and "strategy" in res:
+                strat = res["strategy"]
+                lines = [
+                    f"训练策略预估 ({args.task.upper()})：{strat.get('summary', '')}",
+                    f"  请求模式：{strat.get('requested_train_mode')} -> 生效模式：{strat.get('effective_train_mode')} ({strat.get('regime')})",
+                ]
+                return _emit_output(args, command="train.plan", ok=True, exit_code=0, data=res, t0=t0, text_lines=lines)
+        try:
+            res = train_bridge.plan_training_preview(
+                args.task,
+                root=ROOT,
+                train_mode=clean_payload.get("train_mode", "finetune"),
+                epochs=payload["epochs"],
+                lr=payload["lr"],
+                freeze=payload["freeze"],
+                patience=payload["patience"],
+                scale=payload["scale"],
+                translate=payload["translate"],
+                degrees=payload["degrees"],
+                fliplr=payload["fliplr"],
+                replay_enabled=payload["replay_enabled"],
+                replay_ratio=payload["replay_ratio"],
+                replay_max_old=payload["replay_max_old"],
+                new_sample_repeat=payload["new_sample_repeat"],
+                device=payload["device"],
+                batch=payload["batch"],
+                imgsz=payload["imgsz"],
+            )
+            strat = res["strategy"]
+            lines = [
+                f"训练策略预估 ({args.task.upper()})：{strat.get('summary', '')}",
+                f"  请求模式：{strat.get('requested_train_mode')} -> 生效模式：{strat.get('effective_train_mode')} ({strat.get('regime')})",
+            ]
+            return _emit_output(args, command="train.plan", ok=True, exit_code=0, data=res, t0=t0, text_lines=lines)
+        except Exception as exc:
+            return _emit_output(args, command="train.plan", ok=False, exit_code=1, data={}, error=str(exc), t0=t0)
+
+    if getattr(args, "detach", False) or _hub_alive(hub):
+        ok_h, _, res = _hub_request(hub, "POST", "/api/train/start", clean_payload, timeout=max(15.0, args.timeout))
+        if ok_h and res.get("ok"):
+            return _emit_output(
+                args, command="train.start", ok=True, exit_code=0,
+                data={**res, "via_hub": True, "detached": True}, t0=t0,
+                text_lines=[f"已通过工作台启动 {args.task.upper()} 训练：{res.get('run')}（{res.get('effective_train_mode')} / {res.get('regime')}）"],
+            )
+        if getattr(args, "detach", False):
+            err = res.get("error") or f"工作台 Hub 未运行或启动训练失败（{hub}）"
+            return _emit_output(args, command="train.start", ok=False, exit_code=1, data=res, error=str(err), t0=t0)
+
+    try:
+        res = train_bridge.run_supervised_training(
+            task=args.task,
+            purpose=payload["purpose"] or ("COCO全量重训" if clean_payload.get("train_mode") == "coco_retrain" else "工作台微调"),
+            epochs=payload["epochs"],
+            imgsz=payload["imgsz"],
+            batch=payload["batch"],
+            device=payload["device"],
+            lr=payload["lr"],
+            train_mode=clean_payload.get("train_mode", "finetune"),
+            freeze=payload["freeze"],
+            patience=payload["patience"],
+            scale=payload["scale"],
+            translate=payload["translate"],
+            degrees=payload["degrees"],
+            fliplr=payload["fliplr"],
+            replay_enabled=payload["replay_enabled"],
+            replay_ratio=payload["replay_ratio"],
+            replay_max_old=payload["replay_max_old"],
+            new_sample_repeat=payload["new_sample_repeat"],
+            skip_dual_eval=payload["skip_dual_eval"],
+        )
+        ok = bool(res.get("result", {}).get("success"))
+        return _emit_output(
+            args, command="train.start", ok=ok, exit_code=0 if ok else 1,
+            data={**res, "via_hub": False}, error="" if ok else str(res.get("result", {}).get("error") or "训练失败"),
+            t0=t0, text_lines=[f"训练完成：{res.get('run')} (success={ok})"],
+        )
+    except Exception as exc:
+        return _emit_output(args, command="train.start", ok=False, exit_code=1, data={}, error=str(exc), t0=t0)
 
 
 def cmd_update(args, t0: float) -> int:

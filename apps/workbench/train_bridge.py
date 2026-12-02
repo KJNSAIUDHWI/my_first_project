@@ -29,11 +29,33 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image  # noqa: E402
 from engine import model_registry  # noqa: E402
-from engine.paths import DATA, MODELS, TRAIN  # noqa: E402
+from engine.paths import DATA, MODELS, TRAIN, pretrained  # noqa: E402
 from training import box_log as events, cnn_dataset as cnn_data, row_log, split_plan as fixed_dataset  # noqa: E402
-from training.records import now as now_iso, read_csv, read_json, sha, write_csv, write_json  # noqa: E402
+from training.records import (  # noqa: E402
+    now as now_iso,
+    read_csv,
+    read_json,
+    read_run_summary,
+    sha,
+    write_csv,
+    write_json,
+    write_run_summary,
+)
 from training.supervisor import supervise  # noqa: E402
-from training.yolo_snapshot import MAPS, NAMES, validate_training_input  # noqa: E402
+from training.yolo_snapshot import (  # noqa: E402
+    DEFAULT_TRAIN_MODE,
+    MAPS,
+    NAMES,
+    TASK_PRETRAINED,
+    TRAIN_MODES,
+    load_baseline_val_names,
+    normalize_train_mode,
+    plan_replay_and_dual_val,
+    recommend_training_strategy,
+    resolve_yolo_strategy,
+    validate_training_input,
+    write_dual_val_files,
+)
 
 YOLO_TASKS = ("m1", "m2", "m3", "m4")
 CNN_TASKS = ("choice",)
@@ -237,6 +259,55 @@ def sync_batch_to_training_data(
     }
 
 
+def _resolve_task_weights(task: str, root: Path | None = None) -> tuple[Path | None, Path | None]:
+    """安全解析模块当前线上权重与 COCO 预训练底座权重（缺失不抛错）。"""
+    eff_root = Path(root) if root is not None else ROOT
+    cur_path: Path | None = None
+    if root is None or eff_root.resolve() == ROOT.resolve():
+        try:
+            cur_path = model_registry.current(task)
+        except (FileNotFoundError, ValueError):
+            cur_path = None
+        pre_path = pretrained(TASK_PRETRAINED[task]) if task in TASK_PRETRAINED else None
+        return cur_path, pre_path
+
+    cur_map = read_json(eff_root / "models" / "current.json", {}) or {}
+    row = cur_map.get(task) or {}
+    rel = row.get("path") or ("models/" + model_registry.DEFAULTS[task])
+    cand_cur = eff_root / rel
+    if cand_cur.is_file():
+        cur_path = cand_cur.resolve()
+    pre_path = (eff_root / "models" / "pretrained" / TASK_PRETRAINED[task]) if task in TASK_PRETRAINED else None
+    return cur_path, pre_path
+
+
+def _latest_prior_snapshot_names(train_root: Path, task: str, exclude_run_name: str | None = None) -> set[str]:
+    """当无 splits.csv 时，回溯同模块最近一次成功 run 的快照名单以区分历史与新增样本。"""
+    if not train_root.is_dir():
+        return set()
+    candidates = []
+    for p in train_root.iterdir():
+        if not p.is_dir() or p.name.startswith(".") or (exclude_run_name and p.name == exclude_run_name):
+            continue
+        comp = _read_dict(p / "completion_check.json")
+        if not comp.get("success"):
+            continue
+        audit = _read_dict(p / "snapshot_audit.json")
+        if audit.get("task") != task:
+            continue
+        sel = p / "dataset_snapshot" / "selection.csv"
+        if sel.is_file():
+            candidates.append((p.stat().st_mtime, sel))
+    if not candidates:
+        return set()
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    try:
+        rows = read_csv(candidates[0][1])
+        return {str(r.get("new_name") or "").strip() for r in rows if str(r.get("new_name") or "").strip()}
+    except Exception:
+        return set()
+
+
 def _count_reviewed_yolo(root: Path, task: str) -> dict:
     base = root / "data" / task
     img_dir = base / "images"
@@ -244,13 +315,14 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
         "total_images": 0, "reviewed": 0, "pending": 0,
         "api_pending": 0, "yolo_pending": 0, "unboxed": 0,
         "special": 0, "ready": False,
+        "old_reviewed": 0, "new_reviewed": 0,
     }
     if not img_dir.is_dir():
         return empty
     imgs = {p.stem for p in img_dir.glob("*.jpg")}
     if not imgs:
         return empty
-    reviewed = 0
+    reviewed_stems: set[str] = set()
     api_pending = 0
     yolo_pending = 0
     unboxed = 0
@@ -259,13 +331,13 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
     seen_in_prog = set()
     log_dir = base / "log"
     def _tally_state(stem_name: str):
-        nonlocal reviewed, api_pending, yolo_pending, unboxed, special
+        nonlocal api_pending, yolo_pending, unboxed, special
         if (log_dir / f"{stem_name}.log").is_file():
             st = events.load_state_at(root / "data", task, stem_name)
             if st.get("special"):
                 special += 1
             elif st.get("reviewed"):
-                reviewed += 1
+                reviewed_stems.add(stem_name)
             elif st.get("boxes"):
                 if st.get("pred_source") == "vlm_api":
                     api_pending += 1
@@ -286,7 +358,7 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
                 st_str = (r.get("status") or "").strip()
                 psrc = (r.get("pred_source") or "").strip()
                 if st_str.startswith("已审"):
-                    reviewed += 1
+                    reviewed_stems.add(nm)
                 elif st_str == "特殊":
                     special += 1
                 elif st_str == "已标":
@@ -304,6 +376,17 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
                 _tally_state(stem)
         else:
             unboxed = len(imgs)
+
+    reviewed = len(reviewed_stems)
+    plan = fixed_dataset.read_plan_at(root / "data", task) or {}
+    if plan:
+        old_reviewed = sum(1 for s in reviewed_stems if s in plan and plan[s].get("split") in ("train", "val"))
+        new_reviewed = max(0, reviewed - old_reviewed)
+    else:
+        bval = load_baseline_val_names(task, data_root=root / "data", root_dir=root)
+        old_reviewed = sum(1 for s in reviewed_stems if s in bval) if bval else 0
+        new_reviewed = max(0, reviewed - old_reviewed)
+
     pending = max(0, len(imgs) - reviewed - special)
     return {
         "total_images": len(imgs),
@@ -314,6 +397,8 @@ def _count_reviewed_yolo(root: Path, task: str) -> dict:
         "unboxed": unboxed,
         "special": special,
         "ready": reviewed >= 2,
+        "old_reviewed": old_reviewed,
+        "new_reviewed": new_reviewed,
     }
 
 
@@ -321,27 +406,71 @@ def create_yolo_workbench_snapshot(
     task: str,
     run_dir: Path,
     val_ratio: float = 0.15,
+    *,
+    data_root: Path | None = None,
+    root_dir: Path | None = None,
+    train_root: Path | None = None,
+    train_mode: str = DEFAULT_TRAIN_MODE,
+    current_weight: Path | str | None = None,
+    pretrained_weight: Path | str | None = None,
+    new_names: set[str] | list[str] | None = None,
+    baseline_val_names: set[str] | list[str] | None = None,
+    replay_enabled: bool | None = None,
+    replay_ratio: float | None = None,
+    replay_min_old: int | None = None,
+    replay_max_old: int | None = None,
+    new_sample_repeat: int | None = None,
+    replay_seed: int = 42,
+    epochs: int | None = None,
+    lr0: float | None = None,
+    freeze: int | None = None,
+    patience: int | None = None,
+    scale: float | None = None,
+    translate: float | None = None,
+    degrees: float | None = None,
+    fliplr: float | None = None,
 ) -> dict:
-    """为 YOLO (m1/m2/m3) 生成满足 validate_training_input() 的独立快照（兼容无 splits.csv 新库）。"""
+    """为 YOLO (m1/m2/m3/m4) 生成满足 validate_training_input() 的独立快照，支持回放混合、过采样与双验证拆分。"""
     if task not in YOLO_TASKS:
         raise ValueError(f"不支持的 YOLO 任务：{task}")
-    img_dir = DATA / task / "images"
+    eff_mode = normalize_train_mode(train_mode)
+    eff_data_root = Path(data_root) if data_root is not None else Path(DATA)
+    eff_root = Path(root_dir) if root_dir is not None else Path(ROOT)
+    img_dir = eff_data_root / task / "images"
     if not img_dir.is_dir():
         raise ValueError(f"未找到训练图片目录：{img_dir}，请先完成标注或同步已审页面")
 
     fixed_dataset._PLAN_CACHE.pop(task, None)
-    plan = fixed_dataset.read_plan(task) or {}
+    plan = fixed_dataset.read_plan_at(eff_data_root, task) or {}
+    bval = (
+        {str(n).strip() for n in baseline_val_names if str(n).strip()}
+        if baseline_val_names is not None
+        else load_baseline_val_names(task, data_root=eff_data_root, root_dir=eff_root)
+    )
+    explicit_new = (
+        {str(n).strip() for n in new_names if str(n).strip()}
+        if new_names is not None
+        else None
+    )
+    prior_names: set[str] = set()
+    if explicit_new is None and not plan:
+        prior_names = _latest_prior_snapshot_names(Path(run_dir).resolve().parent, task, exclude_run_name=Path(run_dir).name)
+
+    use_direct_log = data_root is not None
 
     candidates = []
     skipped_invalid = []
     for img_path in sorted(img_dir.glob("*.jpg")):
         stem = img_path.stem
-        st = events.load_state(task, stem)
+        st = events.load_state_at(eff_data_root, task, stem) if use_direct_log else events.load_state(task, stem)
         if not st.get("reviewed") or st.get("special"):
+            continue
+        row_plan = plan.get(stem)
+        if row_plan and row_plan.get("split") in ("test", "exclude", "empty_test"):
             continue
         try:
             with Image.open(img_path) as im:
-                size = im.size
+                _ = im.size
             labels = []
             for idx, box in enumerate(st.get("boxes") or []):
                 if len(box) != 5 or not all(math.isfinite(float(v)) for v in box):
@@ -359,7 +488,7 @@ def create_yolo_workbench_snapshot(
             skipped_invalid.append({"name": stem, "error": str(exc)})
             continue
 
-        row_plan = plan.get(stem)
+        baseline_pinned = stem in bval
         if row_plan and row_plan.get("split") in ("train", "val"):
             split = row_plan["split"]
             group = row_plan.get("group") or _parent_group(stem)
@@ -367,9 +496,21 @@ def create_yolo_workbench_snapshot(
             subj = row_plan.get("subject_original") or ""
         else:
             group = _parent_group(stem)
-            split = ""
+            split = "val" if baseline_pinned else ""
             stage = 0
             subj = ""
+
+        if explicit_new is not None:
+            cohort = "new" if (stem in explicit_new and not baseline_pinned) else "old"
+        elif plan:
+            cohort = "old" if (stem in plan or baseline_pinned) else "new"
+        elif prior_names:
+            cohort = "old" if (stem in prior_names or baseline_pinned) else "new"
+        elif bval:
+            cohort = "old" if baseline_pinned else "new"
+        else:
+            cohort = "new"
+
         candidates.append({
             "new_name": stem,
             "image": img_path.resolve(),
@@ -377,72 +518,83 @@ def create_yolo_workbench_snapshot(
             "stage": stage,
             "group": group,
             "subject_original": subj,
+            "cohort": cohort,
+            "baseline_pinned": baseline_pinned,
             "labels": labels,
         })
 
-    if len(candidates) < 2:
-        raise ValueError(f"{task} 已审样本不足（当前仅 {len(candidates)} 张，至少需要 2 张才能划分训练/验证集）")
+    if current_weight is None and pretrained_weight is None:
+        cur_w, pre_w = _resolve_task_weights(task, root=eff_root)
+    else:
+        cur_w = Path(current_weight) if current_weight else None
+        pre_w = Path(pretrained_weight) if pretrained_weight else (eff_root / "models" / "pretrained" / TASK_PRETRAINED[task])
 
-    # 统一按 group 分配未划分样本的 split，严格避免同一父页跨 train/val
-    group_split: dict[str, str] = {}
-    for c in candidates:
-        if c["split"] in ("train", "val"):
-            group_split.setdefault(c["group"], c["split"])
-    for c in candidates:
-        g = c["group"]
-        if g not in group_split:
-            group_split[g] = _deterministic_split(g, val_ratio=val_ratio)
-        c["split"] = group_split[g]
+    planned = plan_replay_and_dual_val(
+        candidates,
+        task,
+        val_ratio=val_ratio,
+        train_mode=eff_mode,
+        current_weight=cur_w,
+        pretrained_weight=pre_w,
+        epochs=epochs,
+        lr0=lr0,
+        freeze=freeze,
+        patience=patience,
+        scale=scale,
+        translate=translate,
+        degrees=degrees,
+        fliplr=fliplr,
+        replay_enabled=replay_enabled,
+        replay_ratio=replay_ratio,
+        replay_min_old=replay_min_old,
+        replay_max_old=replay_max_old,
+        new_sample_repeat=new_sample_repeat,
+        replay_seed=replay_seed,
+    )
 
-    counts = Counter(c["split"] for c in candidates)
-    # 兜底：若全部落入同一侧，把最后一个独立 group 划给空的一侧
-    if counts["val"] == 0 or counts["train"] == 0:
-        unique_groups = sorted(group_split.keys())
-        if len(unique_groups) < 2:
-            # 同一父页的多张裁图（如只有 1 页试卷时），按样本本身保底分出 1 张 val
-            candidates[-1]["split"] = "val" if counts["val"] == 0 else "train"
-            candidates[-1]["group"] = candidates[-1]["new_name"]
-        else:
-            flip_group = unique_groups[-1]
-            target_split = "val" if counts["val"] == 0 else "train"
-            for c in candidates:
-                if c["group"] == flip_group:
-                    c["split"] = target_split
-        counts = Counter(c["split"] for c in candidates)
+    selected = planned["selected"]
+    counts = planned["counts"]
 
-    if counts["train"] == 0 or counts["val"] == 0:
-        raise ValueError(f"{task} 无法构成非空的 train/val 划分（当前 {dict(counts)}）")
-
-    output = run_dir / "dataset_snapshot"
+    output = Path(run_dir) / "dataset_snapshot"
     output.mkdir(parents=True, exist_ok=False)
     try:
         for sp in ("train", "val"):
             (output / "labels" / sp).mkdir(parents=True)
-        for c in candidates:
+        for c in selected:
             sp = c["split"]
             text = "".join("%d %.8f %.8f %.8f %.8f\n" % tuple(b) for b in c["labels"])
             (output / "labels" / sp / f"{c['new_name']}.txt").write_text(text, encoding="utf-8")
-        for sp in ("train", "val"):
-            lines = [str(c["image"]) for c in candidates if c["split"] == sp]
-            (output / f"{sp}_list.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        fields = ["new_name", "split", "stage", "group", "subject_original"]
-        write_csv(output / "selection.csv", [{k: c[k] for k in fields} for c in candidates], fields)
+        (output / "train_list.txt").write_text("\n".join(planned["train_entries"]) + "\n", encoding="utf-8")
+        (output / "val_list.txt").write_text("\n".join(planned["val_entries"]) + "\n", encoding="utf-8")
+        fields = ["new_name", "split", "stage", "group", "subject_original", "cohort", "val_bucket", "repeat"]
+        write_csv(output / "selection.csv", [{k: c[k] for k in fields} for c in selected], fields)
         yaml_text = "path: %s\ntrain: %s\nval: %s\nnames: %s\n" % (
-            ROOT.resolve().as_posix(),
+            eff_root.resolve().as_posix(),
             (output / "train_list.txt").resolve().as_posix(),
             (output / "val_list.txt").resolve().as_posix(),
             str(NAMES[task]),
         )
         (output / "data.yaml").write_text(yaml_text, encoding="utf-8")
+        dual_val_info = write_dual_val_files(
+            output,
+            task,
+            eff_root,
+            planned["old_val_entries"],
+            planned["new_val_entries"],
+        )
         audit = {
             "task": task,
             "source": "workbench",
             "counts": dict(counts),
+            "effective_train_entries": len(planned["train_entries"]),
+            "cohort_counts": planned["cohort_counts"],
+            "dual_val": dual_val_info,
+            "strategy": planned["strategy"],
             "skipped_invalid": skipped_invalid,
             "created_at": now_iso(),
         }
-        write_json(run_dir / "snapshot_audit.json", audit)
-        validate_training_input(task, run_dir, output / "data.yaml")
+        write_json(Path(run_dir) / "snapshot_audit.json", audit)
+        validate_training_input(task, run_dir, output / "data.yaml", train_root=train_root)
         return audit
     except Exception:
         shutil.rmtree(output, ignore_errors=True)
@@ -466,6 +618,172 @@ def create_choice_workbench_snapshot(run_dir: Path) -> dict:
     return audit
 
 
+def build_yolo_train_command(
+    task: str,
+    run_name: str,
+    data_yaml: Path,
+    strategy: dict,
+    *,
+    batch: int,
+    imgsz: int,
+    device: str,
+    is_cuda: bool,
+    baseline_model: Path | str | None = None,
+    skip_dual_eval: bool = False,
+) -> list[str]:
+    """根据已解析的双模策略构建 training/yolo_trainer.py 命令。"""
+    hp = strategy["hyperparams"]
+    cmd = [
+        sys.executable, "-B", "training/yolo_trainer.py",
+        "--task", task,
+        "--name", run_name,
+        "--data", str(data_yaml),
+        "--train-mode", strategy.get("requested_train_mode") or strategy["effective_train_mode"],
+        "--model", str(strategy["initial_model"]),
+        "--optimizer", str(hp.get("optimizer") or "AdamW"),
+        "--epochs", str(int(hp["epochs"])),
+        "--patience", str(int(hp["patience"])),
+        "--freeze", str(int(hp["freeze"])),
+        "--lr0", str(float(hp["lr0"])),
+        "--lrf", str(float(hp.get("lrf", 0.01))),
+        "--warmup", str(float(hp["warmup"])),
+        "--warmup-bias-lr", str(float(hp["warmup_bias_lr"])),
+        "--scale", str(float(hp["scale"])),
+        "--translate", str(float(hp["translate"])),
+        "--degrees", str(float(hp["degrees"])),
+        "--fliplr", str(float(hp["fliplr"])),
+        "--flipud", "0",
+        "--batch", str(int(batch)),
+        "--imgsz", str(int(imgsz)),
+        "--device", str(device),
+    ]
+    if baseline_model:
+        cmd += ["--baseline-model", str(baseline_model)]
+    if is_cuda:
+        cmd.append("--amp")
+    if task in ("m2", "m3", "m4") and not is_cuda:
+        cmd += ["--workers", "0"]
+    if skip_dual_eval:
+        cmd.append("--skip-dual-eval")
+    return cmd
+
+
+def plan_training_preview(
+    task: str,
+    *,
+    root: Path | None = None,
+    train_mode: str = DEFAULT_TRAIN_MODE,
+    epochs: int | None = None,
+    lr: float | None = None,
+    freeze: int | None = None,
+    patience: int | None = None,
+    scale: float | None = None,
+    translate: float | None = None,
+    degrees: float | None = None,
+    fliplr: float | None = None,
+    replay_enabled: bool | None = None,
+    replay_ratio: float | None = None,
+    replay_max_old: int | None = None,
+    new_sample_repeat: int | None = None,
+    device: str | None = None,
+    batch: int | None = None,
+    imgsz: int | None = None,
+) -> dict:
+    """只读预估本次训练将采用的模式、防遗忘超参、回放采样与冷启动回退信息（供 UI/CLI/启动前展示）。"""
+    if task not in ALL_TASKS:
+        raise ValueError(f"不支持的训练模块：{task}")
+    eff_root = Path(root) if root is not None else ROOT
+    meta = TASK_META[task]
+    hw = detect_hardware()
+    eff_device = str(device or hw["default_device"]).strip()
+    is_cuda = eff_device.lower() != "cpu" and hw["cuda"]
+    if not is_cuda:
+        eff_device = "cpu"
+    eff_batch = int(batch or (meta["default_batch_gpu"] if is_cuda else meta["default_batch_cpu"]))
+
+    if task in CNN_TASKS:
+        mode = str(train_mode or DEFAULT_TRAIN_MODE).strip().lower()
+        if mode == "coco_retrain":
+            raise ValueError("涂卡 CNN 不支持 COCO 全量重训模式，请使用 finetune 微调模式")
+        if mode != "finetune":
+            raise ValueError(f"不支持的训练模式：{train_mode}")
+        cur_w, _ = _resolve_task_weights(task, root=eff_root)
+        eff_epochs = int(epochs or meta["default_epochs"])
+        eff_lr = float(lr or meta["default_lr"])
+        strategy = {
+            "task": task,
+            "requested_train_mode": "finetune",
+            "effective_train_mode": "finetune",
+            "regime": "cnn_finetune",
+            "cold_start_fallback": False,
+            "fallback_reason": "",
+            "fallback_message": "",
+            "initial_model": str(cur_w) if cur_w else "",
+            "has_current_weight": bool(cur_w and cur_w.is_file()),
+            "has_pretrained_weight": False,
+            "hyperparams": {"epochs": eff_epochs, "lr0": eff_lr, "freeze": 0, "patience": 15},
+            "sampling": {"replay_enabled": False, "new_sample_repeat": 1},
+            "summary": f"涂卡 CNN 微调（lr={eff_lr:g} · {eff_epochs} 轮）",
+        }
+        return {
+            "ok": True,
+            "task": task,
+            "strategy": strategy,
+            "effective_device": eff_device,
+            "effective_batch": eff_batch,
+            "effective_imgsz": 0,
+            "recommendation": recommend_training_strategy(task, 0, bool(cur_w and cur_w.is_file())),
+        }
+
+    eff_mode = normalize_train_mode(train_mode)
+    ds = _count_reviewed_yolo(eff_root, task)
+    cur_w, pre_w = _resolve_task_weights(task, root=eff_root)
+    est_old_train = int(round(ds["old_reviewed"] * 0.85))
+    est_new_train = max(0, int(round(ds["new_reviewed"] * 0.85)))
+    strategy = resolve_yolo_strategy(
+        task,
+        train_mode=eff_mode,
+        current_weight=cur_w,
+        pretrained_weight=pre_w,
+        total_reviewed=ds["reviewed"],
+        old_train_count=est_old_train,
+        new_train_count=est_new_train,
+        epochs=epochs,
+        lr0=lr,
+        freeze=freeze,
+        patience=patience,
+        scale=scale,
+        translate=translate,
+        degrees=degrees,
+        fliplr=fliplr,
+        replay_enabled=replay_enabled,
+        replay_ratio=replay_ratio,
+        replay_max_old=replay_max_old,
+        new_sample_repeat=new_sample_repeat,
+    )
+    eff_imgsz = int(imgsz or meta["default_imgsz"])
+    if eff_imgsz <= 0 or eff_imgsz % 32 != 0:
+        eff_imgsz = 1024
+    rec = recommend_training_strategy(
+        task,
+        ds["reviewed"],
+        bool(cur_w and cur_w.is_file()),
+        old_count=ds["old_reviewed"],
+        new_count=ds["new_reviewed"],
+        pretrained_exists=bool(pre_w and pre_w.is_file()),
+    )
+    return {
+        "ok": True,
+        "task": task,
+        "dataset": ds,
+        "strategy": strategy,
+        "effective_device": eff_device,
+        "effective_batch": eff_batch,
+        "effective_imgsz": eff_imgsz,
+        "recommendation": rec,
+    }
+
+
 def run_supervised_training(
     task: str,
     purpose: str = "工作台微调",
@@ -475,10 +793,33 @@ def run_supervised_training(
     device: str | None = None,
     lr: float | None = None,
     run_name: str | None = None,
+    *,
+    train_mode: str = DEFAULT_TRAIN_MODE,
+    freeze: int | None = None,
+    patience: int | None = None,
+    scale: float | None = None,
+    translate: float | None = None,
+    degrees: float | None = None,
+    fliplr: float | None = None,
+    replay_enabled: bool | None = None,
+    replay_ratio: float | None = None,
+    replay_max_old: int | None = None,
+    new_sample_repeat: int | None = None,
+    new_names: list[str] | set[str] | None = None,
+    skip_dual_eval: bool = False,
 ) -> dict:
-    """一键执行：创建独立快照 → 启动受监督防 NaN 训练 → 权重完整性检查与候补留档。"""
+    """一键执行：创建独立快照 → 双模策略解析（含回放/防遗忘/冷启动回退）→ 受监督防 NaN 训练 → 双验证集评估与留档。"""
     if task not in ALL_TASKS:
         raise ValueError(f"不支持的训练模块：{task}")
+    if task in YOLO_TASKS:
+        eff_requested_mode = normalize_train_mode(train_mode)
+    else:
+        eff_requested_mode = str(train_mode or DEFAULT_TRAIN_MODE).strip().lower()
+        if eff_requested_mode == "coco_retrain":
+            raise ValueError("涂卡 CNN 不支持 COCO 全量重训模式，请使用 finetune 微调模式")
+        if eff_requested_mode != "finetune":
+            raise ValueError(f"不支持的训练模式：{train_mode}")
+
     meta = TASK_META[task]
     hw = detect_hardware()
     clean_purpose = _sanitize_purpose(purpose)
@@ -488,57 +829,93 @@ def run_supervised_training(
         raise ValueError("run 必须位于 train/ 下一级目录")
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    cur_weight, pre_weight = _resolve_task_weights(task)
+    if task in YOLO_TASKS:
+        if eff_requested_mode == "coco_retrain":
+            if not pre_weight or not pre_weight.is_file():
+                raise FileNotFoundError(f"未找到 {task.upper()} COCO 预训练底座权重：{pre_weight}，请先在「运行环境」解压模型权重")
+        else:
+            if cur_weight is None and (not pre_weight or not pre_weight.is_file()):
+                raise FileNotFoundError(f"未找到 {task.upper()} 的当前权重及 COCO 预训练底座（{pre_weight}），请先在「运行环境」解压模型权重")
+    else:
+        if cur_weight is None:
+            raise FileNotFoundError("未找到涂卡 CNN 当前权重，请先在「运行环境」解压模型权重后再微调")
+
     print(f"[工作台训练] 开始准备 {meta['name']} 独立快照：{name}", flush=True)
     if task in YOLO_TASKS:
-        audit = create_yolo_workbench_snapshot(task, run_dir)
+        audit = create_yolo_workbench_snapshot(
+            task,
+            run_dir,
+            train_mode=eff_requested_mode,
+            current_weight=cur_weight,
+            pretrained_weight=pre_weight,
+            new_names=new_names,
+            replay_enabled=replay_enabled,
+            replay_ratio=replay_ratio,
+            replay_max_old=replay_max_old,
+            new_sample_repeat=new_sample_repeat,
+            epochs=epochs,
+            lr0=lr,
+            freeze=freeze,
+            patience=patience,
+            scale=scale,
+            translate=translate,
+            degrees=degrees,
+            fliplr=fliplr,
+        )
+        strategy = audit["strategy"]
     else:
-        audit = create_choice_workbench_snapshot(task, run_dir)
+        audit = create_choice_workbench_snapshot(run_dir)
+        strategy = {
+            "task": "choice",
+            "requested_train_mode": "finetune",
+            "effective_train_mode": "finetune",
+            "regime": "cnn_finetune",
+            "cold_start_fallback": False,
+            "fallback_reason": "",
+            "fallback_message": "",
+            "initial_model": str(cur_weight),
+            "hyperparams": {
+                "epochs": int(epochs or meta["default_epochs"]),
+                "lr0": float(lr or meta["default_lr"]),
+            },
+            "summary": f"涂卡 CNN 微调（lr={float(lr or meta['default_lr']):g} · {int(epochs or meta['default_epochs'])} 轮）",
+        }
     print(f"[工作台训练] 快照就绪：train={audit['counts'].get('train', 0)}, val={audit['counts'].get('val', 0)}", flush=True)
-
-    try:
-        initial = model_registry.current(task)
-    except FileNotFoundError:
-        if task == "m4":
-            from engine.paths import pretrained
-            cand = pretrained("yolo11s.pt")
-            if not cand.is_file():
-                raise FileNotFoundError(f"未找到 M4 训练底座权重：{cand}，请先在「运行环境」解压模型权重")
-            initial = cand
-        else:
-            raise FileNotFoundError(f"未找到 {task} 的当前推理权重，请先在「运行环境」解压模型权重后再微调")
 
     eff_device = (device or hw["default_device"]).strip()
     is_cuda = eff_device.lower() != "cpu" and hw["cuda"]
     if not is_cuda:
         eff_device = "cpu"
-    eff_epochs = int(epochs or meta["default_epochs"])
     eff_batch = int(batch or (meta["default_batch_gpu"] if is_cuda else meta["default_batch_cpu"]))
-    eff_lr = float(lr or meta["default_lr"])
 
     snap = run_dir / "dataset_snapshot"
     if task in YOLO_TASKS:
+        hp = strategy["hyperparams"]
+        initial = Path(strategy["initial_model"])
+        eff_epochs = int(hp["epochs"])
         eff_imgsz = int(imgsz or meta["default_imgsz"])
         if eff_imgsz <= 0 or eff_imgsz % 32 != 0:
             eff_imgsz = 1024
-        cmd = [
-            sys.executable, "-B", "training/yolo_trainer.py",
-            "--task", task,
-            "--name", run_dir.name,
-            "--data", str(snap / "data.yaml"),
-            "--model", str(initial),
-            *YOLO_RECIPES[task],
-            "--epochs", str(eff_epochs),
-            "--patience", str(min(15, max(5, eff_epochs // 2))),
-            "--lr0", str(eff_lr),
-            "--batch", str(eff_batch),
-            "--imgsz", str(eff_imgsz),
-            "--device", eff_device,
-        ]
-        if is_cuda:
-            cmd.append("--amp")
-        if task in ("m2", "m3", "m4") and not is_cuda:
-            cmd += ["--workers", "0"]
+        cmd = build_yolo_train_command(
+            task,
+            run_dir.name,
+            snap / "data.yaml",
+            strategy,
+            batch=eff_batch,
+            imgsz=eff_imgsz,
+            device=eff_device,
+            is_cuda=is_cuda,
+            baseline_model=cur_weight,
+            skip_dual_eval=skip_dual_eval,
+        )
+        if strategy.get("cold_start_fallback"):
+            print(f"[工作台训练] {strategy.get('fallback_message')}", flush=True)
+        print(f"[工作台训练] 策略：{strategy['summary']}", flush=True)
     else:
+        initial = cur_weight
+        eff_epochs = int(epochs or meta["default_epochs"])
+        eff_lr = float(lr or meta["default_lr"])
         cmd = [
             sys.executable, "-B", "training/choice_cnn_trainer.py",
             "--name", run_dir.name,
@@ -549,11 +926,31 @@ def run_supervised_training(
             "--lr", str(eff_lr),
         ]
 
-    print(f"[工作台训练] 微调起点：{initial.name} | 设备：{eff_device} | 轮数：{eff_epochs} | Batch：{eff_batch}", flush=True)
+    write_run_summary(
+        run_dir,
+        {
+            "task": task,
+            "run": name,
+            "purpose": clean_purpose,
+            "strategy": strategy,
+            "counts": audit.get("counts") or {},
+            "cohort_counts": audit.get("cohort_counts") or {},
+        },
+        merge=True,
+    )
+
+    print(f"[工作台训练] 起点权重：{initial.name} | 设备：{eff_device} | 轮数：{eff_epochs} | Batch：{eff_batch}", flush=True)
     print(f"[工作台训练] 启动监督训练（含 NaN/梯度保护与权重自动留档）...", flush=True)
     result = supervise(task, run_dir, cmd, initial, clean_purpose, deploy=False)
     print(f"[工作台训练] 结束：success={result.get('success')}, error={result.get('error', '')}", flush=True)
-    return {"run": name, "task": task, "audit": audit, "result": result}
+    return {
+        "run": name,
+        "task": task,
+        "audit": audit,
+        "strategy": strategy,
+        "result": result,
+        "summary": read_run_summary(run_dir),
+    }
 
 
 def _read_latest_metrics(run_dir: Path) -> dict:
@@ -596,7 +993,7 @@ def _read_dict(path: Path) -> dict:
 
 
 def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
-    """列出 train/ 下最近的训练记录，附带指标、部署状态和可否一键启用。"""
+    """列出 train/ 下最近的训练记录，附带双验证指标、训练策略元数据、部署状态和可否一键启用。"""
     train_root = root / "train"
     if not train_root.is_dir():
         return []
@@ -610,7 +1007,9 @@ def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
         comp = _read_dict(p / "completion_check.json")
         exit_st = _read_dict(p / "exit_status.json")
         hb = _read_dict(p / "heartbeat.json")
-        task = launch.get("task") or audit.get("task") or (p.name.split("_")[0] if "_" in p.name else "")
+        summary = _read_dict(p / "summary.json")
+        targs = _read_dict(p / "training_args.json")
+        task = launch.get("task") or audit.get("task") or summary.get("task") or (p.name.split("_")[0] if "_" in p.name else "")
         if task not in ALL_TASKS:
             continue
         raw_cand = comp.get("candidate")
@@ -634,17 +1033,42 @@ def list_training_runs(root: Path = ROOT, limit: int = 25) -> list[dict]:
         else:
             status = "incomplete"
 
+        strategy = summary.get("strategy") if isinstance(summary.get("strategy"), dict) else (
+            audit.get("strategy") if isinstance(audit.get("strategy"), dict) else {}
+        )
+        dual_val = summary.get("dual_val") if isinstance(summary.get("dual_val"), dict) else None
+        eff_mode = (
+            strategy.get("effective_train_mode")
+            or targs.get("effective_train_mode")
+            or targs.get("train_mode")
+            or DEFAULT_TRAIN_MODE
+        )
+        req_mode = (
+            strategy.get("requested_train_mode")
+            or targs.get("requested_train_mode")
+            or targs.get("train_mode")
+            or eff_mode
+        )
+
         runs.append({
             "run": p.name,
             "task": task,
             "task_name": TASK_META[task]["name"],
-            "purpose": launch.get("purpose") or "",
+            "purpose": launch.get("purpose") or summary.get("purpose") or "",
             "started": launch.get("started") or audit.get("created_at") or "",
             "seconds": exit_st.get("seconds"),
             "status": status,
             "error": comp.get("error") or "",
-            "counts": audit.get("counts") or {},
+            "counts": audit.get("counts") or summary.get("counts") or {},
+            "cohort_counts": audit.get("cohort_counts") or summary.get("cohort_counts") or {},
+            "train_mode": eff_mode,
+            "requested_train_mode": req_mode,
+            "regime": strategy.get("regime") or targs.get("regime") or "",
+            "cold_start_fallback": bool(strategy.get("cold_start_fallback", targs.get("cold_start_fallback", False))),
+            "fallback_reason": strategy.get("fallback_reason") or targs.get("fallback_reason") or "",
+            "strategy": strategy or None,
             "metrics": metrics,
+            "dual_val": dual_val,
             "candidate_path": cand_path,
             "can_deploy": can_deploy,
             "is_deployed": is_deployed,
@@ -733,7 +1157,7 @@ def rollback_model(task: str, root: Path = ROOT) -> dict:
 
 
 def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -> dict:
-    """返回工作台「模型训练」面板所需的全部状态：硬件、各模块样本数、当前权重、可回退状态、历史训练列表。"""
+    """返回工作台「模型训练」面板所需的全部状态：硬件、各模块样本数、策略推荐、当前权重、可回退状态、历史训练列表。"""
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
     import core as wb_core
@@ -757,21 +1181,37 @@ def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -
         cur_row = cur_map.get(task) or {}
         cur_path = cur_row.get("path") or ("models/" + model_registry.DEFAULTS[task])
         cur_exists = (root / cur_path).is_file()
+        pre_name = TASK_PRETRAINED.get(task, "")
+        pre_exists = bool(pre_name and (root / "models" / "pretrained" / pre_name).is_file())
         has_rollback = bool((prev_map.get(task) or {}).get("path") and (root / prev_map[task]["path"]).is_file())
         if cur_exists:
             cur_weight_label = Path(cur_path).name
+        elif pre_exists:
+            cur_weight_label = f"未部署（自动用 {pre_name} 底座首训）"
         elif task == "m4":
-            cur_weight_label = "未部署（用 yolo11s 底座首训）"
+            cur_weight_label = "未部署（需 yolo11s.pt 底座首训）"
         else:
             cur_weight_label = "未就绪"
+
+        rec = recommend_training_strategy(
+            task,
+            ds.get("reviewed", 0),
+            cur_exists,
+            old_count=ds.get("old_reviewed") if task in YOLO_TASKS else None,
+            new_count=ds.get("new_reviewed") if task in YOLO_TASKS else None,
+            pretrained_exists=pre_exists,
+        )
         modules.append({
             "task": task,
             **meta,
             "dataset": ds,
             "current_weight": cur_weight_label,
             "current_exists": cur_exists,
-            "can_train_from_base": bool(cur_exists or task == "m4"),
+            "pretrained_weight": pre_name,
+            "pretrained_exists": pre_exists,
+            "can_train_from_base": bool(cur_exists or pre_exists),
             "has_rollback": has_rollback,
+            "strategy_recommendation": rec,
         })
 
     b_root = batches_root or (root / "batches")
@@ -779,6 +1219,20 @@ def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -
     return {
         "ok": True,
         "hardware": hw,
+        "train_modes": [
+            {
+                "id": "finetune",
+                "label": "防遗忘微调（默认）",
+                "is_default": True,
+                "desc": "从 current.pt 起步；无历史大库时自动降 LR + 冻结主干，有历史大库时自动启用老数据回放 + 新样本加权。",
+            },
+            {
+                "id": "coco_retrain",
+                "label": "从 COCO 底座全量重训（高级）",
+                "is_default": False,
+                "desc": "显式可选；从 yolo11n/s.pt 预训练底座全量重训，解锁适度试卷安全几何增强（锁定 flipud=0），适合全量库或首次从零训练。",
+            },
+        ],
         "modules": modules,
         "runs": list_training_runs(root),
         "active_batch": active_batch,
@@ -786,11 +1240,12 @@ def get_training_overview(root: Path = ROOT, batches_root: Path | None = None) -
 
 
 def main():
-    ap = argparse.ArgumentParser(description="工作台模型微调训练桥接 CLI")
+    ap = argparse.ArgumentParser(description="工作台模型双模训练桥接 CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_run = sub.add_parser("run-train", help="生成独立快照并执行受监督防 NaN 微调训练")
+    p_run = sub.add_parser("run-train", help="生成独立快照并执行受监督防 NaN 双模训练")
     p_run.add_argument("--task", required=True, choices=ALL_TASKS)
+    p_run.add_argument("--train-mode", default=DEFAULT_TRAIN_MODE, choices=TRAIN_MODES)
     p_run.add_argument("--purpose", default="工作台微调")
     p_run.add_argument("--run", default=None)
     p_run.add_argument("--epochs", type=int, default=None)
@@ -798,6 +1253,17 @@ def main():
     p_run.add_argument("--batch", type=int, default=None)
     p_run.add_argument("--device", default=None)
     p_run.add_argument("--lr", type=float, default=None)
+    p_run.add_argument("--freeze", type=int, default=None)
+    p_run.add_argument("--patience", type=int, default=None)
+    p_run.add_argument("--scale", type=float, default=None)
+    p_run.add_argument("--translate", type=float, default=None)
+    p_run.add_argument("--degrees", type=float, default=None)
+    p_run.add_argument("--fliplr", type=float, default=None)
+    p_run.add_argument("--replay-ratio", type=float, default=None)
+    p_run.add_argument("--replay-max-old", type=int, default=None)
+    p_run.add_argument("--no-replay", action="store_true")
+    p_run.add_argument("--new-sample-repeat", type=int, default=None)
+    p_run.add_argument("--skip-dual-eval", action="store_true")
 
     args = ap.parse_args()
     if args.cmd == "run-train":
@@ -810,6 +1276,18 @@ def main():
             device=args.device,
             lr=args.lr,
             run_name=args.run,
+            train_mode=args.train_mode,
+            freeze=args.freeze,
+            patience=args.patience,
+            scale=args.scale,
+            translate=args.translate,
+            degrees=args.degrees,
+            fliplr=args.fliplr,
+            replay_enabled=(False if args.no_replay else None),
+            replay_ratio=args.replay_ratio,
+            replay_max_old=args.replay_max_old,
+            new_sample_repeat=args.new_sample_repeat,
+            skip_dual_eval=bool(args.skip_dual_eval),
         )
         ok = bool(res.get("result", {}).get("success"))
         sys.exit(0 if ok else 1)

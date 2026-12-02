@@ -13,23 +13,169 @@ from apps.workbench import agent_providers, capture as capture_mod, core, train_
 from apps.workbench.state_services import HERE, _load_run_log_mod
 
 
+def _opt_int(payload: dict, key: str) -> int | None:
+    val = payload.get(key)
+    if val is None or val == "":
+        return None
+    return int(val)
+
+
+def _opt_float(payload: dict, *keys: str) -> float | None:
+    for k in keys:
+        val = payload.get(k)
+        if val is not None and val != "":
+            return float(val)
+    return None
+
+
 class WorkbenchTrainAiMixin:
-    def start_training(self, payload: dict) -> dict:
+    def _parse_training_payload(self, payload: dict) -> tuple[dict | None, str]:
         task = str(payload.get("task") or "").strip()
         if task not in train_bridge.ALL_TASKS:
-            return {"ok": False, "error": f"不支持的训练模块：{task}"}
+            return None, f"不支持的训练模块：{task}"
+        train_mode = str(payload.get("train_mode") or train_bridge.DEFAULT_TRAIN_MODE).strip().lower()
+        if task in train_bridge.YOLO_TASKS:
+            if train_mode not in train_bridge.TRAIN_MODES:
+                return None, f"不支持的训练模式：{train_mode}，可选 {' / '.join(train_bridge.TRAIN_MODES)}"
+        else:
+            if train_mode == "coco_retrain":
+                return None, "涂卡 CNN 不支持 COCO 全量重训模式，请使用 finetune 微调模式"
+            if train_mode != "finetune":
+                return None, f"不支持的训练模式：{train_mode}"
+
+        try:
+            flipud_val = _opt_float(payload, "flipud")
+            if flipud_val is not None and abs(flipud_val) > 1e-9:
+                return None, "试卷版面训练禁止开启上下翻转（flipud 必须为 0）"
+            epochs = _opt_int(payload, "epochs")
+            imgsz = _opt_int(payload, "imgsz")
+            batch = _opt_int(payload, "batch")
+            lr = _opt_float(payload, "lr", "lr0")
+            freeze = _opt_int(payload, "freeze")
+            patience = _opt_int(payload, "patience")
+            scale = _opt_float(payload, "scale")
+            translate = _opt_float(payload, "translate")
+            degrees = _opt_float(payload, "degrees")
+            fliplr = _opt_float(payload, "fliplr")
+            replay_ratio = _opt_float(payload, "replay_ratio")
+            replay_max_old = _opt_int(payload, "replay_max_old")
+            new_sample_repeat = _opt_int(payload, "new_sample_repeat")
+        except (TypeError, ValueError) as exc:
+            return None, f"训练参数格式非法：{exc}"
+
+        raw_replay_enabled = payload.get("replay_enabled")
+        replay_enabled = None if (raw_replay_enabled is None or raw_replay_enabled == "") else bool(raw_replay_enabled)
+        device = str(payload.get("device") or "").strip() or None
+        purpose = train_bridge._sanitize_purpose(str(payload.get("purpose") or ("COCO全量重训" if train_mode == "coco_retrain" else "工作台微调")))
+        return {
+            "task": task,
+            "train_mode": train_mode,
+            "purpose": purpose,
+            "epochs": epochs,
+            "imgsz": imgsz,
+            "batch": batch,
+            "device": device,
+            "lr": lr,
+            "freeze": freeze,
+            "patience": patience,
+            "scale": scale,
+            "translate": translate,
+            "degrees": degrees,
+            "fliplr": fliplr,
+            "replay_enabled": replay_enabled,
+            "replay_ratio": replay_ratio,
+            "replay_max_old": replay_max_old,
+            "new_sample_repeat": new_sample_repeat,
+            "skip_dual_eval": bool(payload.get("skip_dual_eval", False)),
+        }, ""
+
+    def _build_train_bridge_cmd(self, parsed: dict, run_name: str, eff_device: str, eff_batch: int, eff_imgsz: int) -> list[str]:
+        cmd = [
+            sys.executable, "-B", str(HERE / "train_bridge.py"), "run-train",
+            "--task", parsed["task"],
+            "--train-mode", parsed["train_mode"],
+            "--run", run_name,
+            "--purpose", parsed["purpose"],
+            "--batch", str(eff_batch),
+            "--device", eff_device,
+        ]
+        if parsed["epochs"] is not None:
+            cmd += ["--epochs", str(parsed["epochs"])]
+        if parsed["lr"] is not None:
+            cmd += ["--lr", str(parsed["lr"])]
+        if parsed["task"] in train_bridge.YOLO_TASKS:
+            if eff_imgsz > 0:
+                cmd += ["--imgsz", str(eff_imgsz)]
+            if parsed["freeze"] is not None:
+                cmd += ["--freeze", str(parsed["freeze"])]
+            if parsed["patience"] is not None:
+                cmd += ["--patience", str(parsed["patience"])]
+            if parsed["scale"] is not None:
+                cmd += ["--scale", str(parsed["scale"])]
+            if parsed["translate"] is not None:
+                cmd += ["--translate", str(parsed["translate"])]
+            if parsed["degrees"] is not None:
+                cmd += ["--degrees", str(parsed["degrees"])]
+            if parsed["fliplr"] is not None:
+                cmd += ["--fliplr", str(parsed["fliplr"])]
+            if parsed["replay_enabled"] is False:
+                cmd.append("--no-replay")
+            if parsed["replay_ratio"] is not None:
+                cmd += ["--replay-ratio", str(parsed["replay_ratio"])]
+            if parsed["replay_max_old"] is not None:
+                cmd += ["--replay-max-old", str(parsed["replay_max_old"])]
+            if parsed["new_sample_repeat"] is not None:
+                cmd += ["--new-sample-repeat", str(parsed["new_sample_repeat"])]
+            if parsed["skip_dual_eval"]:
+                cmd.append("--skip-dual-eval")
+        return cmd
+
+    def preview_training_strategy(self, payload: dict) -> dict:
+        parsed, err = self._parse_training_payload(payload or {})
+        if err or parsed is None:
+            return {"ok": False, "error": err}
+        try:
+            return train_bridge.plan_training_preview(
+                parsed["task"],
+                root=self.root,
+                train_mode=parsed["train_mode"],
+                epochs=parsed["epochs"],
+                lr=parsed["lr"],
+                freeze=parsed["freeze"],
+                patience=parsed["patience"],
+                scale=parsed["scale"],
+                translate=parsed["translate"],
+                degrees=parsed["degrees"],
+                fliplr=parsed["fliplr"],
+                replay_enabled=parsed["replay_enabled"],
+                replay_ratio=parsed["replay_ratio"],
+                replay_max_old=parsed["replay_max_old"],
+                new_sample_repeat=parsed["new_sample_repeat"],
+                device=parsed["device"],
+                batch=parsed["batch"],
+                imgsz=parsed["imgsz"],
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def start_training(self, payload: dict) -> dict:
+        parsed, err = self._parse_training_payload(payload or {})
+        if err or parsed is None:
+            return {"ok": False, "error": err}
+        task = parsed["task"]
         meta = train_bridge.TASK_META[task]
-        hw = train_bridge.detect_hardware()
-        purpose = train_bridge._sanitize_purpose(str(payload.get("purpose") or "工作台微调"))
-        epochs = int(payload.get("epochs") or meta["default_epochs"])
-        imgsz = int(payload.get("imgsz") or meta["default_imgsz"] or 0)
-        device = str(payload.get("device") or hw["default_device"]).strip()
-        is_cuda = device.lower() != "cpu" and hw["cuda"]
-        batch = int(payload.get("batch") or (meta["default_batch_gpu"] if is_cuda else meta["default_batch_cpu"]))
-        lr = float(payload.get("lr") or meta["default_lr"])
+        preview = self.preview_training_strategy(payload or {})
+        if not preview.get("ok"):
+            return preview
+        strategy = preview["strategy"]
+        hp = strategy.get("hyperparams") or {}
+        eff_epochs = int(hp.get("epochs") or meta["default_epochs"])
+        eff_device = str(preview["effective_device"])
+        eff_batch = int(preview["effective_batch"])
+        eff_imgsz = int(preview["effective_imgsz"])
 
         from datetime import datetime
-        run_name = f"{task}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{purpose}"
+        run_name = f"{task}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{parsed['purpose']}"
 
         with self._lock:
             if self.train_job["running"]:
@@ -42,29 +188,26 @@ class WorkbenchTrainAiMixin:
                 "running": True,
                 "task": task,
                 "run": run_name,
-                "epochs": epochs,
+                "train_mode": parsed["train_mode"],
+                "effective_train_mode": strategy.get("effective_train_mode") or parsed["train_mode"],
+                "regime": strategy.get("regime") or "",
+                "cold_start_fallback": bool(strategy.get("cold_start_fallback", False)),
+                "fallback_reason": strategy.get("fallback_reason") or "",
+                "strategy": strategy,
+                "epochs": eff_epochs,
                 "completed_epochs": 0,
                 "metrics": {},
-                "logs": [f"[{core.now_str()}] 启动 {meta['name']} 微调训练：{run_name}（epochs={epochs}, device={device}, batch={batch}）"],
+                "dual_val": None,
+                "logs": [f"[{core.now_str()}] 启动 {meta['name']} 训练：{run_name}（{strategy.get('summary') or parsed['train_mode']}，device={eff_device}, batch={eff_batch}）"],
                 "status": "running",
                 "returncode": None,
             }
 
+        cmd = self._build_train_bridge_cmd(parsed, run_name, eff_device, eff_batch, eff_imgsz)
+
         def worker():
             run_dir = self.root / "train" / run_name
             self.bus.publish({"source": "gui", "step": "train", "status": "running", "message": f"开始训练 {meta['name']} ({run_name})..."})
-            cmd = [
-                sys.executable, "-B", str(HERE / "train_bridge.py"), "run-train",
-                "--task", task,
-                "--run", run_name,
-                "--purpose", purpose,
-                "--epochs", str(epochs),
-                "--batch", str(batch),
-                "--device", device,
-                "--lr", str(lr),
-            ]
-            if imgsz > 0 and task in train_bridge.YOLO_TASKS:
-                cmd += ["--imgsz", str(imgsz)]
 
             creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             stop_tail = threading.Event()
@@ -125,6 +268,7 @@ class WorkbenchTrainAiMixin:
                 stop_tail.set()
                 tail_thread.join(timeout=1.5)
                 metrics = train_bridge._read_latest_metrics(run_dir)
+                run_summary = train_bridge.read_run_summary(run_dir)
                 with self._lock:
                     was_stopped = self.train_job.get("status") == "stopped"
                     self._train_proc = None
@@ -133,6 +277,12 @@ class WorkbenchTrainAiMixin:
                     if metrics:
                         self.train_job["metrics"] = metrics
                         self.train_job["completed_epochs"] = int(metrics.get("completed_epochs") or 0)
+                    if isinstance(run_summary.get("dual_val"), dict):
+                        self.train_job["dual_val"] = run_summary["dual_val"]
+                    if isinstance(run_summary.get("strategy"), dict):
+                        self.train_job["strategy"] = run_summary["strategy"]
+                        self.train_job["effective_train_mode"] = run_summary["strategy"].get("effective_train_mode") or self.train_job["effective_train_mode"]
+                        self.train_job["regime"] = run_summary["strategy"].get("regime") or self.train_job["regime"]
                     if not was_stopped:
                         self.train_job["status"] = "done" if rc == 0 else "error"
                 msg = (
@@ -151,7 +301,17 @@ class WorkbenchTrainAiMixin:
                 self.bus.publish({"source": "gui", "step": "train", "status": "error", "message": f"启动训练失败：{exc}"})
 
         threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "run": run_name, "task": task}
+        return {
+            "ok": True,
+            "run": run_name,
+            "task": task,
+            "train_mode": parsed["train_mode"],
+            "effective_train_mode": strategy.get("effective_train_mode") or parsed["train_mode"],
+            "regime": strategy.get("regime") or "",
+            "cold_start_fallback": bool(strategy.get("cold_start_fallback", False)),
+            "fallback_reason": strategy.get("fallback_reason") or "",
+            "strategy": strategy,
+        }
 
 
     def stop_training(self) -> dict:

@@ -431,3 +431,172 @@ def write_csv(path, rows, fields):
     writer.writeheader(); writer.writerows(rows)
 
     atomic_text(path, buf.getvalue())
+
+
+VAL_METRIC_ALIASES = (
+    ('metrics/mAP50(B)', 'mAP50'),
+    ('mAP50', 'mAP50'),
+    ('metrics/mAP50-95(B)', 'mAP50_95'),
+    ('mAP50_95', 'mAP50_95'),
+    ('metrics/precision(B)', 'precision'),
+    ('precision', 'precision'),
+    ('metrics/recall(B)', 'recall'),
+    ('recall', 'recall'),
+    ('fitness', 'fitness'),
+    ('metrics/exact', 'exact'),
+    ('exact', 'exact'),
+    ('metrics/char_accuracy', 'char_acc'),
+    ('char_acc', 'char_acc'),
+)
+
+DELTA_METRIC_KEYS = ('mAP50', 'mAP50_95', 'precision', 'recall', 'fitness', 'exact', 'char_acc')
+
+
+def normalize_val_metrics(raw, images=None):
+    """把 Ultralytics results_dict 或规范化字典整理为有限小数指标。"""
+    import math
+
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for src_key, dst_key in VAL_METRIC_ALIASES:
+        if dst_key in out or src_key not in raw:
+            continue
+        try:
+            val = float(raw[src_key])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(val):
+            out[dst_key] = round(val, 4)
+    img_cnt = images if images is not None else raw.get('images')
+    if img_cnt is not None:
+        try:
+            out['images'] = int(img_cnt)
+        except (TypeError, ValueError):
+            pass
+    if not any(k in out for k in DELTA_METRIC_KEYS):
+        return None
+    return out
+
+
+def compute_metric_deltas(candidate, baseline):
+    """计算 candidate - baseline 的逐项指标差值。"""
+    import math
+
+    if not isinstance(candidate, dict) or not isinstance(baseline, dict):
+        return {}
+    deltas = {}
+    for key in DELTA_METRIC_KEYS:
+        if key in candidate and key in baseline:
+            try:
+                diff = float(candidate[key]) - float(baseline[key])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(diff):
+                deltas[key] = round(diff, 4)
+    return deltas
+
+
+def _fmt_pct_delta(val):
+    return f'{val * 100:+.1f}%'
+
+
+def _fmt_pct(val):
+    return f'{val * 100:.1f}%'
+
+
+def build_dual_val_summary(
+    overall=None,
+    old_val=None,
+    new_val=None,
+    *,
+    baseline_overall=None,
+    baseline_old_val=None,
+    baseline_new_val=None,
+    counts=None,
+    regression_threshold=-0.01,
+):
+    """汇总防遗忘双验证集（历史基线 old_val / 新增样本 new_val + overall）与相对基线涨跌。"""
+    cnt = dict(counts or {})
+    ov = normalize_val_metrics(overall, images=cnt.get('val'))
+    old = normalize_val_metrics(old_val, images=cnt.get('old_val'))
+    new = normalize_val_metrics(new_val, images=cnt.get('new_val'))
+    b_ov = normalize_val_metrics(baseline_overall, images=cnt.get('val'))
+    b_old = normalize_val_metrics(baseline_old_val, images=cnt.get('old_val'))
+    b_new = normalize_val_metrics(baseline_new_val, images=cnt.get('new_val'))
+
+    deltas = {
+        'overall': compute_metric_deltas(ov, b_ov),
+        'old_val': compute_metric_deltas(old, b_old),
+        'new_val': compute_metric_deltas(new, b_new),
+        'new_vs_old': compute_metric_deltas(new, old),
+    }
+
+    old_primary_delta = deltas['old_val'].get('mAP50')
+    if old_primary_delta is None:
+        old_primary_delta = deltas['old_val'].get('mAP50_95')
+    forgetting_alert = bool(
+        old_primary_delta is not None and old_primary_delta < float(regression_threshold)
+    )
+
+    parts = []
+    if old is not None:
+        if 'mAP50' in deltas['old_val']:
+            d = deltas['old_val']['mAP50']
+            tag = '警惕老卷回退' if forgetting_alert else ('老卷提升' if d >= 0.005 else '老卷稳定')
+            parts.append(f"{tag} (mAP50 {_fmt_pct_delta(d)})")
+        elif 'mAP50' in old:
+            parts.append(f"老卷 mAP50 {_fmt_pct(old['mAP50'])}")
+    if new is not None:
+        if 'mAP50' in deltas['new_val']:
+            d = deltas['new_val']['mAP50']
+            tag = '新卷提升' if d > 0.002 else ('新卷下降' if d < -0.002 else '新卷持平')
+            parts.append(f"{tag} (mAP50 {_fmt_pct_delta(d)})")
+        elif 'mAP50' in new:
+            parts.append(f"新卷 mAP50 {_fmt_pct(new['mAP50'])}")
+    if not parts and ov is not None:
+        if 'mAP50' in deltas['overall']:
+            parts.append(f"总验证 mAP50 {_fmt_pct_delta(deltas['overall']['mAP50'])}")
+        elif 'mAP50' in ov:
+            parts.append(f"总验证 mAP50 {_fmt_pct(ov['mAP50'])}")
+
+    return {
+        'overall': ov,
+        'old_val': old,
+        'baseline_val': old,
+        'new_val': new,
+        'baseline_model_metrics': {
+            'overall': b_ov,
+            'old_val': b_old,
+            'new_val': b_new,
+        },
+        'deltas': deltas,
+        'counts': {
+            'val': int(cnt.get('val') or (ov.get('images') if ov else 0) or 0),
+            'old_val': int(cnt.get('old_val') or (old.get('images') if old else 0) or 0),
+            'new_val': int(cnt.get('new_val') or (new.get('images') if new else 0) or 0),
+        },
+        'regression_threshold': float(regression_threshold),
+        'forgetting_alert': forgetting_alert,
+        'verdict': ' · '.join(parts) if parts else '暂无双验证集评估数据',
+    }
+
+
+def read_run_summary(run_dir):
+    """安全读取 train/<run>/summary.json。"""
+    p = Path(run_dir) / 'summary.json'
+    try:
+        data = read_json(p, {})
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def write_run_summary(run_dir, updates, merge=True):
+    """原子合并写入 train/<run>/summary.json。"""
+    run_path = Path(run_dir)
+    current = read_run_summary(run_path) if merge else {}
+    merged = {**current, **(updates or {}), 'updated_at': now()}
+    write_json(run_path / 'summary.json', merged)
+    return merged
+

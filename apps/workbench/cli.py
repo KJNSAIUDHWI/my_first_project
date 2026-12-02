@@ -78,6 +78,7 @@ from apps.workbench.cli_ops import (  # noqa: E402
     cmd_runs,
     cmd_status,
     cmd_stop,
+    cmd_train,
     cmd_update,
     cmd_vlm_test,
 )
@@ -315,6 +316,29 @@ def main():
     p_rt.add_argument("--reset", action="store_true", help="cluster 时重置已有选区为全本地 YOLO")
     p_rt.add_argument("--detach", action="store_true", help="提交后台任务后立即返回")
 
+    p_tr = sub.add_parser("train", parents=[common], help="预览或启动模型双模训练（默认防遗忘微调 + 可选 COCO 全量重训）")
+    p_tr.add_argument("action", nargs="?", default="plan", choices=["plan", "start"])
+    p_tr.add_argument("--task", required=True, choices=["m1", "m2", "m3", "m4", "choice"])
+    p_tr.add_argument("--train-mode", default="finetune", choices=["finetune", "coco_retrain"], help="训练模式：默认 finetune 防遗忘微调，可选 coco_retrain 从 COCO 底座全量重训")
+    p_tr.add_argument("--purpose", default=None)
+    p_tr.add_argument("--epochs", type=int, default=None)
+    p_tr.add_argument("--imgsz", type=int, default=None)
+    p_tr.add_argument("--batch", type=int, default=None)
+    p_tr.add_argument("--device", default=None)
+    p_tr.add_argument("--lr", type=float, default=None)
+    p_tr.add_argument("--freeze", type=int, default=None)
+    p_tr.add_argument("--patience", type=int, default=None)
+    p_tr.add_argument("--scale", type=float, default=None)
+    p_tr.add_argument("--translate", type=float, default=None)
+    p_tr.add_argument("--degrees", type=float, default=None)
+    p_tr.add_argument("--fliplr", type=float, default=None)
+    p_tr.add_argument("--replay-ratio", type=float, default=None)
+    p_tr.add_argument("--replay-max-old", type=int, default=None)
+    p_tr.add_argument("--no-replay", action="store_true")
+    p_tr.add_argument("--new-sample-repeat", type=int, default=None)
+    p_tr.add_argument("--skip-dual-eval", action="store_true")
+    p_tr.add_argument("--detach", action="store_true", help="通过 Hub 后台启动训练并立即返回")
+
     p_upd = sub.add_parser("update", parents=[common], help="检查并一键获取 GitHub 最新版本（支持 Git 与绿色压缩包双通道）")
     p_upd.add_argument("action", nargs="?", default="check", choices=["check", "apply"])
     p_upd.add_argument("--no-fetch", action="store_true", help="check 时跳过 git fetch，仅对比本地缓存")
@@ -350,6 +374,7 @@ def main():
         "schema": cmd_schema,
         "memory": cmd_memory,
         "routing": cmd_routing,
+        "train": cmd_train,
         "update": cmd_update,
     }[args.cmd](args, t0)
 

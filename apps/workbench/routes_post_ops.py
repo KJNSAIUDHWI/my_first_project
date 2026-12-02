@@ -139,6 +139,11 @@ def handle_post_ops(self, state, path: str, body: dict) -> bool:
         self._send_json(200, res)
         return True
 
+    if path == "/api/train/strategy-preview":
+        res = state.preview_training_strategy(body)
+        self._send_json(200 if res.get("ok") else 400, res)
+        return True
+
     if path == "/api/train/start":
         res = state.start_training(body)
         self._send_json(200 if res.get("ok") else 400, res)

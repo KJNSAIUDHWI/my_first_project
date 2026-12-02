@@ -1,6 +1,7 @@
 """读取并校验固定分区；历史共享dataset构建接口已停用。"""
 import csv
 import os
+from pathlib import Path
 
 from engine.paths import m_dir
 
@@ -9,15 +10,8 @@ from engine.paths import m_dir
 _PLAN_CACHE = {}
 
 
-def read_plan(m):
-    path = m_dir(m) / 'splits.csv'
-    if not path.exists():
-        return None
-    stamp = path.stat().st_mtime_ns
-    hit = _PLAN_CACHE.get(m)
-    if hit and hit[0] == stamp:
-        return hit[1]
-    with path.open(encoding='utf-8-sig', newline='') as f:
+def _parse_plan_file(path):
+    with Path(path).open(encoding='utf-8-sig', newline='') as f:
         rows = list(csv.DictReader(f))
     by, groups = {}, {}
     for row in rows:
@@ -37,6 +31,26 @@ def read_plan(m):
             if old != row['split']:
                 raise ValueError('卷组跨分区: ' + group)
         by[name] = row
+    return by
+
+
+def read_plan_at(data_root, m):
+    """从指定 data 根目录读取并校验 splits.csv（兼容临时库与自定义训练库）。"""
+    path = Path(data_root) / m / 'splits.csv'
+    if not path.exists():
+        return None
+    return _parse_plan_file(path)
+
+
+def read_plan(m):
+    path = m_dir(m) / 'splits.csv'
+    if not path.exists():
+        return None
+    stamp = path.stat().st_mtime_ns
+    hit = _PLAN_CACHE.get(m)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    by = _parse_plan_file(path)
     _PLAN_CACHE[m] = (stamp, by)
     return by
 
