@@ -1,6 +1,49 @@
 'use strict';
 /* renderSubjects 已迁移至 subject_brush.js（支持默认单一入口 + 涂黑集风格滑动分科画刷器） */
 
+let COLLAB_PANEL_OPEN = false;
+let COLLAB_USER_PREF = null; // null=自动（单人收起/局域网多人接入自动展开），true=手动展开，false=手动收起
+let COLLAB_PREV_REMOTE = false;
+
+function applyCollabPanelUI(isHost, online, lb) {
+  const grid = $('overviewMainArea');
+  const panel = $('collabPanel');
+  const cap = $('btnCollabCapsule');
+  const capTxt = $('collabCapsuleText');
+  const inviteBtn = $('btnCollabInvite');
+  const list = Array.isArray(online) ? online : [];
+  const board = Array.isArray(lb) ? lb : [];
+  const lanCollabs = list.filter(u => u && u.role === 'collaborator');
+  const hasRemoteCollab = lanCollabs.length > 0 || list.length > 1 || !isHost;
+
+  if (hasRemoteCollab && !COLLAB_PREV_REMOTE) {
+    COLLAB_USER_PREF = null;
+  }
+  COLLAB_PREV_REMOTE = hasRemoteCollab;
+  COLLAB_PANEL_OPEN = COLLAB_USER_PREF !== null ? COLLAB_USER_PREF : hasRemoteCollab;
+
+  if (grid) {
+    grid.classList.toggle('is-solo', !COLLAB_PANEL_OPEN);
+    grid.classList.toggle('is-collab-open', COLLAB_PANEL_OPEN);
+  }
+  if (panel) panel.classList.toggle('hidden', !COLLAB_PANEL_OPEN);
+  if (inviteBtn) inviteBtn.classList.toggle('hidden', !isHost);
+  if (cap) {
+    cap.classList.toggle('is-open', COLLAB_PANEL_OPEN);
+    cap.classList.toggle('has-peers', hasRemoteCollab);
+    cap.setAttribute('aria-expanded', COLLAB_PANEL_OPEN ? 'true' : 'false');
+  }
+  if (capTxt) {
+    if (hasRemoteCollab) {
+      const cnt = Math.max(list.length, lanCollabs.length + (isHost ? 1 : 0));
+      capTxt.textContent = `协作中 · ${cnt} 人在线`;
+    } else {
+      const totalReviewed = board.reduce((acc, p) => acc + Number(p.count || 0), 0);
+      capTxt.textContent = totalReviewed > 0 ? `本机单人 · 已审 ${totalReviewed} 页` : '本机单人 · 协作';
+    }
+  }
+}
+
 function updateEnvStatusPill(rep) {
   const pill = $('btnEnvPill');
   const txt = $('envPillText');
@@ -124,9 +167,33 @@ function renderOverview(data) {
   scheduleOverviewPoll(!!job.running ? 1500 : 4500);
 
   const hostForLinks = window.location.hostname || '127.0.0.1';
-  const renderCard = t => {
+  const renderCard = (t, isPrimaryHero = false) => {
     const pct = t.total > 0 ? Math.round((t.done / t.total) * 100) : 0;
     const statusTag = t.running ? '<span class="badge ok">运行中</span>' : '';
+    const extIco = typeof uiIcon === 'function' ? uiIcon('externalLink', 'ui-ico-xs') : '';
+    if (isPrimaryHero) {
+      return `
+        <div class="task-card is-primary-hero ${t.running ? 'running' : ''}" id="task_${esc(t.id)}">
+          <div class="task-hero-main">
+            <div class="between">
+              <h3>${esc(t.name)}</h3>
+              ${statusTag}
+            </div>
+            <div class="task-desc">${esc(t.desc)}</div>
+            <div class="prog-nums">
+              <span>${t.done} / ${t.total} ${esc(t.unit)} (${pct}%)</span>
+              <span class="muted">剩 ${t.remaining}${t.extra ? ` · ${esc(t.extra)}` : ''}</span>
+            </div>
+            <div class="prog-bar"><i style="width:${pct}%"></i></div>
+          </div>
+          <div class="task-hero-actions">
+            ${isHost && t.running ? `<button class="btn sm ghost" data-stop-task="${esc(t.id)}" type="button">停止</button>` : ''}
+            ${t.available ? `<button class="btn sm ghost" data-open-task-ext="${esc(t.id)}" type="button" title="在系统浏览器新窗口中打开（便于局域网多人协作或双屏对照）">${extIco}</button>` : ''}
+            <button class="btn primary btn-review-cta" data-open-task="${esc(t.id)}" ${t.available ? '' : 'disabled'} type="button">进去审 →</button>
+          </div>
+        </div>
+      `;
+    }
     return `
       <div class="task-card ${t.running ? 'running' : ''}" id="task_${esc(t.id)}">
         <div class="between">
@@ -143,7 +210,7 @@ function renderOverview(data) {
           <span class="muted" style="font-size:11.5px">${esc(t.extra)}</span>
           <div class="row">
             ${isHost && t.running ? `<button class="btn xs ghost" data-stop-task="${esc(t.id)}" type="button">停止</button>` : ''}
-            ${t.available ? `<button class="btn xs ghost" data-open-task-ext="${esc(t.id)}" type="button" title="在系统浏览器新窗口中打开（便于局域网多人协作或双屏对照）">${typeof uiIcon === 'function' ? uiIcon('externalLink', 'ui-ico-xs') : '↗'}</button>` : ''}
+            ${t.available ? `<button class="btn xs ghost" data-open-task-ext="${esc(t.id)}" type="button" title="在系统浏览器新窗口中打开（便于局域网多人协作或双屏对照）">${extIco}</button>` : ''}
             <button class="btn primary sm" data-open-task="${esc(t.id)}" ${t.available ? '' : 'disabled'} type="button">进去审 →</button>
           </div>
         </div>
@@ -152,10 +219,10 @@ function renderOverview(data) {
   };
   const primaryTasks = (data.tasks || []).filter(t => t.tier !== 'secondary');
   const secondaryTasks = (data.tasks || []).filter(t => t.tier === 'secondary');
-  $('taskGrid').innerHTML = primaryTasks.map(renderCard).join('');
+  $('taskGrid').innerHTML = primaryTasks.map(t => renderCard(t, primaryTasks.length === 1)).join('');
   // 改试卷模式下彻底隐藏训练专用次级工具（8900 标框 / 8905 涂卡审核）
   $('secondaryWrap').classList.toggle('hidden', !isHost || workMode !== 'iteration' || !secondaryTasks.length);
-  $('secondaryTaskGrid').innerHTML = secondaryTasks.map(renderCard).join('');
+  $('secondaryTaskGrid').innerHTML = secondaryTasks.map(t => renderCard(t, false)).join('');
 
   document.querySelectorAll('[data-open-task]').forEach(btn => {
     btn.onclick = () => {
@@ -192,6 +259,8 @@ function renderOverview(data) {
         </div>
       `).join('')
     : '<div class="muted">暂无审阅记录</div>';
+
+  applyCollabPanelUI(isHost, online, lb);
 
   renderSubjects(data.subjects);
 
@@ -475,6 +544,7 @@ $('btnRecheck').onclick = async () => {
 $('btnSavePerf').onclick = async () => {
   $('btnSavePerf').disabled = true;
   try {
+    const wantFilter = Boolean($('chkFilterUnmatchedM3')?.checked);
     await api('/api/config', {
       method: 'POST',
       body: JSON.stringify({
@@ -482,9 +552,28 @@ $('btnSavePerf').onclick = async () => {
         yolo_batch: Number($('selYoloBatch').value) || 0,
         cpu_workers: Number($('selCpuWorkers').value) || 0,
         api_concurrency: Number($('selApiConc').value) || 4,
-        filter_unmatched_m3: Boolean($('chkFilterUnmatchedM3')?.checked),
+        filter_unmatched_m3: wantFilter,
       }),
     });
+    if (OVERVIEW?.infer_settings) OVERVIEW.infer_settings.filter_unmatched_m3 = wantFilter;
+    if (OVERVIEW?.active_batch?.has_recognition) {
+      try {
+        const swRes = await api('/api/routing/switches', {
+          method: 'POST',
+          body: JSON.stringify({
+            batch_id: OVERVIEW.active_batch.batch_id,
+            filter_unmatched_m3: wantFilter,
+          }),
+        });
+        if (swRes.ok && swRes.plan && typeof ROUTING_PLAN !== 'undefined') {
+          ROUTING_PLAN = swRes.plan;
+          if (swRes.page && typeof ROUTING_PAGE !== 'undefined') ROUTING_PAGE = swRes.page;
+        }
+      } catch (_) {}
+    }
+    if (typeof syncFlowSwitchesUI === 'function' && OVERVIEW) {
+      syncFlowSwitchesUI(OVERVIEW, typeof ROUTING_PLAN !== 'undefined' ? ROUTING_PLAN : null);
+    }
     showBanner('gui', '已保存加速配置', 3000);
     if (CHECK) renderCheck(await api('/api/check'));
   } catch (err) { alert('保存失败：' + err.message); }
@@ -536,6 +625,21 @@ $('btnToIngest').onclick = e => setView(OVERVIEW?.active_batch ? 'overview' : 'i
 $('btnSkipIngest').onclick = e => setView('overview', { animate: true, originPt: clickOriginFromEvent(e, $('btnSkipIngest')) });
 $('btnGoIngestNew').onclick = e => setView('ingest', { animate: true, originPt: clickOriginFromEvent(e, $('btnGoIngestNew')) });
 $('btnRefreshOverview').onclick = refreshOverview;
+if ($('btnCollabCapsule')) {
+  $('btnCollabCapsule').onclick = () => {
+    COLLAB_USER_PREF = !COLLAB_PANEL_OPEN;
+    applyCollabPanelUI(Boolean(OVERVIEW?.is_host), OVERVIEW?.online_users || [], OVERVIEW?.leaderboard || []);
+  };
+}
+if ($('btnCloseCollabPanel')) {
+  $('btnCloseCollabPanel').onclick = () => {
+    COLLAB_USER_PREF = false;
+    applyCollabPanelUI(Boolean(OVERVIEW?.is_host), OVERVIEW?.online_users || [], OVERVIEW?.leaderboard || []);
+  };
+}
+if ($('btnCollabInvite')) {
+  $('btnCollabInvite').onclick = () => $('lanDialog')?.showModal();
+}
 
 $('btnRepairPip').onclick = async () => {
   $('btnRepairPip').disabled = true;

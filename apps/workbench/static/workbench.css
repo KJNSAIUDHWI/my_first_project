@@ -621,7 +621,13 @@
   .invite-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
   .lan-url{font-family:Consolas,"Cascadia Mono",monospace;font-size:13.5px;font-weight:700;color:var(--primary);background:#fff;padding:3px 10px;border-radius:8px;border:1px solid var(--primary-border)}
 
-  /* ==================== Step 3：横向数据流实时架构图 + 真实数据脉冲 ==================== */
+  /* ==================== Step 3：批次主卡、横向数据流实时监控与单人/协作自适应布局 ==================== */
+  #batchCard{padding:15px 18px}
+  .batch-head-row{gap:12px}
+  .batch-title-block{min-width:0}
+  .btn-toggle-arch .arch-chev{transition:transform .2s ease}
+  .btn-toggle-arch.is-open .arch-chev{transform:rotate(180deg)}
+  .arch-stage-title{font-weight:700;color:var(--text)}
   .pipe-dash{margin-top:12px;border:1px solid var(--line);border-radius:14px;padding:14px 16px;background:var(--surface-subtle)}
   .pipe-dash.running{border-color:var(--primary-border);background:var(--surface-inner);box-shadow:inset 3px 0 0 var(--primary)}
   .pipe-dash.warn{border-color:var(--warn-border);background:#fffdf4}
@@ -818,12 +824,56 @@
   .diag-box.warn .diag-code{background:#fef3c7;color:#92400e}
   .diag-row{font-size:12.5px;margin:3px 0;line-height:1.5}
 
-  /* 总览双栏（1080p / 16:10 宽屏均衡列比，卡片舒展不细长） */
-  .overview-grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(300px,1fr);gap:16px;align-items:start}
+  /* Step 3 审核任务与协作面板：单人本机默认全宽聚焦审核，协作动态收拢为轻量胶囊，多人接入或点击时平滑展开 */
+  .overview-grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(290px,1fr);gap:16px;align-items:start}
+  .overview-grid.is-solo{grid-template-columns:minmax(0,1fr)}
+  .overview-tasks-card{min-width:0}
+  .overview-tasks-head{margin-bottom:12px}
+  .overview-tasks-tools{gap:7px}
+  .overview-secondary-wrap{margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)}
+
+  .collab-capsule{
+    display:inline-flex;align-items:center;gap:6px;padding:4px 11px;min-height:27px;border-radius:999px;
+    border:1px solid var(--line);background:var(--surface-subtle);color:var(--muted);
+    font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;
+    transition:border-color .16s ease,background-color .16s ease,color .16s ease,box-shadow .16s ease;
+  }
+  .collab-capsule:hover{border-color:var(--primary-border);background:var(--card);color:var(--text)}
+  .collab-capsule.is-open{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
+  .collab-capsule.has-peers{border-color:var(--ok-border);background:var(--ok-soft);color:var(--ok-ink)}
+  .collab-capsule.has-peers.is-open{box-shadow:0 0 0 2.5px var(--ok-soft)}
+  .collab-cap-dot{width:6.5px;height:6.5px;border-radius:50%;background:var(--line-strong);flex:none}
+  .collab-capsule.is-open .collab-cap-dot{background:var(--primary)}
+  .collab-capsule.has-peers .collab-cap-dot{background:var(--ok-dot);box-shadow:0 0 0 3px var(--ok-soft)}
+  .collab-cap-chev{transition:transform .2s ease}
+  .collab-capsule.is-open .collab-cap-chev{transform:rotate(180deg)}
+
+  @keyframes collabPanelIn{
+    from{opacity:0;transform:translateX(10px)}
+    to{opacity:1;transform:translateX(0)}
+  }
+  .collab-panel{min-width:0}
+  .collab-panel:not(.hidden){animation:collabPanelIn .22s cubic-bezier(.22,1,.36,1)}
+  .collab-panel-head{margin-bottom:12px}
+  .collab-section{margin-bottom:12px}
+  .collab-section:last-child{margin-bottom:0}
+  .collab-sec-lbl{font-weight:600;font-size:12px;color:var(--muted);margin-bottom:6px}
+
   .task-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:13px}
   .task-grid:has(> .task-card:only-child){grid-template-columns:1fr}
-  .task-card{border:1px solid var(--line);border-radius:13px;padding:16px 18px;background:var(--surface-inner);display:flex;flex-direction:column;gap:10px;transition:box-shadow .18s}
+  .task-card{border:1px solid var(--line);border-radius:13px;padding:16px 18px;background:var(--surface-inner);display:flex;flex-direction:column;gap:10px;transition:box-shadow .18s,border-color .18s}
   .task-card:hover{border-color:var(--line-strong);box-shadow:0 6px 18px rgba(15,23,42,.06)}
+  /* 单主任务横幅卡片（宽屏视觉权重与顶栏/批次条/蒸馏区均衡） */
+  .task-card.is-primary-hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px;align-items:center;padding:17px 20px}
+  .task-hero-main{display:flex;flex-direction:column;gap:8px;min-width:0}
+  .task-hero-main .prog-bar{height:8px}
+  .task-hero-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .btn.btn-review-cta{min-height:40px;padding:9px 22px;font-size:14px;font-weight:700;border-radius:11px;box-shadow:var(--cta-shadow);transition:transform .16s ease,box-shadow .16s ease,background-color .16s ease}
+  .btn.btn-review-cta:hover:not(:disabled){transform:translateY(-1px);box-shadow:var(--cta-shadow-hover)}
+  @media(max-width:780px){
+    .task-card.is-primary-hero{grid-template-columns:1fr;gap:12px;align-items:stretch}
+    .task-hero-actions{justify-content:flex-end}
+  }
   /* 运行中任务卡保持干净纯白 + 左侧主题色条，不把整卡涂成杂乱薄荷绿 */
   .task-card.running{border-color:var(--primary-border);background:#ffffff;box-shadow:inset 3.5px 0 0 var(--primary), 0 3px 12px rgba(15,23,42,.04)}
   .task-card h3{margin:0;font-size:15.5px}

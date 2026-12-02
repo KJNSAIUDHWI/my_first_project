@@ -49,8 +49,15 @@ function fmtModelShort(providerLabel, modelId) {
 let LAST_SPEED_UI_TS = 0;
 
 function applyArchCollapseUI() {
-  $('archStageBox').classList.toggle('hidden', ARCH_COLLAPSED);
-  $('btnToggleArch').textContent = ARCH_COLLAPSED ? '展开流向图 ▾' : '收起流向图 ▴';
+  const box = $('archStageBox');
+  if (box) box.classList.toggle('hidden', ARCH_COLLAPSED);
+  const btn = $('btnToggleArch');
+  if (btn) {
+    btn.classList.toggle('is-open', !ARCH_COLLAPSED);
+    btn.setAttribute('aria-expanded', ARCH_COLLAPSED ? 'false' : 'true');
+    const chev = typeof uiIcon === 'function' ? uiIcon('chevronDown', 'ui-ico-xs arch-chev') : '';
+    btn.innerHTML = `<span>${ARCH_COLLAPSED ? '展开流向图' : '收起流向图'}</span>${chev}`;
+  }
   if (!ARCH_COLLAPSED) requestAnimationFrame(() => PipeFlow.relayout(true));
 }
 
@@ -81,7 +88,10 @@ function renderPipelineDashboard(data) {
 
   const showDash = running || (job.status && job.status !== 'idle') || (rs && rs.stats);
   $('pipelineDashboard').classList.toggle('hidden', !showDash);
-  if (!showDash) return;
+  if (!showDash) {
+    if (typeof syncFlowSwitchesUI === 'function') syncFlowSwitchesUI(data, typeof ROUTING_PLAN !== 'undefined' ? ROUTING_PLAN : null);
+    return;
+  }
 
   const isErrState = !running && (job.status === 'error' || String(rs?.status || '').includes('识别失败'));
   const isWarnState = !running && !isErrState && (job.status === 'warn' || hasFailed);
@@ -90,14 +100,13 @@ function renderPipelineDashboard(data) {
     running ? ' running' : (isErrState ? ' error' : (isWarnState ? ' warn' : ''))
   );
 
-  // 运行中或出错自动展开流向图；模型迭代模式在用户未手动收起前默认展开（展示 ④/⑤ 两个蒸馏开关）；改卷模式完成后默认收起
-  const isIterMode = WORK_MODE === 'iteration';
+  // 7 节点流程图已回归纯粹实时监控仪表盘：运行中或出错自动展开；完成后默认收起，不挤占下方蒸馏工作区与审阅入口
   if (running || isErrState) {
     ARCH_COLLAPSED = false;
   } else if (ARCH_USER_EXPANDED !== null) {
     ARCH_COLLAPSED = !ARCH_USER_EXPANDED;
   } else {
-    ARCH_COLLAPSED = !isIterMode;
+    ARCH_COLLAPSED = true;
   }
   applyArchCollapseUI();
 
@@ -297,7 +306,8 @@ function renderPipelineDashboard(data) {
   $('anM3YoloBar').style.width = m3GlobalYoloPct + '%';
   $('anM3OcrVal').textContent = `${m3Ocr}/${fillItems}`;
   $('anM3OcrBar').style.width = m3GlobalOcrPct + '%';
-  $('anM3Foot').textContent = `下游 ${tilesQueued} 块`;
+  const m3Filtered = Number(st.m3_unmatched_filtered || 0);
+  $('anM3Foot').textContent = m3Filtered > 0 ? `下游 ${tilesQueued} 块 · 已滤 ${m3Filtered}` : `下游 ${tilesQueued} 块`;
   $('anM3Pct').textContent = m3GlobalDonePct + '%';
 
   // ⑤ 拼图 & 大模型 API（迭代纯本地模式默认关闭 ¥0；启用后仅以最新 M3 框为输入）

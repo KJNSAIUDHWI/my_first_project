@@ -1,5 +1,5 @@
 'use strict';
-/* ==================== Step 3：分层聚类路由与流程图双开关（方法 2 手动 + 方法 3 AI 实时映射） ==================== */
+/* ==================== Step 3：统一处理选项条 & 独立全宽「聚类与选区蒸馏」工作区 ==================== */
 
 let ROUTING_PLAN = null;
 let ROUTING_PAGE = null;
@@ -9,8 +9,15 @@ let ROUTING_IMG_URL = '';
 let ROUTING_LOADING = false;
 let ROUTING_PULSE_SLOT = '';
 let ROUTING_PULSE_TIMER = null;
-let ROUTING_HIT_SLOTS = []; // [{slot_id, cluster_id, x1, y1, x2, y2}] in canvas coords
+let ROUTING_HOVER_SLOT = '';
+let ROUTING_HIT_SLOTS = []; // [{slot_id, cluster_id, x1, y1, x2, y2, m3_engine}] in canvas coords
 let ROUTING_LAST_BATCH = '';
+let ROUTING_FIT_MODE = 'width'; // 'width' | 'page'
+let ROUTING_RESIZE_OBSERVER = null;
+
+function _rtWorkspaceEl() {
+  return $('routingWorkspace');
+}
 
 function _rtCurrentCluster(plan) {
   if (!plan) return null;
@@ -31,8 +38,19 @@ function _rtCurrentGroupPages(plan) {
 }
 
 function syncFlowSwitchesUI(overviewData, plan) {
+  const isHost = Boolean(overviewData?.is_host);
   const isIter = WORK_MODE === 'iteration';
-  const hasRec = Boolean(overviewData?.active_batch?.has_recognition || overviewData?.recognition_summary);
+  const ab = overviewData?.active_batch;
+  const hasRec = Boolean(ab?.has_recognition || overviewData?.recognition_summary);
+  const pipeRunning = Boolean(overviewData?.pipeline_job?.running);
+  const running = Boolean(pipeRunning || ROUTING_JOB?.running);
+
+  const bar = $('step3OptionsBar');
+  if (bar) {
+    const showBar = Boolean(isHost && ab && (hasRec || pipeRunning));
+    bar.classList.toggle('hidden', !showBar);
+  }
+
   const sw1 = $('swApiPrelabel');
   const sw2 = $('swHandwritingOcr');
   const swFilt = $('swFilterUnmatchedM3');
@@ -40,10 +58,12 @@ function syncFlowSwitchesUI(overviewData, plan) {
   const pill2 = $('swHandwritingOcrPill');
   const pillFilt = $('swFilterUnmatchedPill');
   const btnOcr = $('btnRunTranscribeSwitch');
+  const optFilt = $('optFilterUnmatchedM3');
+  const optApi = $('optApiPrelabel');
+  const optOcr = $('optHandwritingOcr');
 
   const p = plan || ROUTING_PLAN || overviewData?.routing_plan || null;
   const st = overviewData?.recognition_summary?.stats || {};
-  const running = Boolean(overviewData?.pipeline_job?.running || ROUTING_JOB?.running);
 
   if (swFilt) {
     const filtOn = Boolean(
@@ -54,9 +74,17 @@ function syncFlowSwitchesUI(overviewData, plan) {
     const filtCnt = Number(p?.filter_stats?.filtered_boxes ?? st.m3_unmatched_filtered ?? 0);
     swFilt.checked = filtOn;
     swFilt.disabled = !hasRec || running;
+    if (optFilt) {
+      optFilt.classList.toggle('is-filter-on', filtOn);
+      optFilt.classList.toggle('is-disabled', swFilt.disabled);
+    }
     if (pillFilt) {
-      pillFilt.className = 'node-switch-pill' + (filtOn ? ' filter-on' : '');
+      pillFilt.className = 'opt-status-pill' + (filtOn ? ' filter-on' : '');
       pillFilt.textContent = filtOn ? (filtCnt > 0 ? `已滤 ${filtCnt} 框` : '已开启') : '保留全部';
+    }
+    const step1Chk = $('chkFilterUnmatchedM3');
+    if (step1Chk && document.activeElement !== step1Chk) {
+      step1Chk.checked = filtOn;
     }
   }
   if (!sw1 || !sw2) return;
@@ -67,32 +95,104 @@ function syncFlowSwitchesUI(overviewData, plan) {
 
   sw1.checked = sw1On;
   sw1.disabled = !hasRec;
+  if (optApi) {
+    optApi.classList.toggle('is-api-on', sw1On);
+    optApi.classList.toggle('is-disabled', sw1.disabled);
+  }
   if (pill1) {
     const selN = Number(p?.estimate?.selected_slots || 0);
-    pill1.className = 'node-switch-pill' + (sw1On ? ' on' : '');
-    pill1.textContent = sw1On ? (selN > 0 ? `已选 ${selN} 区` : '已开') : '纯 YOLO';
+    pill1.className = 'opt-status-pill' + (sw1On ? ' on' : '');
+    pill1.textContent = sw1On ? (selN > 0 ? `已选 ${selN} 区` : '工作区已开') : '纯 YOLO';
   }
 
   sw2.checked = sw2On;
-  sw2.disabled = !hasRec || Boolean(overviewData?.pipeline_job?.running);
+  sw2.disabled = !hasRec || pipeRunning;
+  if (optOcr) {
+    optOcr.classList.toggle('is-ocr-on', sw2On);
+    optOcr.classList.toggle('is-disabled', sw2.disabled);
+  }
   if (pill2) {
-    pill2.className = 'node-switch-pill' + (sw2On ? ' ocr-on' : '');
-    pill2.textContent = hasOcrDone ? `已转 ${st.items_with_transcription}` : (sw2On ? '待运行' : '关闭 · ¥0');
+    pill2.className = 'opt-status-pill' + (sw2On ? ' ocr-on' : '');
+    pill2.textContent = hasOcrDone ? `已转 ${st.items_with_transcription}` : (sw2On ? '待执行' : '关闭 · ¥0');
   }
   if (btnOcr) {
     btnOcr.classList.toggle('hidden', !isIter || !hasRec || !sw2On);
-    btnOcr.disabled = Boolean(overviewData?.pipeline_job?.running);
+    btnOcr.disabled = pipeRunning;
   }
 }
 
+function _syncWorkspaceHeaderUI(plan, sw1On) {
+  const wrap = _rtWorkspaceEl();
+  const bodyEl = $('routingHubBody');
+  const execBar = $('routingExecBar');
+  const autoPlanBtn = $('btnRoutingAutoPlan');
+  const modeBadge = $('routingModeBadge');
+  const toggleBtn = $('btnToggleRoutingPanel');
+
+  wrap?.classList.toggle('expanded', sw1On);
+  bodyEl?.classList.toggle('hidden', !sw1On);
+  execBar?.classList.toggle('hidden', !sw1On);
+  autoPlanBtn?.classList.toggle('hidden', !sw1On);
+
+  const running = Boolean(ROUTING_JOB?.running);
+  const selN = Number(plan?.estimate?.selected_slots || 0);
+  if (modeBadge) {
+    if (running && ROUTING_JOB?.kind === 'auto_plan') {
+      modeBadge.className = 'badge warn';
+      modeBadge.textContent = 'AI 巡检中';
+    } else if (running && ROUTING_JOB?.kind === 'execute') {
+      modeBadge.className = 'badge warn';
+      modeBadge.textContent = 'API 标框中';
+    } else if (sw1On) {
+      modeBadge.className = selN > 0 ? 'badge warn' : 'badge ok';
+      modeBadge.textContent = selN > 0 ? `已选 ${selN} 区` : '聚焦工作区';
+    } else {
+      modeBadge.className = 'badge ok';
+      modeBadge.textContent = '本地 YOLO';
+    }
+  }
+
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-expanded', sw1On ? 'true' : 'false');
+    if (sw1On) {
+      toggleBtn.className = 'btn sm ghost is-open';
+      const chev = typeof uiIcon === 'function' ? uiIcon('chevronDown', 'ui-ico-xs rw-collapse-chev') : '';
+      toggleBtn.innerHTML = `<span>收起工作区</span>${chev}`;
+    } else {
+      toggleBtn.className = 'btn sm primary';
+      const ico = typeof uiIcon === 'function' ? uiIcon('sparkles', 'ui-ico-xs') : '';
+      toggleBtn.innerHTML = `${ico}<span>进入蒸馏工作区</span>`;
+    }
+  }
+}
+
+function _updateRoutingSummaryText(plan, batchId) {
+  const sumEl = $('routingSummaryText');
+  if (!sumEl) return;
+  if (!plan) {
+    sumEl.textContent = '已完成本地 YOLO 框检测（¥0），正在读取版面聚类...';
+    if (batchId) loadRoutingPlan(batchId, false);
+    return;
+  }
+  const cN = (plan.clusters || []).length;
+  const oN = (plan.outliers || []).reduce((acc, o) => acc + Number(o.count || 0), 0);
+  const selN = Number(plan.estimate?.selected_slots || 0);
+  const estYuan = Number(plan.estimate?.est_cost_cny || 0).toFixed(4);
+  sumEl.innerHTML =
+    `自动聚类 <b>${cN}</b> 个版面簇`
+    + (oN > 0 ? ` · 隔离异常/空白 <b>${oN}</b> 页` : '')
+    + (selN > 0 ? ` · 已选 <b>${selN}</b> 个区走 API（预估 <b>¥${estYuan}</b>）` : ' · 当前 <b>100% 免费本地 YOLO</b>');
+}
+
 function renderRoutingSummary(overviewData) {
-  const wrap = $('routingHubWrap');
+  const wrap = _rtWorkspaceEl();
   if (!wrap) return;
+  const isHost = Boolean(overviewData?.is_host);
   const isIter = WORK_MODE === 'iteration';
   const ab = overviewData?.active_batch;
   const hasRec = Boolean(ab?.has_recognition || overviewData?.recognition_summary);
 
-  if (!isIter || !ab || !hasRec) {
+  if (!isHost || !isIter || !ab || !hasRec) {
     wrap.classList.add('hidden');
     syncFlowSwitchesUI(overviewData, null);
     return;
@@ -105,6 +205,7 @@ function renderRoutingSummary(overviewData) {
     ROUTING_PAGE = null;
     ROUTING_IMG = null;
     ROUTING_IMG_URL = '';
+    ROUTING_HOVER_SLOT = '';
   } else if (overviewData.routing_plan && !ROUTING_PLAN) {
     ROUTING_PLAN = overviewData.routing_plan;
   }
@@ -114,31 +215,8 @@ function renderRoutingSummary(overviewData) {
 
   const plan = ROUTING_PLAN;
   const sw1On = Boolean(plan?.switches?.api_prelabel_enabled);
-  const bodyEl = $('routingHubBody');
-  wrap.classList.toggle('expanded', sw1On);
-  if (bodyEl) bodyEl.classList.toggle('hidden', !sw1On);
-
-  const sumEl = $('routingSummaryText');
-  if (sumEl) {
-    if (!plan) {
-      sumEl.textContent = '已完成本地 YOLO 框检测（¥0），正在读取版面聚类...';
-      loadRoutingPlan(ab.batch_id, false);
-    } else {
-      const cN = (plan.clusters || []).length;
-      const oN = (plan.outliers || []).reduce((acc, o) => acc + Number(o.count || 0), 0);
-      const selN = Number(plan.estimate?.selected_slots || 0);
-      const estYuan = Number(plan.estimate?.est_cost_cny || 0).toFixed(4);
-      sumEl.innerHTML =
-        `自动聚类 <b>${cN}</b> 个版面簇`
-        + (oN > 0 ? ` · 隔离异常/空白 <b>${oN}</b> 页` : '')
-        + (selN > 0 ? ` · 已选 <b>${selN}</b> 个区走 API（预估 <b>¥${estYuan}</b>）` : ' · 当前 <b>100% 免费本地 YOLO</b>');
-    }
-  }
-
-  const toggleBtn = $('btnToggleRoutingPanel');
-  if (toggleBtn) {
-    toggleBtn.textContent = sw1On ? '收起选区画布 ▴' : '打开 API 标框蒸馏画布 ▾';
-  }
+  _syncWorkspaceHeaderUI(plan, sw1On);
+  _updateRoutingSummaryText(plan, ab.batch_id);
 
   if (sw1On && (!ROUTING_PAGE || ROUTING_PAGE.page_id !== plan?.active_view?.page_id)) {
     loadRoutingPlan(ab.batch_id, false);
@@ -158,6 +236,9 @@ async function loadRoutingPlan(batchId = '', force = false) {
       ROUTING_PAGE = res.page || null;
       ROUTING_JOB = res.routing_job || ROUTING_JOB;
       syncFlowSwitchesUI(OVERVIEW, ROUTING_PLAN);
+      const sw1On = Boolean(ROUTING_PLAN?.switches?.api_prelabel_enabled);
+      _syncWorkspaceHeaderUI(ROUTING_PLAN, sw1On);
+      _updateRoutingSummaryText(ROUTING_PLAN, '');
       renderRoutingHub();
     }
   } catch (err) {
@@ -171,10 +252,8 @@ async function loadRoutingPlan(batchId = '', force = false) {
 function renderRoutingHub() {
   const plan = ROUTING_PLAN;
   if (!plan) return;
-  const wrap = $('routingHubWrap');
   const sw1On = Boolean(plan.switches?.api_prelabel_enabled);
-  wrap?.classList.toggle('expanded', sw1On);
-  $('routingHubBody')?.classList.toggle('hidden', !sw1On);
+  _syncWorkspaceHeaderUI(plan, sw1On);
   if (!sw1On) return;
 
   const av = plan.active_view || {};
@@ -182,9 +261,15 @@ function renderRoutingHub() {
   const activeLevel = av.level || 'm3';
 
   // 1) 渲染左栏：版面簇列表 + 异常/空白孤立组
+  const clusters = plan.clusters || [];
+  const outliers = plan.outliers || [];
+  if ($('rtClusterCountTag')) {
+    const outPages = outliers.reduce((acc, o) => acc + Number(o.count || 0), 0);
+    $('rtClusterCountTag').textContent = outPages > 0 ? `${clusters.length} 簇 · 孤立 ${outPages} 页` : `${clusters.length} 簇`;
+  }
   const clBox = $('rtClusterList');
   if (clBox) {
-    const clHtml = (plan.clusters || []).map(c => {
+    const clHtml = clusters.map(c => {
       const apiSlots = (c.slots || []).filter(s => s.m3_engine === 'vlm_api' || s.m4_engine === 'vlm_api').length;
       const isAct = c.cluster_id === activeCid;
       return `
@@ -200,13 +285,13 @@ function renderRoutingHub() {
         </div>
       `;
     }).join('');
-    const outHtml = (plan.outliers || []).map(o => {
+    const outHtml = outliers.map(o => {
       const isAct = o.outlier_id === activeCid;
       return `
         <div class="rt-cluster-item outlier ${isAct ? 'active' : ''}" data-rt-cluster="${esc(o.outlier_id)}">
           <div class="rt-cluster-top">
             <span>${esc(o.label)}</span>
-            <span class="badge">${o.count} 页</span>
+            <span class="badge muted">${o.count} 页</span>
           </div>
           <div class="rt-cluster-sub"><span>自动隔离 · 不参与批标</span><span>仅预览</span></div>
         </div>
@@ -222,7 +307,7 @@ function renderRoutingHub() {
   const slotBox = $('rtSlotList');
   const curCl = _rtCurrentCluster(plan);
   if (slotBox) {
-    const isOutlierView = (plan.outliers || []).some(o => o.outlier_id === activeCid);
+    const isOutlierView = outliers.some(o => o.outlier_id === activeCid);
     if (isOutlierView) {
       slotBox.innerHTML = '<div class="muted" style="font-size:12px;padding:6px">当前查看的是自动隔离的异常/空白页，不参与批量 API 标框。</div>';
     } else if (!curCl || !(curCl.slots || []).length) {
@@ -233,7 +318,7 @@ function renderRoutingHub() {
         const isM4 = s.m4_engine === 'vlm_api';
         const isPulse = ROUTING_PULSE_SLOT === `${curCl.cluster_id}:${s.slot_id}`;
         return `
-          <div class="rt-slot-card ${isApi || isM4 ? 'is-api' : ''} ${isPulse ? 'is-pulse' : ''}" data-rt-slot-card="${esc(s.slot_id)}">
+          <div class="rt-slot-card ${isApi || isM4 ? 'is-api' : ''} ${isPulse ? 'is-pulse' : ''}" data-rt-slot-card="${esc(s.slot_id)}" data-rt-cid="${esc(curCl.cluster_id)}">
             <div class="rt-slot-head">
               <span>${esc(s.slot_id.toUpperCase())} · ${esc(s.label)}</span>
               <div class="rt-engine-seg">
@@ -245,7 +330,7 @@ function renderRoutingHub() {
               <span>本地 M3 均 <b>${s.m3_yolo_count_avg ?? 0}</b> 题</span>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer" title="可选附带 M4 小题号+填空行细框（仅用于 8904 视觉参考与训练库，不作为默认识字输入）">
                 <input type="checkbox" data-set-m4="1" data-cid="${esc(curCl.cluster_id)}" data-sid="${esc(s.slot_id)}" ${isM4 ? 'checked' : ''}>
-                <span>附 M4 细框(可选)</span>
+                <span>附 M4 细框</span>
               </label>
             </div>
             ${s.ai_reason ? `<div class="rt-ai-reason">AI 判定：${esc(s.ai_reason)}</div>` : ''}
@@ -259,10 +344,25 @@ function renderRoutingHub() {
       slotBox.querySelectorAll('[data-set-m4]').forEach(chk => {
         chk.onchange = () => sendRoutingSelect(chk.dataset.cid, chk.dataset.sid, { m4_engine: chk.checked ? 'vlm_api' : 'skip' });
       });
+      slotBox.querySelectorAll('[data-rt-slot-card]').forEach(card => {
+        const key = `${card.dataset.rtCid}:${card.dataset.rtSlotCard}`;
+        card.onmouseenter = () => {
+          if (ROUTING_HOVER_SLOT !== key) {
+            ROUTING_HOVER_SLOT = key;
+            drawRoutingCanvas();
+          }
+        };
+        card.onmouseleave = () => {
+          if (ROUTING_HOVER_SLOT === key) {
+            ROUTING_HOVER_SLOT = '';
+            drawRoutingCanvas();
+          }
+        };
+      });
     }
   }
 
-  // 3) 费用预估与执行按钮
+  // 3) 底部全宽预算与执行栏
   const est = plan.estimate || {};
   const running = Boolean(ROUTING_JOB?.running);
   if ($('rtEstCalls')) {
@@ -271,16 +371,22 @@ function renderRoutingHub() {
   }
   if ($('rtEstCost')) $('rtEstCost').textContent = `¥${Number(est.est_cost_cny || 0).toFixed(4)}`;
   if ($('btnRoutingExecute')) {
-    $('btnRoutingExecute').disabled = running || Number(est.selected_slots || 0) === 0;
-    $('btnRoutingExecute').textContent = running && ROUTING_JOB?.kind === 'execute'
+    const execBtn = $('btnRoutingExecute');
+    execBtn.disabled = running || Number(est.selected_slots || 0) === 0;
+    const ico = typeof uiIcon === 'function' ? uiIcon(running && ROUTING_JOB?.kind === 'execute' ? 'loader' : 'zap', 'ui-ico-xs') : '';
+    const txt = running && ROUTING_JOB?.kind === 'execute'
       ? `标框中 ${ROUTING_JOB.done}/${ROUTING_JOB.total}...`
       : '仅对选中区域执行 API 标框';
+    execBtn.innerHTML = `${ico}<span>${txt}</span>`;
   }
   if ($('btnRoutingAutoPlan')) {
-    $('btnRoutingAutoPlan').disabled = running;
-    $('btnRoutingAutoPlan').textContent = running && ROUTING_JOB?.kind === 'auto_plan'
+    const apBtn = $('btnRoutingAutoPlan');
+    apBtn.disabled = running;
+    const ico = typeof uiIcon === 'function' ? uiIcon(running && ROUTING_JOB?.kind === 'auto_plan' ? 'loader' : 'sparkles', 'ui-ico-xs') : '';
+    const txt = running && ROUTING_JOB?.kind === 'auto_plan'
       ? `AI 巡检中 ${ROUTING_JOB.done}/${ROUTING_JOB.total}...`
       : 'AI 自动选区';
+    apBtn.innerHTML = `${ico}<span>${txt}</span>`;
   }
   if ($('btnRoutingStop')) $('btnRoutingStop').classList.toggle('hidden', !running);
   if ($('rtExecMsg')) {
@@ -288,14 +394,17 @@ function renderRoutingHub() {
       ? (ROUTING_JOB?.message || '处理中...')
       : (plan.last_execution
         ? `上次执行：${plan.last_execution.succeeded} 页 · M3 +${plan.last_execution.m3_boxes_added} · 实花 ¥${Number(plan.last_execution.cost_cny || 0).toFixed(4)}`
-        : '点击右侧代表页蓝框或左侧开关即可选区；作图题不画蓝框属正常。');
+        : '点击画布蓝框或左侧槽位即可选区；未选中区保留免费本地 YOLO。');
     $('rtExecMsg').textContent = msg;
   }
 
-  // 4) 右栏工具条：层级 Tab + 页码翻页
+  // 4) 右栏工具条：层级 Tab + 缩放适配 + 页码翻页
   document.querySelectorAll('[data-rt-level]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.rtLevel === activeLevel);
   });
+  if ($('rtFitModeText')) {
+    $('rtFitModeText').textContent = ROUTING_FIT_MODE === 'page' ? '宽屏细节' : '整页全景';
+  }
   const grpPages = _rtCurrentGroupPages(plan);
   const curPid = ROUTING_PAGE?.page_id || av.page_id || '';
   const pIdx = Math.max(0, grpPages.indexOf(curPid));
@@ -320,7 +429,7 @@ function renderRoutingHub() {
   if (ROUTING_PAGE?.image_url) {
     const imgUrl = ROUTING_PAGE.image_url;
     if (ROUTING_IMG && ROUTING_IMG_URL === imgUrl && ROUTING_IMG.complete) {
-      drawRoutingCanvas();
+      requestAnimationFrame(() => drawRoutingCanvas());
     } else {
       ROUTING_IMG_URL = imgUrl;
       const im = new Image();
@@ -337,12 +446,22 @@ function renderRoutingHub() {
 
 function drawRoutingCanvas() {
   const cvs = $('rtCanvas');
+  const wrapEl = $('rtCanvasWrap');
   if (!cvs || !ROUTING_IMG || !ROUTING_PAGE || !ROUTING_PLAN) return;
+  if (wrapEl && wrapEl.clientWidth === 0) return;
   const ctx = cvs.getContext('2d');
   const natW = Number(ROUTING_PAGE.width || ROUTING_IMG.naturalWidth || 1000);
   const natH = Number(ROUTING_PAGE.height || ROUTING_IMG.naturalHeight || 1400);
-  const wrapW = Math.max(420, ($('rtCanvasWrap')?.clientWidth || 720) - 28);
-  const drawW = Math.min(820, wrapW);
+  const availW = Math.max(360, (wrapEl?.clientWidth || 860) - 34);
+  const availH = Math.max(320, (wrapEl?.clientHeight || 540) - 30);
+
+  let drawW;
+  if (ROUTING_FIT_MODE === 'page') {
+    const fitScale = Math.min(availW / Math.max(1, natW), availH / Math.max(1, natH));
+    drawW = Math.max(260, Math.round(natW * fitScale));
+  } else {
+    drawW = Math.min(940, availW);
+  }
   const scale = drawW / Math.max(1, natW);
   const drawH = Math.max(200, Math.round(natH * scale));
   cvs.width = drawW;
@@ -410,31 +529,34 @@ function drawRoutingCanvas() {
       const x1 = nb[0] * drawW, y1 = nb[1] * drawH, x2 = nb[2] * drawW, y2 = nb[3] * drawH;
       const isApi = s.m3_engine === 'vlm_api';
       const isM4 = s.m4_engine === 'vlm_api';
-      const isHi = av.highlight_slot === s.slot_id || ROUTING_PULSE_SLOT === `${curCl.cluster_id}:${s.slot_id}`;
+      const slotKey = `${curCl.cluster_id}:${s.slot_id}`;
+      const isHi = av.highlight_slot === s.slot_id || ROUTING_PULSE_SLOT === slotKey || ROUTING_HOVER_SLOT === slotKey;
       ROUTING_HIT_SLOTS.push({ slot_id: s.slot_id, cluster_id: curCl.cluster_id, x1, y1, x2, y2, m3_engine: s.m3_engine });
 
       ctx.save();
       if (isHi) {
-        ctx.shadowColor = isApi ? 'rgba(245, 158, 11, 0.7)' : 'rgba(37, 99, 235, 0.6)';
+        ctx.shadowColor = isApi ? 'rgba(245, 158, 11, 0.65)' : 'rgba(37, 99, 235, 0.55)';
         ctx.shadowBlur = 14;
       }
-      ctx.lineWidth = isHi ? 3.5 : (isApi ? 2.6 : 1.8);
+      ctx.lineWidth = isHi ? 3.2 : (isApi ? 2.6 : 1.8);
       ctx.strokeStyle = isApi ? '#d97706' : '#2563eb';
       if (isApi) ctx.setLineDash([8, 4]);
-      ctx.fillStyle = isApi ? 'rgba(245, 158, 11, 0.10)' : 'rgba(37, 99, 235, 0.04)';
+      ctx.fillStyle = isApi
+        ? (isHi ? 'rgba(245, 158, 11, 0.16)' : 'rgba(245, 158, 11, 0.10)')
+        : (isHi ? 'rgba(37, 99, 235, 0.10)' : 'rgba(37, 99, 235, 0.04)');
       ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
       ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
       ctx.setLineDash([]);
 
       // 顶部状态胶囊标签
       const badgeTxt = `${s.slot_id.toUpperCase()} · ${isApi ? (isM4 ? 'M3+M4 API' : 'M3 API') : (isM4 ? 'YOLO+M4 API' : '本地 YOLO')}`;
-      ctx.font = 'bold 11.5px "Microsoft YaHei", sans-serif';
+      ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
       const tw = ctx.measureText(badgeTxt).width;
-      const bx = x1, by = Math.max(0, y1 - 20);
+      const bx = x1, by = Math.max(0, y1 - 21);
       ctx.fillStyle = isApi ? '#d97706' : '#2563eb';
-      ctx.fillRect(bx, by, tw + 12, 20);
+      ctx.fillRect(bx, by, tw + 14, 21);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(badgeTxt, bx + 6, by + 14);
+      ctx.fillText(badgeTxt, bx + 7, by + 15);
       ctx.restore();
     }
   }
@@ -483,7 +605,7 @@ function handleRoutingSseEvent(ev) {
   if (!ev) return;
   if (ev.plan) ROUTING_PLAN = ev.plan;
   if (ev.routing_job) ROUTING_JOB = ev.routing_job;
-  const wrap = $('routingHubWrap');
+  const wrap = _rtWorkspaceEl();
   const isAi = ev.source === 'ai' || ev.active_view?.actor === 'ai' || ev.plan?.active_view?.actor === 'ai';
   if (wrap) wrap.classList.toggle('ai-live', isAi && (ev.action === 'view' || ev.action === 'select' || ev.status === 'running'));
 
@@ -548,18 +670,26 @@ function _bindRoutingEvents() {
   const sw1 = $('swApiPrelabel');
   if (sw1) {
     sw1.onchange = async () => {
+      const wantOn = sw1.checked;
       try {
         const res = await api('/api/routing/switches', {
           method: 'POST',
-          body: JSON.stringify({ batch_id: OVERVIEW?.active_batch?.batch_id || '', api_prelabel_enabled: sw1.checked }),
+          body: JSON.stringify({ batch_id: OVERVIEW?.active_batch?.batch_id || '', api_prelabel_enabled: wantOn }),
         });
         if (res.ok && res.plan) {
           ROUTING_PLAN = res.plan;
+          if (res.page) ROUTING_PAGE = res.page;
           renderRoutingSummary(OVERVIEW);
-          if (sw1.checked) loadRoutingPlan(OVERVIEW?.active_batch?.batch_id || '', true);
+          if (wantOn) {
+            await loadRoutingPlan(OVERVIEW?.active_batch?.batch_id || '', true);
+            const ws = _rtWorkspaceEl();
+            if (ws && !IS_MIRROR_MODE) {
+              requestAnimationFrame(() => ws.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+            }
+          }
         }
       } catch (err) {
-        sw1.checked = !sw1.checked;
+        sw1.checked = !wantOn;
         alert(err.message);
       }
     };
@@ -670,6 +800,15 @@ function _bindRoutingEvents() {
       } catch (err) { alert(err.message); }
     };
   }
+  if ($('btnRtFitMode')) {
+    $('btnRtFitMode').onclick = () => {
+      ROUTING_FIT_MODE = ROUTING_FIT_MODE === 'width' ? 'page' : 'width';
+      if ($('rtFitModeText')) {
+        $('rtFitModeText').textContent = ROUTING_FIT_MODE === 'page' ? '宽屏细节' : '整页全景';
+      }
+      drawRoutingCanvas();
+    };
+  }
   document.querySelectorAll('[data-rt-level]').forEach(btn => {
     btn.onclick = () => sendRoutingView({ level: btn.dataset.rtLevel });
   });
@@ -700,6 +839,65 @@ function _bindRoutingEvents() {
         sendRoutingSelect(hit.cluster_id, hit.slot_id, { m3_engine: nextEngine });
       }
     });
+    cvs.addEventListener('mousemove', e => {
+      if (!ROUTING_HIT_SLOTS.length) {
+        cvs.classList.remove('is-over-slot');
+        return;
+      }
+      const rect = cvs.getBoundingClientRect();
+      const x = (e.clientX - rect.left) * (cvs.width / Math.max(1, rect.width));
+      const y = (e.clientY - rect.top) * (cvs.height / Math.max(1, rect.height));
+      const hit = ROUTING_HIT_SLOTS.find(s => x >= s.x1 && x <= s.x2 && y >= s.y1 && y <= s.y2);
+      cvs.classList.toggle('is-over-slot', Boolean(hit));
+      const nextKey = hit ? `${hit.cluster_id}:${hit.slot_id}` : '';
+      if (nextKey !== ROUTING_HOVER_SLOT) {
+        ROUTING_HOVER_SLOT = nextKey;
+        drawRoutingCanvas();
+      }
+    });
+    cvs.addEventListener('mouseleave', () => {
+      cvs.classList.remove('is-over-slot');
+      if (ROUTING_HOVER_SLOT) {
+        ROUTING_HOVER_SLOT = '';
+        drawRoutingCanvas();
+      }
+    });
+  }
+
+  // 画布容器尺寸变化时自动重绘（转场动画中跳过，避免卡顿）
+  const wrapEl = $('rtCanvasWrap');
+  if (wrapEl && typeof ResizeObserver === 'function') {
+    let rafId = 0;
+    ROUTING_RESIZE_OBSERVER = new ResizeObserver(() => {
+      if (typeof isTransitionActive === 'function' && isTransitionActive()) return;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (ROUTING_PLAN?.switches?.api_prelabel_enabled && ROUTING_IMG && wrapEl.clientWidth > 0) {
+          drawRoutingCanvas();
+        }
+      });
+    });
+    ROUTING_RESIZE_OBSERVER.observe(wrapEl);
+  }
+
+  // 监听 body[data-work-mode] 变化：切换改试卷/模型迭代时立即同步选项条与蒸馏工作区，无需等待下一次轮询
+  if (typeof MutationObserver === 'function' && document.body) {
+    let lastObservedMode = document.body.dataset.workMode || '';
+    const modeObs = new MutationObserver(() => {
+      const curMode = document.body.dataset.workMode || 'grading';
+      if (curMode === lastObservedMode) return;
+      lastObservedMode = curMode;
+      if (!OVERVIEW) return;
+      syncFlowSwitchesUI(OVERVIEW, ROUTING_PLAN);
+      renderRoutingSummary(OVERVIEW);
+      if (curMode === 'iteration' && ROUTING_PLAN?.switches?.api_prelabel_enabled) {
+        setTimeout(() => {
+          if (document.body.dataset.workMode === 'iteration' && ROUTING_IMG) drawRoutingCanvas();
+        }, 320);
+      }
+    });
+    modeObs.observe(document.body, { attributes: true, attributeFilter: ['data-work-mode'] });
   }
 }
 

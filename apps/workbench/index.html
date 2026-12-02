@@ -543,11 +543,11 @@
     </div>
   </section>
 
-  <!-- ==================== 视图 3：改卷与导分（极简聚焦首屏 C 位） ==================== -->
+  <!-- ==================== 视图 3：改卷与导分 / 模型迭代 Step 3 主舞台 ==================== -->
   <section id="viewOverview" class="view-pane hidden">
-    <div class="card" id="batchCard" style="padding:15px 18px">
-      <div class="between">
-        <div>
+    <div class="card" id="batchCard">
+      <div class="between batch-head-row">
+        <div class="batch-title-block">
           <h2 id="activeBatchTitle">尚未导入试卷</h2>
           <div class="muted" id="activeBatchMeta">请先贴入试卷开始</div>
         </div>
@@ -578,7 +578,7 @@
         </div>
       </div>
 
-      <!-- 实时进度条 + 按需展开的 7 节点数据流向图（完成后自动收起，不挤占审阅入口） -->
+      <!-- 实时进度条 + 纯净 7 节点数据流监控仪表盘（完成后自动收起，不挤占蒸馏工作区与审阅入口） -->
       <div id="pipelineDashboard" class="pipe-dash hidden">
         <div class="pipe-head">
           <div class="pipe-head-left">
@@ -589,18 +589,18 @@
           <div class="row" style="gap:6px">
             <div class="pipe-meta" id="pipeMetaRow"></div>
             <button class="btn xs ghost hidden" id="btnOpenMemDialog" type="button" title="查看内存暂存 Crop 与预检详情"><i data-ico="zap" class="ui-ico-xs"></i><span>内存暂存</span></button>
-            <button class="btn xs ghost" id="btnToggleArch" type="button">展开流向图</button>
+            <button class="btn xs ghost btn-toggle-arch" id="btnToggleArch" type="button" aria-expanded="false" aria-controls="archStageBox"><span>展开流向图</span><i data-ico="chevronDown" class="ui-ico-xs arch-chev"></i></button>
           </div>
         </div>
         <div class="prog-nums" style="margin-bottom:5px">
-          <span id="pipeMainDesc" style="font-weight:500;color:#374151">准备中...</span>
+          <span id="pipeMainDesc" style="font-weight:500;color:var(--text)">准备中...</span>
           <span id="pipeMainPct" style="color:var(--primary)">0%</span>
         </div>
         <div class="prog-bar" id="pipeMainBarWrap"><i id="pipeMainBar" style="width:0%"></i></div>
 
-        <div class="arch-stage-box" id="archStageBox">
+        <div class="arch-stage-box hidden" id="archStageBox">
           <div class="arch-stage-bar">
-            <span style="font-weight:700;color:#374151">数据流向架构（实时数据驱动动效）</span>
+            <span class="arch-stage-title">数据流向监控（实时数据驱动动效 · 7 节点只读仪表盘）</span>
             <div class="arch-legend-items">
               <span class="arch-lg"><i class="arch-dot active"></i>运行中</span>
               <span class="arch-lg"><i class="arch-dot done"></i>已完成</span>
@@ -664,7 +664,7 @@
                 <div class="an-foot"><span>本地直出 · 零 API 费</span><b id="anM2Pct">0%</b></div>
               </div>
 
-              <!-- ④ M3 大题定位 + ⑤ 拼图大模型 API -->
+              <!-- ④ M3 大题定位 + ⑤ 拼图大模型 API（纯实时监控，无内嵌开关） -->
               <div class="pipe-lower-track">
                 <div class="arch-node is-idle" id="nodeM3">
                   <div class="an-head">
@@ -682,14 +682,6 @@
                     </div>
                   </div>
                   <div class="an-foot"><span id="anM3Foot">送下游 0 块</span><b id="anM3Pct">0%</b></div>
-                  <div class="node-switch-row" title="可选规则：开启后即时过滤未匹配到大题题号(cls=6)的 M3 单题杂框（如宽留白区产生的重叠半框）；可逆，随时关闭可无损还原">
-                    <label class="node-switch-lbl"><input type="checkbox" id="swFilterUnmatchedM3"><span>过滤无题号框</span></label>
-                    <span class="node-switch-pill" id="swFilterUnmatchedPill">保留全部</span>
-                  </div>
-                  <div class="node-switch-row iter-only-switch" title="默认关闭（100% 免费本地 YOLO）；开启后可按版面簇只选困难区域调用 VLM API 补标 M3/可选 M4 框">
-                    <label class="node-switch-lbl"><input type="checkbox" id="swApiPrelabel"><span>API 标框蒸馏</span></label>
-                    <span class="node-switch-pill" id="swApiPrelabelPill">纯 YOLO</span>
-                  </div>
                 </div>
 
                 <div class="arch-node is-idle" id="nodeApi">
@@ -704,13 +696,6 @@
                     </div>
                   </div>
                   <div class="an-foot"><span id="anApiFoot">已转 0 处</span><b id="anApiPct">0%</b></div>
-                  <div class="node-switch-row iter-only-switch" title="迭代模式默认关闭（¥0）；开启后仅以当前最新 M3 单题框为唯一输入执行手写识字（不依赖 M4）">
-                    <label class="node-switch-lbl"><input type="checkbox" id="swHandwritingOcr"><span>手写识字</span></label>
-                    <div class="row" style="gap:4px">
-                      <span class="node-switch-pill" id="swHandwritingOcrPill">关闭 · ¥0</span>
-                      <button type="button" class="node-mini-btn hidden" id="btnRunTranscribeSwitch">识字</button>
-                    </div>
-                  </div>
                 </div>
               </div>
 
@@ -747,95 +732,163 @@
         </details>
       </div>
 
-      <!-- 模型迭代专属：Step 3 版面聚类 & 代表页分层路由蒸馏画布（Switch 1 展开，改卷模式完全隐藏） -->
-      <div id="routingHubWrap" class="routing-hub-wrap hidden">
-        <div class="routing-summary-strip">
-          <div class="routing-summary-left">
-            <span class="badge ok">版面聚类路由</span>
-            <span id="routingSummaryText" class="muted">正在加载聚类结果...</span>
-          </div>
-          <div class="row" style="gap:6px">
-            <button class="btn xs ghost" id="btnRoutingRecluster" type="button" title="重新执行版面自动聚类">重新聚类</button>
-            <button class="btn sm" id="btnToggleRoutingPanel" type="button">打开 API 标框蒸馏画布 ▾</button>
-          </div>
+      <!-- 统一处理选项条（同级独立承载 3 项开关；改试卷模式仅轻显无题号过滤，模型迭代模式完整展示 3 项） -->
+      <div id="step3OptionsBar" class="step3-options-bar hidden" role="group" aria-label="识别与后处理选项">
+        <div class="opt-bar-head">
+          <i data-ico="sliders" class="ui-ico-xs"></i>
+          <span>处理选项</span>
         </div>
+        <div class="opt-bar-items">
+          <label class="opt-chip" id="optFilterUnmatchedM3" title="可选规则：开启后即时过滤未匹配到大题题号(cls=6)的 M3 单题杂框（如宽留白区产生的重叠半框）；可逆，随时关闭可无损还原">
+            <span class="opt-toggle">
+              <input type="checkbox" id="swFilterUnmatchedM3">
+              <span class="opt-toggle-track" aria-hidden="true"></span>
+            </span>
+            <i data-ico="filter" class="ui-ico-xs opt-ico"></i>
+            <span class="opt-name">过滤无题号框</span>
+            <span class="opt-status-pill" id="swFilterUnmatchedPill">保留全部</span>
+          </label>
 
-        <div id="routingHubBody" class="routing-body hidden">
-          <div class="routing-sidebar">
-            <div class="rt-sec-title">
-              <span>版面簇（自动聚类）</span>
-              <button class="btn xs soft" id="btnRoutingAutoPlan" type="button" title="让视觉大模型巡检每个版面簇的代表页，实时高亮标出本地 YOLO 切不好的区域">AI 自动选区</button>
-            </div>
-            <div id="rtClusterList" class="rt-cluster-list"></div>
+          <label class="opt-chip iter-only-option" id="optApiPrelabel" title="默认关闭（100% 免费本地 YOLO）；开启后展开宽屏「聚类与选区蒸馏」工作区，按版面簇只选困难区调用 VLM API 补标">
+            <span class="opt-toggle">
+              <input type="checkbox" id="swApiPrelabel">
+              <span class="opt-toggle-track" aria-hidden="true"></span>
+            </span>
+            <i data-ico="sparkles" class="ui-ico-xs opt-ico"></i>
+            <span class="opt-name">API 标框蒸馏</span>
+            <span class="opt-status-pill" id="swApiPrelabelPill">纯 YOLO</span>
+          </label>
 
-            <div class="rt-sec-title" style="margin-top:2px">
-              <span>当前簇非选答题区槽位</span>
-              <span class="muted" style="font-weight:500">点击右侧蓝框亦可切换</span>
-            </div>
-            <div id="rtSlotList" class="rt-slot-list"></div>
-
-            <div class="rt-cost-box">
-              <div class="rt-cost-line">
-                <span class="muted" id="rtEstCalls">M3 0 次</span>
-                <span class="rt-cost-num" id="rtEstCost">¥0.0000</span>
-              </div>
-              <div class="row" style="gap:6px;align-items:center;font-size:11.5px">
-                <span class="muted">预算上限(¥)</span>
-                <input id="rtMaxCostInput" type="number" min="0" step="0.5" value="5" class="input" style="width:72px;padding:3px 7px;font-size:12px" title="0 表示不限">
-                <span class="muted" style="margin-left:auto">仅改选中区</span>
-              </div>
-              <div class="row" style="gap:6px">
-                <button class="btn primary sm" id="btnRoutingExecute" type="button" style="flex:1" disabled>仅对选中区域执行 API 标框</button>
-                <button class="btn danger sm hidden" id="btnRoutingStop" type="button">停止</button>
-              </div>
-              <div id="rtExecMsg" class="muted" style="font-size:11px;line-height:1.4"></div>
-            </div>
-          </div>
-
-          <div class="routing-stage">
-            <div class="routing-toolbar">
-              <div class="rt-level-tabs" role="tablist" aria-label="框显示层级">
-                <button type="button" class="rt-level-tab" data-rt-level="m1">M1 版面</button>
-                <button type="button" class="rt-level-tab" data-rt-level="m2">M2 选择</button>
-                <button type="button" class="rt-level-tab active" data-rt-level="m3">M3 大题</button>
-                <button type="button" class="rt-level-tab" data-rt-level="m4">M4 细框</button>
-                <button type="button" class="rt-level-tab" data-rt-level="all">全部</button>
-              </div>
-              <div class="row" style="gap:6px">
-                <button class="btn xs" id="btnRtPrevPage" type="button">上一页</button>
-                <span id="rtPageLabel" class="muted" style="font-size:12px;font-weight:600">代表页</span>
-                <button class="btn xs" id="btnRtNextPage" type="button">下一页</button>
-              </div>
-            </div>
-            <div class="routing-canvas-wrap" id="rtCanvasWrap">
-              <div id="rtAiToast" class="rt-ai-toast hidden"></div>
-              <canvas id="rtCanvas" width="720" height="960"></canvas>
-            </div>
-            <div class="routing-foot-legend">
-              <div class="row" style="gap:10px;flex-wrap:wrap">
-                <span><i class="rt-lg-dot" style="background:#16a34a"></i>选择(绿浅→深)</span>
-                <span><i class="rt-lg-dot" style="background:#2563eb"></i>填空/大题(蓝浅→深)</span>
-                <span><i class="rt-lg-dot" style="background:#eab308"></i>M4细框(黄浅→深)</span>
-                <span><i class="rt-lg-dot" style="background:#d97706"></i>已选 API 补标区</span>
-              </div>
-              <span>提示：点击蓝框直接切换 YOLO / API · 作图题无蓝框属正常设计</span>
-            </div>
+          <div class="opt-chip-group iter-only-option" id="optHandwritingOcrWrap">
+            <label class="opt-chip" id="optHandwritingOcr" title="迭代模式默认关闭（¥0）；开启后仅以当前最新 M3 单题框为唯一输入执行手写识字（不依赖 M4）">
+              <span class="opt-toggle">
+                <input type="checkbox" id="swHandwritingOcr">
+                <span class="opt-toggle-track" aria-hidden="true"></span>
+              </span>
+              <i data-ico="pen" class="ui-ico-xs opt-ico"></i>
+              <span class="opt-name">手写识字 API</span>
+              <span class="opt-status-pill" id="swHandwritingOcrPill">关闭 · ¥0</span>
+            </label>
+            <button type="button" class="btn xs soft opt-action-btn hidden" id="btnRunTranscribeSwitch" title="仅以当前最新 M3 单题框执行手写识字 API"><i data-ico="play" class="ui-ico-xs"></i><span>执行识字</span></button>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="overview-grid">
-      <div class="card">
-        <div class="between" style="margin-bottom:10px">
+    <!-- 模型迭代专属：独立全宽聚焦工作区「聚类与选区蒸馏」（改卷模式 100% 隐藏） -->
+    <section id="routingWorkspace" class="card routing-workspace routing-hub-wrap hidden" aria-label="聚类与选区蒸馏工作区">
+      <div class="routing-summary-strip rw-header">
+        <div class="routing-summary-left">
+          <span class="rw-title-wrap">
+            <i data-ico="layers" class="ui-ico rw-title-ico"></i>
+            <strong class="rw-title">聚类与选区蒸馏</strong>
+          </span>
+          <span id="routingModeBadge" class="badge ok">本地 YOLO</span>
+          <span id="routingSummaryText" class="muted">正在加载聚类结果...</span>
+        </div>
+        <div class="row rw-header-actions">
+          <button class="btn xs ghost" id="btnRoutingRecluster" type="button" title="重新执行版面自动聚类"><i data-ico="refresh" class="ui-ico-xs"></i><span>重新聚类</span></button>
+          <button class="btn sm soft hidden" id="btnRoutingAutoPlan" type="button" title="让视觉大模型巡检每个版面簇的代表页，实时高亮标出本地 YOLO 切不好的区域"><i data-ico="sparkles" class="ui-ico-xs"></i><span>AI 自动选区</span></button>
+          <button class="btn sm primary" id="btnToggleRoutingPanel" type="button" aria-expanded="false" aria-controls="routingHubBody"><i data-ico="sparkles" class="ui-ico-xs"></i><span>进入蒸馏工作区</span></button>
+        </div>
+      </div>
+
+      <div id="routingHubBody" class="routing-body hidden">
+        <div class="routing-sidebar">
+          <div class="rt-side-section">
+            <div class="rt-sec-title">
+              <span>版面簇（自动聚类）</span>
+              <span class="rt-sec-hint" id="rtClusterCountTag">0 簇</span>
+            </div>
+            <div id="rtClusterList" class="rt-cluster-list"></div>
+          </div>
+
+          <div class="rt-side-section rt-side-slots">
+            <div class="rt-sec-title">
+              <span>非选答题区槽位</span>
+              <span class="rt-sec-hint">点击画布蓝框亦可切换</span>
+            </div>
+            <div id="rtSlotList" class="rt-slot-list"></div>
+          </div>
+        </div>
+
+        <div class="routing-stage">
+          <div class="routing-toolbar">
+            <div class="rt-level-tabs" role="tablist" aria-label="框显示层级">
+              <button type="button" class="rt-level-tab" data-rt-level="m1">M1 版面</button>
+              <button type="button" class="rt-level-tab" data-rt-level="m2">M2 选择</button>
+              <button type="button" class="rt-level-tab active" data-rt-level="m3">M3 大题</button>
+              <button type="button" class="rt-level-tab" data-rt-level="m4">M4 细框</button>
+              <button type="button" class="rt-level-tab" data-rt-level="all">全部</button>
+            </div>
+            <div class="row rt-stage-controls">
+              <button class="btn xs ghost" id="btnRtFitMode" type="button" title="在「宽屏细节」与「整页全景」之间切换画布缩放"><i data-ico="search" class="ui-ico-xs"></i><span id="rtFitModeText">整页全景</span></button>
+              <span class="rt-toolbar-sep" aria-hidden="true"></span>
+              <button class="btn xs" id="btnRtPrevPage" type="button"><i data-ico="arrowLeft" class="ui-ico-xs"></i><span>上一页</span></button>
+              <span id="rtPageLabel" class="rt-page-label">代表页</span>
+              <button class="btn xs" id="btnRtNextPage" type="button"><span>下一页</span><i data-ico="arrowRight" class="ui-ico-xs"></i></button>
+            </div>
+          </div>
+          <div class="routing-canvas-wrap" id="rtCanvasWrap">
+            <div id="rtAiToast" class="rt-ai-toast hidden"></div>
+            <canvas id="rtCanvas" width="840" height="1120"></canvas>
+          </div>
+          <div class="routing-foot-legend">
+            <div class="row" style="gap:12px;flex-wrap:wrap">
+              <span><i class="rt-lg-dot" style="background:#16a34a"></i>选择(绿浅→深)</span>
+              <span><i class="rt-lg-dot" style="background:#2563eb"></i>填空/大题(蓝浅→深)</span>
+              <span><i class="rt-lg-dot" style="background:#eab308"></i>M4 细框(黄浅→深)</span>
+              <span><i class="rt-lg-dot" style="background:#d97706"></i>已选 API 补标区</span>
+            </div>
+            <span>提示：点击蓝框直接切换 YOLO / API · 作图题无蓝框属正常设计</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 独立全宽预算与执行栏（展开蒸馏工作区时展示） -->
+      <div id="routingExecBar" class="rw-exec-bar hidden">
+        <div class="rw-exec-metrics">
+          <div class="rw-cost-pill">
+            <span class="rw-cost-lbl">预计调用</span>
+            <strong id="rtEstCalls">M3 0 次</strong>
+          </div>
+          <div class="rw-cost-pill is-price">
+            <span class="rw-cost-lbl">预估费用</span>
+            <span class="rt-cost-num" id="rtEstCost">¥0.0000</span>
+          </div>
+          <div id="rtExecMsg" class="rw-exec-msg">点击画布蓝框或左侧槽位即可选区；作图题不画蓝框属正常。</div>
+        </div>
+        <div class="rw-exec-actions">
+          <label class="rw-budget-field" title="0 表示不限费用">
+            <span class="muted">预算上限(¥)</span>
+            <input id="rtMaxCostInput" type="number" min="0" step="0.5" value="5" class="input rw-budget-input">
+          </label>
+          <button class="btn danger sm hidden" id="btnRoutingStop" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
+          <button class="btn primary sm rw-exec-cta" id="btnRoutingExecute" type="button" disabled><i data-ico="zap" class="ui-ico-xs"></i><span>仅对选中区域执行 API 标框</span></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下方主任务与协作区：单人本机默认全宽聚焦审核任务，协作动态收拢为轻量胶囊，多人接入或点击时平滑展开 -->
+    <div id="overviewMainArea" class="overview-grid is-solo">
+      <div class="card overview-tasks-card" id="overviewTasks">
+        <div class="between overview-tasks-head">
           <div>
             <h2>审核任务</h2>
             <div class="muted">点「进去审」自动领取下一张未审试卷</div>
           </div>
-          <button class="btn xs" id="btnRefreshOverview" type="button">刷新</button>
+          <div class="row overview-tasks-tools">
+            <button id="btnCollabCapsule" class="collab-capsule" type="button" aria-expanded="false" aria-controls="collabPanel" title="查看局域网协作在线成员与审阅榜">
+              <i class="collab-cap-dot" id="collabCapDot"></i>
+              <i data-ico="share" class="ui-ico-xs"></i>
+              <span id="collabCapsuleText">本机单人 · 协作</span>
+              <i data-ico="chevronDown" class="ui-ico-xs collab-cap-chev"></i>
+            </button>
+            <button class="btn xs" id="btnRefreshOverview" type="button"><i data-ico="refresh" class="ui-ico-xs"></i><span>刷新</span></button>
+          </div>
         </div>
         <div id="taskGrid" class="task-grid"></div>
-        <details id="secondaryWrap" class="hidden" style="margin-top:12px;padding-top:9px;border-top:1px dashed var(--line)">
+        <details id="secondaryWrap" class="hidden overview-secondary-wrap">
           <summary class="muted" style="cursor:pointer;font-size:12px">更多可选工具：批量标框 (M1/M2/M3/M4) 与涂卡审核（训练用）</summary>
           <div class="row" style="margin-top:9px">
             <button class="btn xs" type="button" data-open-annotate="m1">M1 版面</button>
@@ -847,18 +900,26 @@
         </details>
       </div>
 
-      <div class="card">
-        <h2>协作动态</h2>
-        <div class="muted" style="margin-bottom:10px">在线成员与累计审阅量</div>
-        <div style="margin-bottom:12px">
-          <div style="font-weight:600;font-size:12.5px;color:var(--muted);margin-bottom:5px">在线</div>
+      <aside class="card collab-panel hidden" id="collabPanel" aria-label="协作动态">
+        <div class="between collab-panel-head">
+          <div>
+            <h2 class="h-ico"><i data-ico="share" class="ui-ico"></i><span>协作动态</span></h2>
+            <div class="muted" id="collabPanelSub">在线成员与累计审阅量</div>
+          </div>
+          <div class="row" style="gap:4px">
+            <button class="btn xs ghost hidden" id="btnCollabInvite" type="button" title="复制局域网链接邀请同网设备协作"><i data-ico="externalLink" class="ui-ico-xs"></i><span>邀请</span></button>
+            <button class="btn xs ghost" id="btnCloseCollabPanel" type="button" title="收起协作动态"><i data-ico="x" class="ui-ico-xs"></i></button>
+          </div>
+        </div>
+        <div class="collab-section">
+          <div class="collab-sec-lbl">在线成员</div>
           <div id="onlineList"><span class="muted">仅你在线</span></div>
         </div>
-        <div>
-          <div style="font-weight:600;font-size:12.5px;color:var(--muted);margin-bottom:5px">审阅榜</div>
+        <div class="collab-section">
+          <div class="collab-sec-lbl">审阅榜</div>
           <div id="leaderboard"><div class="muted">暂无记录</div></div>
         </div>
-      </div>
+      </aside>
     </div>
   </section>
 
