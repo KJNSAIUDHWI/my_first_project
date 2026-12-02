@@ -394,12 +394,12 @@
   .step-desc{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
   .step-tab.active .step-desc{color:var(--tab-accent, var(--step-accent));font-weight:600}
 
-  /* 视图转场舞台与步骤色阶细条：静止零 3D/will-change 负担；转场时临时启用双卡定位叠加，杜绝 ID 选择器覆盖 position 导致卡片掉到下方 */
+  /* 视图转场舞台与步骤色阶细条：静止零 3D/will-change 负担；转场时不加 contain:paint 避免裁切多卡视图阴影 */
   .view-stage{position:relative}
   .view-pane{position:relative}
   .view-pane.is-animating{will-change:transform,opacity;backface-visibility:hidden}
-  .view-stage > .view-pane.is-leaving{position:absolute !important;top:0;left:0;right:0;width:100%;pointer-events:none;z-index:1;margin:0 !important;contain:layout paint}
-  .view-stage > .view-pane.is-entering{position:relative;z-index:2;contain:layout paint}
+  .view-stage > .view-pane.is-leaving{position:absolute !important;top:0;left:0;right:0;width:100%;pointer-events:none;z-index:1;margin:0 !important}
+  .view-stage > .view-pane.is-entering{position:relative;z-index:2}
   #viewCheck.card,#viewIngest.card{overflow:hidden}
   #viewOverview > #batchCard,#viewTrain > #trainDbCard{position:relative;overflow:hidden}
   #viewCheck.card::before,#viewIngest.card::before,#viewOverview > #batchCard::before,#viewTrain > #trainDbCard::before{

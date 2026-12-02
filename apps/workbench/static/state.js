@@ -343,10 +343,11 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
   const oldH = oldEl.offsetHeight || 0;
   if (stage && oldH > 0) stage.style.minHeight = oldH + 'px';
   const sign = dir >= 0 ? 1 : -1;
+  const flipOriginY = Math.min(240, Math.max(140, Math.round((oldH || 520) * 0.38)));
 
   return new Promise(resolve => {
     oldEl.classList.add('is-animating');
-    oldEl.style.transformOrigin = '50% 42%';
+    oldEl.style.transformOrigin = `50% ${flipOriginY}px`;
     const half1 = oldEl.animate(
       [
         { opacity: 1, transform: 'perspective(1800px) rotateY(0deg) scale(1)' },
@@ -395,7 +396,7 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
         return;
       }
       newEl.classList.add('is-animating');
-      newEl.style.transformOrigin = '50% 42%';
+      newEl.style.transformOrigin = `50% ${flipOriginY}px`;
       const half2 = newEl.animate(
         [
           { opacity: 0.68, transform: `perspective(1800px) rotateY(${-sign * 84}deg) scale(0.962)` },
@@ -464,10 +465,10 @@ function applyViewDOM(view, opts = null) {
 }
 
 /**
- * 模式内步骤切换：双卡片零重排定位叠加 + 轻度 3D 翻书页斜角（约 7.5° 透视微偏转），
- * - 离场卡严格 position:absolute 覆盖顶齐，杜绝任何卡被顶到下方；
- * - 仅测量一次 prevH，无第二次强制同步重排，且延迟重型 DOM 回调至动画落定后执行；
- * - 快速连点自动递增序号取消残余动画并带兜底计时器，绝不卡死。
+ * 模式内步骤切换：利落的横向共享轴错峰滑切（Shared-Axis X）：
+ * - 摒弃 1400px 宽屏边缘轴 3D 透视旋转（此前 left/right 轴 + rotateY 会把对侧边角拉大 14% 并冲入步骤条）；
+ * - 退场卡 0→110ms 加速滑出淡去，入场卡 45→260ms 顺滑减速落位，全程纯 GPU translate3d + opacity，
+ *   无双页叠影糊屏、无阴影硬裁切、无文字发虚与垂直抖动；快速连点自动递增序号安全中断并带兜底计时器。
  */
 function playPageTurnTransition(prevView, nextView, dir, onAfter = null) {
   const prevEl = $(VIEW_EL_MAP[prevView]);
@@ -506,24 +507,36 @@ function playPageTurnTransition(prevView, nextView, dir, onAfter = null) {
   if (stage && prevH > 0) stage.style.minHeight = prevH + 'px';
 
   const sign = dir >= 0 ? 1 : -1;
-  prevEl.style.transformOrigin = sign > 0 ? 'left center' : 'right center';
-  nextEl.style.transformOrigin = sign > 0 ? 'right center' : 'left center';
+  prevEl.style.transformOrigin = '50% 0%';
+  nextEl.style.transformOrigin = '50% 0%';
 
-  const dur = 235;
-  const timing = { duration: dur, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' };
+  const outDur = 110;
+  const inDelay = 45;
+  const inDur = 215;
+  const totalDur = inDelay + inDur;
+
   const animOut = prevEl.animate(
     [
-      { opacity: 1, transform: 'perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
-      { opacity: 0, transform: `perspective(1600px) translate3d(${-sign * 36}px, 0, 0) rotateY(${-sign * 7.5}deg) scale(0.986)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      { opacity: 0, transform: `translate3d(${-sign * 34}px, 0, 0)` },
     ],
-    { ...timing, fill: 'forwards' }
+    {
+      duration: outDur,
+      easing: 'cubic-bezier(0.4, 0, 1, 1)',
+      fill: 'forwards',
+    }
   );
   const animIn = nextEl.animate(
     [
-      { opacity: 0, transform: `perspective(1600px) translate3d(${sign * 40}px, 0, 0) rotateY(${sign * 8}deg) scale(0.988)` },
-      { opacity: 1, transform: 'perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
+      { opacity: 0, transform: `translate3d(${sign * 42}px, 0, 0)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
     ],
-    timing
+    {
+      delay: inDelay,
+      duration: inDur,
+      easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+      fill: 'backwards',
+    }
   );
 
   _activeStepAnimOut = animOut;
@@ -545,10 +558,11 @@ function playPageTurnTransition(prevView, nextView, dir, onAfter = null) {
     scheduleViewSvgLayout(nextView);
     if (typeof onAfter === 'function') onAfter();
   };
+  animOut.onfinish = () => { if (_activeStepAnimOut === animOut) _activeStepAnimOut = null; };
+  animOut.oncancel = () => { if (_activeStepAnimOut === animOut) _activeStepAnimOut = null; };
   animIn.onfinish = finish;
   animIn.oncancel = () => { if (_activeStepAnimIn === animIn) _activeStepAnimIn = null; };
-  animOut.oncancel = () => { if (_activeStepAnimOut === animOut) _activeStepAnimOut = null; };
-  _stepFallbackTimer = setTimeout(finish, dur + 120);
+  _stepFallbackTimer = setTimeout(finish, totalDur + 120);
 }
 
 function setView(view, opts = null) {

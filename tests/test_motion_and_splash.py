@@ -164,8 +164,18 @@ class TestLauncherSplashAndUiMotionContracts(unittest.TestCase):
 
         # 2) 步骤退场卡强制 position:absolute !important 且不被 #viewCheck.card / #viewIngest.card 覆盖，ResizeObserver 转场期跳过
         self.assertIn(".view-stage > .view-pane.is-leaving{position:absolute !important;", wb_css)
+        self.assertNotIn("contain:layout paint", wb_css)
         self.assertNotIn("#viewCheck.card,#viewIngest.card,#viewOverview > #batchCard,#viewTrain > #trainDbCard{position:relative", wb_css)
         self.assertIn("isTransitionActive()", tr_js)
+
+        # 2b) 步骤切换采用错峰横向 Shared-Axis X 滑切，禁止边缘轴 3D 透视旋转把对侧边角拉入步骤条
+        st_js = (ROOT / "apps" / "workbench" / "static" / "state.js").read_text(encoding="utf-8")
+        pt_block = st_js.split("function playPageTurnTransition(", 1)[1].split("function setView(", 1)[0]
+        self.assertNotIn("left center", pt_block)
+        self.assertNotIn("right center", pt_block)
+        self.assertNotIn("rotateY(", pt_block)
+        self.assertIn("fill: 'backwards'", pt_block)
+        self.assertIn("delay: inDelay", pt_block)
 
         # 3) 顶栏 VLM 胶囊内 API 按钮不得被 .btn.sm 的 min-height:31px 撑爆
         self.assertIn(".topbar-actions .btn.sm.vlm-quick-cfg-btn", wb_css)
