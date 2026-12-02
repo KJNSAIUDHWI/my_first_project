@@ -42,8 +42,8 @@ def _read_json_safe(path: Path, retries: int = 8, delay: float = 0.04):
 
 
 def _find_local_katex_cache(exclude_dir: Path) -> Path | None:
-    """优先复用本机已有批次或 tools/vendor/katex 缓存，离线也能瞬间加载公式字体。"""
-    candidates = [ROOT_DIR / 'tools' / 'vendor' / 'katex']
+    """优先复用本机已有批次的 KaTeX 缓存，离线也能瞬间加载公式字体。"""
+    candidates: list[Path] = []
     batches_dir = ROOT_DIR / 'batches'
     if batches_dir.is_dir():
         for p in sorted(batches_dir.iterdir(), reverse=True):

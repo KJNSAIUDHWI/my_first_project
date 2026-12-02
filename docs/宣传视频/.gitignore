@@ -1,0 +1,8 @@
+node_modules/
+dist/
+out/
+.remotion/
+.DS_Store
+.env
+*.mp4
+*.log

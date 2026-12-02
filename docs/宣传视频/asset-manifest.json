@@ -1,0 +1,416 @@
+{
+  "source_result_sha256": "6e5b02e5422bf8c3fbaf8671bc935c198464e41f19c2b88615d82eb8a28ae833",
+  "page_id": "p004",
+  "assets": [
+    {
+      "file": "paper.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "e46a3dfeb60f90d10e29c4b7bf9e64d54356179f6368479bc5a0f8030f02e332"
+    },
+    {
+      "file": "p000_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p000.jpg",
+      "sha256": "82c811e5dab28d6300465eec25c7c1580c13ecff3b2638e76c323411aadf4a73"
+    },
+    {
+      "file": "p001_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p001.jpg",
+      "sha256": "84593cf98eb1280b15f48a4384107e18d8adcc9025c2ed16af809c9516643706"
+    },
+    {
+      "file": "p002_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p002.jpg",
+      "sha256": "d7394387a48e45fc9a24f4ec58a593fcdcd84ac0d54d406c105b63a40c56f200"
+    },
+    {
+      "file": "p003_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p003.jpg",
+      "sha256": "384315e314dcf850de4e3cae0d951e91aeeb685d3ca4e62b8fa9e3d893fc3405"
+    },
+    {
+      "file": "p004_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "14ef8deed5327cbd0600d18447a4415f6a266a23caac1b141f3f59510da89e2e"
+    },
+    {
+      "file": "p005_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p005.jpg",
+      "sha256": "e8b9223d92f62754d8760ca523c21eb6f6ee964a92ed824da764fa8ebcd49217"
+    },
+    {
+      "file": "p006_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p006.jpg",
+      "sha256": "8218dbf5bea5b93dc743f58d78a9402f8fa84895579db00b9a4e558aac6d591c"
+    },
+    {
+      "file": "p007_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p007.jpg",
+      "sha256": "d7e667a1ddc4cfc91d36e1e854abde11e1b9e598e42b52e6880a7d0e1d54cb5c"
+    },
+    {
+      "file": "p008_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p008.jpg",
+      "sha256": "c9ff6d1140bd226d5f416e83647635fd26d4e17e2bd2b7fa10b7ee3421d7d2d6"
+    },
+    {
+      "file": "p009_thumb.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p009.jpg",
+      "sha256": "6ef03593e13453fb44bc434715edcf6232e5191d2aba72d31e8ed6341817b29c"
+    },
+    {
+      "file": "p004_000.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_000.png",
+      "sha256": "04d838f9d0aef7d3ebf3588e02e4318117de1d46ae196d92b04a50a704c4f599"
+    },
+    {
+      "file": "p004_001.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_001.png",
+      "sha256": "c15488afef0d7d6160097c05d2678417ac044083027f346175a72ab0f305577b"
+    },
+    {
+      "file": "p004_002.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_002.png",
+      "sha256": "a5191cbe19742b2485aebe27d89d3d1644df4cdb5d63450cb60c0a2f4fa49a41"
+    },
+    {
+      "file": "p004_003.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_003.png",
+      "sha256": "602460c5c0dc9a127a9535f5e10b4001e67f0d5e5d0fe537a9ba05d4d6c5019f"
+    },
+    {
+      "file": "p004_004.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_004.png",
+      "sha256": "633b580ca2f384b67ee05d6222d76dabecc71c7abe791263b70bae97ac8e0357"
+    },
+    {
+      "file": "p004_005.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_005.png",
+      "sha256": "69c27f3fa63544e7eeb8ab979b1e9c68b3ccef4dcacd042b21899fdfd226732f"
+    },
+    {
+      "file": "p004_006.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_006.png",
+      "sha256": "616d643b20091c6126164e7c05d7d2fc54c0c0e79ffff7316cd96f45edd65c37"
+    },
+    {
+      "file": "p004_007.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_007.png",
+      "sha256": "cf659a24610610fddf5d0eef832c2aaac0b5600b964e57f8f40353bb82f4722a"
+    },
+    {
+      "file": "p004_008.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_008.png",
+      "sha256": "dcceb89c222321f7ed155266c11a1f88fc176bd93090756df2d27795a7b03ce9"
+    },
+    {
+      "file": "p004_009.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_009.png",
+      "sha256": "84a895d1cf04634b13c752649d86fdf77bfaf4deb2cc8987f99c1d838924d208"
+    },
+    {
+      "file": "p004_011.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "547b35479e8b1dd6767736a81283ba234b7baeb6c28749d597c4059eb0a4480b"
+    },
+    {
+      "file": "p004_012.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "a95e3dd9a91db19cf83089ebbd0c1976de3faf7646d092eaec97f8f2578cd457"
+    },
+    {
+      "file": "p004_013.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "c8629eedabf7243e204cce7beec83358adc3722a7bf630a33f15bfec3eb28c7f"
+    },
+    {
+      "file": "p004_014.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "4367fe505dbdc6facd663744c6183690d148b05283d475d1464c5f04b972ca20"
+    },
+    {
+      "file": "p004_015.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "3582f92150d78b1319a0ab09812f30708b68c1803d8bea1b7bc772b45755d85a"
+    },
+    {
+      "file": "p004_016.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "5f463f520bf98f770acb522e923688d5881fa86e662aedad678ef71eaa3425ed"
+    },
+    {
+      "file": "p004_017.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "f84cd561ae7c33e7715af4c6ec7fa9f449e6d803bd10c7542ef2a99b6fd0ebb6"
+    },
+    {
+      "file": "p004_018.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "e6bff88565624e2add77f1345706b32deeb2e414e1611272e66bc5d44695ea7d"
+    },
+    {
+      "file": "p004_019.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "e37fff1b46b4b3d3b24caa48c9ac76880530de4b7b386009d54acf28b234fac4"
+    },
+    {
+      "file": "p004_020.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "67ba299ab20d85355ca68cb93bb5d2490a67d56a23df5fcc89ce93008900f574"
+    },
+    {
+      "file": "p004_021.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "9b508f79d211d8e3fd6ccec37e8e55ac11f07f2ba4b907d9187dd2a36a5110cc"
+    },
+    {
+      "file": "p004_022.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "d2ed3c3d66e7fed4ce507862f3b661dac8d09a8c09e59f0e24f5b0819b99433b"
+    },
+    {
+      "file": "g005.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\grids\\g005.png",
+      "sha256": "32dbb0ca5c724b14323d9dbee74e6d8dcc0c3718b935c964104964eec4bc4efb"
+    },
+    {
+      "file": "p003_003.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_003.png",
+      "sha256": "8565c75ab758fc4c4d930122eaae0aeb105471357546050c43d26660d74e5e10"
+    },
+    {
+      "file": "p003_016.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_016.png",
+      "sha256": "09bdfb0377c8bc18796e30ece1afece7357a68801cffe5bc35b789fabe0258c6"
+    },
+    {
+      "file": "p003_017.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_017.png",
+      "sha256": "89fa620a12abcc373381625cd4cbdb23e9c3a321c904f4e9b32e3ed6681332da"
+    },
+    {
+      "file": "p003_018.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_018.png",
+      "sha256": "cff80afad6c26e08aec4bbbaab0475f44560d58c5cf0e5ad854bfbbea43ed787"
+    },
+    {
+      "file": "p003_019.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_019.png",
+      "sha256": "103806249d96eaee0e7fc9d921a6f24b2a30d1f44bfda45d0148f675407fe58b"
+    },
+    {
+      "file": "p003_020.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_020.png",
+      "sha256": "9c8f8fe76914fa7e95fe3f27761a65f9b0d76d3821b9788c21ea7880bd938dfe"
+    },
+    {
+      "file": "p003_021.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_021.png",
+      "sha256": "1f17824bb773f240ac7b45204f07a1e6fdeeb68dfd7b356f55e3fdeff9513f4c"
+    },
+    {
+      "file": "p004_000.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_000.png",
+      "sha256": "04d838f9d0aef7d3ebf3588e02e4318117de1d46ae196d92b04a50a704c4f599"
+    },
+    {
+      "file": "p004_001.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_001.png",
+      "sha256": "c15488afef0d7d6160097c05d2678417ac044083027f346175a72ab0f305577b"
+    },
+    {
+      "file": "g006.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\grids\\g006.png",
+      "sha256": "56d5335c4ad7de85f38bba7b66fed6017335b1701d9e2907a7f2d8db19f5ada1"
+    },
+    {
+      "file": "p004_002.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_002.png",
+      "sha256": "a5191cbe19742b2485aebe27d89d3d1644df4cdb5d63450cb60c0a2f4fa49a41"
+    },
+    {
+      "file": "p004_003.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_003.png",
+      "sha256": "602460c5c0dc9a127a9535f5e10b4001e67f0d5e5d0fe537a9ba05d4d6c5019f"
+    },
+    {
+      "file": "p004_004.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_004.png",
+      "sha256": "633b580ca2f384b67ee05d6222d76dabecc71c7abe791263b70bae97ac8e0357"
+    },
+    {
+      "file": "p004_005.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_005.png",
+      "sha256": "69c27f3fa63544e7eeb8ab979b1e9c68b3ccef4dcacd042b21899fdfd226732f"
+    },
+    {
+      "file": "p004_006.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_006.png",
+      "sha256": "616d643b20091c6126164e7c05d7d2fc54c0c0e79ffff7316cd96f45edd65c37"
+    },
+    {
+      "file": "p004_007.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_007.png",
+      "sha256": "cf659a24610610fddf5d0eef832c2aaac0b5600b964e57f8f40353bb82f4722a"
+    },
+    {
+      "file": "p004_008.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_008.png",
+      "sha256": "dcceb89c222321f7ed155266c11a1f88fc176bd93090756df2d27795a7b03ce9"
+    },
+    {
+      "file": "p004_009.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_009.png",
+      "sha256": "84a895d1cf04634b13c752649d86fdf77bfaf4deb2cc8987f99c1d838924d208"
+    },
+    {
+      "file": "g004.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\grids\\g004.png",
+      "sha256": "4339fcef3def03ed1fbd3be32accd045c9c7c820dff5d996e5a954bf1781c2f2"
+    },
+    {
+      "file": "p002_005.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p002_005.png",
+      "sha256": "2687ef65eea7009d129342df13f2c955d7503eb258b77ffca1f9d01d066da022"
+    },
+    {
+      "file": "p002_006.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p002_006.png",
+      "sha256": "37fbb74abc4212e9530da8b2a0b56275b66620503222b0fe3d6ba6194d4b2373"
+    },
+    {
+      "file": "p002_007.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p002_007.png",
+      "sha256": "98130b0add959106ea8ae60b760bcffd33f3be0c855a1427aa93d17b61f12521"
+    },
+    {
+      "file": "p002_008.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p002_008.png",
+      "sha256": "8c7bf6d4bf65f27420ffb059582df081f1fb1b16b8ea81c2891fe1696c9c1bcf"
+    },
+    {
+      "file": "p002_009.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p002_009.png",
+      "sha256": "659f538d358849cb0bdf50a11c3c33348449a748c049aa7b696a1ea6f081b3e3"
+    },
+    {
+      "file": "p002_010.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p002_010.png",
+      "sha256": "93e46f7e8d198a273944245426e70a97b078cbb03e9c4bd1ec82216551c5142a"
+    },
+    {
+      "file": "p003_000.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_000.png",
+      "sha256": "4742d45e303c4da0b80bc908ebd244d170e1d806cce058d83c257d7f53c87c37"
+    },
+    {
+      "file": "p003_001.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_001.png",
+      "sha256": "fd3cea4e47967443385100e7ddbf0d58f9cfc1fd8e02675f4ee1e4f9eb170e30"
+    },
+    {
+      "file": "p003_002.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p003_002.png",
+      "sha256": "7bde62e2a0a5c0d339e9272f57bd92cda2a66ab0325ce6e7c12bd6df08f35e61"
+    },
+    {
+      "file": "g007.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\grids\\g007.png",
+      "sha256": "42ea8730a476382813f0185c2b876a63855fedc819dc6118b2df8fe34162f920"
+    },
+    {
+      "file": "p005_001.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_001.png",
+      "sha256": "ca627b0b56770eeef906c1ba59296a3e11eabb5c66387805734e12ca1330bc97"
+    },
+    {
+      "file": "p005_018.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_018.png",
+      "sha256": "45acdcf9a710d6a5dff3151a092b5568b6840c45947955e7a8f7177399a3b9de"
+    },
+    {
+      "file": "p005_019.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_019.png",
+      "sha256": "9e2537bd2aa201a72b5b029e901fd3abab28ebfcf7eb2e622affdb89491958be"
+    },
+    {
+      "file": "p005_020.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_020.png",
+      "sha256": "db8c2a5b8bf019473c6f1a1dee8a59c31419bd280e116a1d6468c0d953934582"
+    },
+    {
+      "file": "p005_021.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_021.png",
+      "sha256": "bf24315614bcd38ae215dfdcd6aa273ad7a4cf6d7ef1bdf37413a30c3ee12092"
+    },
+    {
+      "file": "p005_025.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_025.png",
+      "sha256": "e9153a043ae33d747fb4b051df294f0820e7a99ad13123e52466872b7d09c69c"
+    },
+    {
+      "file": "p005_026.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p005_026.png",
+      "sha256": "62748f9abf87cd394f2bab22ad06ab38a1398ff279e6808f89c002958269380d"
+    },
+    {
+      "file": "p007_000.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_000.png",
+      "sha256": "26019929643769c1b8fbdc20cdffee2e20323be9fe2d912aa6fb6d457b015787"
+    },
+    {
+      "file": "p007_001.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_001.png",
+      "sha256": "c17168b2137e739c80a3644ba4943064fc37867699d726a05d1828ba6bb3ae32"
+    },
+    {
+      "file": "p007_002.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_002.png",
+      "sha256": "b97a63bfd9d9a3ee0caf52e0ce6fb232473ece17f475accb74c02c084ac4d872"
+    },
+    {
+      "file": "p007_003.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_003.png",
+      "sha256": "569a3b98e8e0cced9b34a184cb34f33c4b4e0f532e268e833c34dd0f27dc0d6c"
+    },
+    {
+      "file": "p007_004.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_004.png",
+      "sha256": "580b183c846a0228de1a7388e2c64e9bcc6d1c0a9d56f4895ddd143c984a803b"
+    },
+    {
+      "file": "p007_005.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_005.png",
+      "sha256": "527a0ca0620ffc43cc30cc8c4193195af07c393ec561fcd0c93514301b488d0c"
+    },
+    {
+      "file": "p007_006.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p007_006.png",
+      "sha256": "d0c1c02b00ba9a56949a3261436e4cf08116df4571167579e2cf35a9b13c0fc0"
+    },
+    {
+      "file": "choice-zone.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\images\\p004.jpg",
+      "sha256": "8aba0261d8d0bea90ce08388a15c9c1d57a113ca1812235219d0d0b1a7df11e5"
+    },
+    {
+      "file": "p004_021_cnn.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_021_cnn.png",
+      "sha256": "28e67c59ecdc3e7fa5df8d69954ecbbc48fa2c7b4f93296ee0afb4fb4873519d"
+    },
+    {
+      "file": "p004_021_tensor.png",
+      "source": "pipeline/cnn/choice.py::prep_row(D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_021_cnn.png)",
+      "sha256": "36b7a092e0ec36c11dbb919c7fac781c2b828f49a6c500eb363d9947ff70cbbd"
+    },
+    {
+      "file": "p004_022_cnn.png",
+      "source": "D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_022_cnn.png",
+      "sha256": "03390f294d25ec81e8e56efead7ec381ca152105df68e8af728d35db7e5d6248"
+    },
+    {
+      "file": "p004_022_tensor.png",
+      "source": "pipeline/cnn/choice.py::prep_row(D:\\temp\\2026-11-01-12-14_codex_新提示词10页全流程\\result\\crops\\p004_022_cnn.png)",
+      "sha256": "6bcd8b401af8d2c4f5ac86fa1ef4b640d80d93c2255a246a1f1297b0db9e403c"
+    }
+  ]
+}

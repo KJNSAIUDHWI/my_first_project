@@ -41,5 +41,10 @@ desktop.ini
 !/docs/02-文件导航.md
 /docs/history/
 
-# 本地独立宣传视频工程（不混入主代码库）
-/tools/autograde-explainer/
+# 宣传视频（docs/宣传视频/）本地依赖、缓存与渲染产物不上传
+/docs/宣传视频/node_modules/
+/docs/宣传视频/out/
+/docs/宣传视频/dist/
+/docs/宣传视频/.remotion/
+/docs/宣传视频/*.mp4
+/.remotion/
