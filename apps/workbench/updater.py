@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,13 @@ DEFAULT_REPO_SLUG = "KJNSAIUDHWI/my_first_project"
 DEFAULT_BRANCH = "main"
 EXE_NAME = "自动改卷工作台.exe"
 VERSION_META_FILE = ".app_version.json"
+ARCHIVE_META_REL = Path("apps") / "workbench" / "_archive_meta.txt"
+_HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_TEXT_HASH_EXTS = frozenset({
+    ".py", ".js", ".cjs", ".mjs", ".css", ".html", ".htm", ".json", ".txt",
+    ".md", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".cs", ".bat", ".ps1",
+    ".sh", ".svg", ".csv",
+})
 
 # ZIP 增量更新时严格保护的顶层文件/目录（绝不覆盖、绝不删除）
 PROTECTED_TOP_NAMES = frozenset({
@@ -123,13 +131,137 @@ def _parse_github_slug(remote_url: str) -> str:
     return m.group(1) if m else ""
 
 
+def _resolve_git_dir(root: Path) -> Path | None:
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        try:
+            txt = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            if txt.lower().startswith("gitdir:"):
+                raw_dir = txt.split(":", 1)[1].strip()
+                p = Path(raw_dir)
+                return p if p.is_absolute() else (root / p).resolve()
+        except OSError:
+            return None
+    return None
+
+
+def _read_git_origin_url_fast(root: Path) -> str:
+    git_dir = _resolve_git_dir(root)
+    if git_dir is None:
+        return ""
+    cfg_path = git_dir / "config"
+    if not cfg_path.is_file():
+        common_file = git_dir / "commondir"
+        if common_file.is_file():
+            try:
+                common_dir = (git_dir / common_file.read_text(encoding="utf-8").strip()).resolve()
+                cfg_path = common_dir / "config"
+            except OSError:
+                return ""
+    if not cfg_path.is_file():
+        return ""
+    try:
+        in_origin = False
+        for raw_line in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or line.startswith(";"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_origin = line.lower() == '[remote "origin"]'
+                continue
+            if in_origin and "=" in line:
+                k, v = line.split("=", 1)
+                if k.strip().lower() == "url":
+                    return v.strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def _read_git_head_fast(root: Path) -> tuple[str, str]:
+    """纯 Python 读取 .git/HEAD 与目标引用，零子进程耗时 <1ms，返回 (branch, sha)。"""
+    git_dir = _resolve_git_dir(root)
+    if git_dir is None:
+        return "", ""
+    head_file = git_dir / "HEAD"
+    if not head_file.is_file():
+        return "", ""
+    try:
+        head_txt = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "", ""
+    if _HEX40_RE.fullmatch(head_txt):
+        return "HEAD", head_txt.lower()
+    if not head_txt.startswith("ref:"):
+        return "", ""
+    ref_name = head_txt.split(":", 1)[1].strip()
+    branch = ref_name[len("refs/heads/"):] if ref_name.startswith("refs/heads/") else ref_name
+
+    search_dirs = [git_dir]
+    common_file = git_dir / "commondir"
+    if common_file.is_file():
+        try:
+            search_dirs.append((git_dir / common_file.read_text(encoding="utf-8").strip()).resolve())
+        except OSError:
+            pass
+
+    for d in search_dirs:
+        ref_path = d / ref_name
+        if ref_path.is_file():
+            try:
+                sha = ref_path.read_text(encoding="utf-8", errors="replace").strip()
+                if _HEX40_RE.fullmatch(sha):
+                    return branch, sha.lower()
+            except OSError:
+                pass
+        packed = d / "packed-refs"
+        if packed.is_file():
+            try:
+                for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                    s = line.strip()
+                    if not s or s.startswith("#") or s.startswith("^"):
+                        continue
+                    parts = s.split(" ", 1)
+                    if len(parts) == 2 and parts[1].strip() == ref_name and _HEX40_RE.fullmatch(parts[0]):
+                        return branch, parts[0].lower()
+            except OSError:
+                pass
+    return branch, ""
+
+
+def _has_git_custom_proxy(root: Path) -> bool:
+    candidates = []
+    git_dir = _resolve_git_dir(root)
+    if git_dir is not None:
+        candidates.append(git_dir / "config")
+    candidates.append(Path.home() / ".gitconfig")
+    for p in candidates:
+        if not p.is_file():
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="replace").lower()
+            if re.search(r"^\s*proxy\s*=\s*\S+", txt, re.MULTILINE):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def detect_repo_slug(root: Path, fallback: str = DEFAULT_REPO_SLUG) -> str:
-    if (root / ".git").exists() and shutil.which("git"):
-        rc, out, _ = _run_git(root, ["remote", "get-url", "origin"], timeout=5.0)
-        if rc == 0 and out:
-            slug = _parse_github_slug(out)
+    if (root / ".git").exists():
+        fast_url = _read_git_origin_url_fast(root)
+        if fast_url:
+            slug = _parse_github_slug(fast_url)
             if slug:
                 return slug
+        if shutil.which("git"):
+            rc, out, _ = _run_git(root, ["remote", "get-url", "origin"], timeout=5.0)
+            if rc == 0 and out:
+                slug = _parse_github_slug(out)
+                if slug:
+                    return slug
     env_slug = str(os.environ.get("AUTOGRADE_UPDATE_REPO") or "").strip()
     return env_slug or fallback
 
@@ -258,6 +390,284 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _read_archive_meta(root: Path) -> dict[str, Any]:
+    """读取 GitHub Download ZIP（export-subst）自动写入的版本元数据，零维护。"""
+    p = root / ARCHIVE_META_REL
+    if not p.is_file():
+        return {}
+    try:
+        st = p.stat()
+        txt = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    kv: dict[str, str] = {}
+    for line in txt.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        kv[k.strip().lower()] = v.strip()
+    sha = kv.get("sha", "")
+    if not _HEX40_RE.fullmatch(sha):
+        return {}
+    cdate = kv.get("date", "")
+    if cdate.startswith("$Format:"):
+        cdate = ""
+    csubj = kv.get("subject", "")
+    if csubj.startswith("$Format:"):
+        csubj = ""
+    return {
+        "sha": sha.lower(),
+        "short": sha[:7].lower(),
+        "commit_date": cdate[:19],
+        "commit_subject": csubj,
+        "mtime": float(st.st_mtime),
+    }
+
+
+def compute_local_code_sha256(root: Path) -> str:
+    """计算本地核心代码文件的确定性 SHA-256（跳过个人数据与文档截图，文本统一 LF）。"""
+    root = Path(root).resolve()
+    excluded_top = PROTECTED_TOP_NAMES | frozenset({"docs"})
+    skip_suffixes = (".pyc", ".pyo", ".old", ".new", ".tmp", ".log", ".lock")
+    entries: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        # 顶层目录与 __pycache__ 提前剪枝
+        if rel_dir == Path("."):
+            dirnames[:] = sorted(d for d in dirnames if d not in excluded_top)
+        else:
+            dirnames[:] = sorted(d for d in dirnames if d != "__pycache__" and not d.startswith("."))
+        for fname in sorted(filenames):
+            if fname in _TRANSIENT_IGNORED_FILES or fname.endswith(skip_suffixes):
+                continue
+            if rel_dir == Path(".") and fname in excluded_top:
+                continue
+            fp = Path(dirpath) / fname
+            rel_posix = (rel_dir / fname).as_posix() if rel_dir != Path(".") else fname
+            entries.append((rel_posix, fp))
+    entries.sort(key=lambda item: item[0])
+    h = hashlib.sha256()
+    for rel_posix, fp in entries:
+        try:
+            raw = fp.read_bytes()
+        except OSError:
+            continue
+        if fp.suffix.lower() in _TEXT_HASH_EXTS:
+            raw = raw.replace(b"\r\n", b"\n")
+        h.update(rel_posix.encode("utf-8"))
+        h.update(b"\0")
+        h.update(raw)
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def ensure_local_version_meta(
+    root: Path,
+    *,
+    branch: str = DEFAULT_BRANCH,
+    repo_slug: str = "",
+) -> dict[str, Any]:
+    """应用启动时静默初始化本地版本哈希（.app_version.json）：已有且一致则直接跳过，首次缺失时静默写入。"""
+    root = Path(root).resolve()
+    meta_path = root / VERSION_META_FILE
+    existing = _read_version_meta(root)
+    meta_mtime = 0.0
+    if meta_path.is_file():
+        try:
+            meta_mtime = float(meta_path.stat().st_mtime)
+        except OSError:
+            meta_mtime = 0.0
+
+    mode = detect_update_mode(root)
+    slug = (repo_slug or detect_repo_slug(root)).strip() or DEFAULT_REPO_SLUG
+
+    if mode == "git":
+        cur_branch, head_sha = _read_git_head_fast(root)
+        if not head_sha:
+            rc_h, out_h, _ = _run_git(root, ["rev-parse", "HEAD"], timeout=5.0)
+            if rc_h == 0 and _HEX40_RE.fullmatch(out_h.strip()):
+                head_sha = out_h.strip().lower()
+        if not head_sha:
+            return existing
+        if existing.get("sha") == head_sha and existing.get("mode") == "git":
+            return existing
+        payload = {
+            **existing,
+            "sha": head_sha,
+            "short": head_sha[:7],
+            "branch": cur_branch or branch,
+            "repo": slug,
+            "mode": "git",
+            "source": "git_head",
+            "updated_at": _now_str(),
+        }
+        try:
+            _write_version_meta(root, payload)
+        except OSError:
+            pass
+        return payload
+
+    # ZIP 绿色安装版：优先读取 GitHub Download ZIP 自动写入的 _archive_meta.txt
+    arch = _read_archive_meta(root)
+    if arch.get("sha"):
+        same_sha = str(existing.get("sha") or "").lower() == arch["sha"]
+        if same_sha and existing.get("mode") == "zip":
+            return existing
+        # 首次启动（无 .app_version.json / 无 sha）或手动覆盖解压了更新的 ZIP
+        if (not existing.get("sha")) or (arch.get("mtime", 0.0) > meta_mtime):
+            payload = {
+                "sha": arch["sha"],
+                "short": arch["short"],
+                "branch": branch,
+                "repo": slug,
+                "mode": "zip",
+                "commit_date": arch.get("commit_date") or "",
+                "commit_subject": arch.get("commit_subject") or "",
+                "source": "archive_meta",
+                "updated_at": _now_str(),
+            }
+            try:
+                _write_version_meta(root, payload)
+            except OSError:
+                pass
+            return payload
+        return existing
+
+    # 旧版手动解压包（既无 .git 也无 _archive_meta.txt）：仅首次静默计算本地代码 SHA-256 指纹
+    if existing.get("sha") or existing.get("code_sha256"):
+        return existing
+    code_hash = compute_local_code_sha256(root)
+    payload = {
+        "sha": "",
+        "short": "",
+        "code_sha256": code_hash,
+        "branch": branch,
+        "repo": slug,
+        "mode": "zip",
+        "source": "local_sha256",
+        "updated_at": _now_str(),
+    }
+    try:
+        _write_version_meta(root, payload)
+    except OSError:
+        pass
+    return payload
+
+
+def _resolve_local_zip_meta(
+    root: Path,
+    *,
+    branch: str = DEFAULT_BRANCH,
+    repo_slug: str = "",
+) -> dict[str, Any]:
+    """读取 ZIP 目录本地版本元数据；若存在 GitHub 自动写入的 _archive_meta.txt 且较新，自动同步落盘。"""
+    meta_path = root / VERSION_META_FILE
+    existing = _read_version_meta(root)
+    meta_mtime = 0.0
+    if meta_path.is_file():
+        try:
+            meta_mtime = float(meta_path.stat().st_mtime)
+        except OSError:
+            meta_mtime = 0.0
+    arch = _read_archive_meta(root)
+    if arch.get("sha") and ((not existing.get("sha")) or (arch.get("mtime", 0.0) > meta_mtime)):
+        payload = {
+            "sha": arch["sha"],
+            "short": arch["short"],
+            "branch": branch,
+            "repo": repo_slug or DEFAULT_REPO_SLUG,
+            "mode": "zip",
+            "commit_date": arch.get("commit_date") or "",
+            "commit_subject": arch.get("commit_subject") or "",
+            "source": "archive_meta",
+            "updated_at": _now_str(),
+        }
+        try:
+            _write_version_meta(root, payload)
+        except OSError:
+            pass
+        return payload
+    return existing
+
+
+def _parse_git_info_refs_sha(raw: bytes | str, branch: str = DEFAULT_BRANCH) -> str:
+    """解析 Git Smart-HTTP info/refs?service=git-upload-pack（或 ls-remote）响应，提取目标分支 40 位 SHA。"""
+    raw_bytes = raw.encode("utf-8", errors="replace") if isinstance(raw, str) else bytes(raw or b"")
+    target_ref = f"refs/heads/{branch}".encode("utf-8")
+
+    # 1) 标准 Git pkt-line 字节解析
+    i = 0
+    n = len(raw_bytes)
+    while i + 4 <= n:
+        hdr = raw_bytes[i:i + 4]
+        if hdr == b"0000":
+            i += 4
+            continue
+        try:
+            pkt_len = int(hdr.decode("ascii"), 16)
+        except (ValueError, UnicodeDecodeError):
+            break
+        if pkt_len < 4 or i + pkt_len > n:
+            break
+        payload = raw_bytes[i + 4:i + pkt_len]
+        i += pkt_len
+        head_part = payload.split(b"\x00", 1)[0].strip()
+        parts = head_part.split(b" ", 1)
+        if len(parts) == 2 and parts[1] == target_ref:
+            cand = parts[0].decode("ascii", errors="ignore")
+            if _HEX40_RE.fullmatch(cand):
+                return cand.lower()
+
+    # 2) 兼容纯文本行（如 git ls-remote 的 `<sha>\trefs/heads/<branch>`）
+    text = raw_bytes.decode("utf-8", errors="replace")
+    m = re.search(rf"([0-9a-fA-F]{{40}})\s+refs/heads/{re.escape(branch)}(?:[\x00\r\n\s]|$)", text)
+    return m.group(1).lower() if m else ""
+
+
+def _default_info_refs_get(url: str, timeout: float = 10.0) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "git/2.40.0",
+            "Accept": "application/x-git-upload-pack-advertisement",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _fetch_remote_branch_sha(
+    slug: str,
+    branch: str = DEFAULT_BRANCH,
+    *,
+    timeout: float = 10.0,
+    ref_transport=None,
+) -> str:
+    """以 ~500 字节轻量 HTTP GET 获取 GitHub 分支最新 commit SHA，不走 api.github.com，零限流。"""
+    url = f"https://github.com/{slug}.git/info/refs?service=git-upload-pack"
+    raw = ref_transport(url) if ref_transport is not None else _default_info_refs_get(url, timeout=timeout)
+    sha = _parse_git_info_refs_sha(raw, branch=branch)
+    if not sha:
+        raise ValueError(f"远端未找到分支 refs/heads/{branch}")
+    return sha
+
+
+def _parse_github_commits_payload(raw_commits: Any) -> list[dict[str, str]]:
+    parsed: list[dict[str, str]] = []
+    if not isinstance(raw_commits, list):
+        return parsed
+    for item in raw_commits:
+        if not isinstance(item, dict):
+            continue
+        sha = str(item.get("sha") or "").strip()
+        cinfo = item.get("commit") or {}
+        subj = str(cinfo.get("message") or "").splitlines()[0].strip() if cinfo.get("message") else ""
+        cdate = str(((cinfo.get("committer") or {}).get("date") or (cinfo.get("author") or {}).get("date") or ""))[:19].replace("T", " ")
+        if sha:
+            parsed.append({"sha": sha, "short": sha[:7], "date": cdate, "subject": subj})
+    return parsed
+
+
 def check_for_updates(
     root: Path,
     *,
@@ -265,8 +675,10 @@ def check_for_updates(
     branch: str = DEFAULT_BRANCH,
     repo_slug: str = "",
     api_transport=None,
+    ref_transport=None,
 ) -> dict[str, Any]:
-    """检查当前安装目录与 GitHub 远端最新版本的差异（支持 Git 模式与 ZIP 安装模式）。"""
+    """检查当前安装目录与 GitHub 远端最新版本的差异（优先轻量哈希快检，支持 Git 与 ZIP 双通道）。"""
+    t0 = time.perf_counter()
     root = Path(root).resolve()
     _cleanup_stale_exe_backups(root)
     mode = detect_update_mode(root)
@@ -274,9 +686,49 @@ def check_for_updates(
     exe_locked = _is_file_locked_for_write(root / EXE_NAME)
     checked_at = _now_str()
 
+    def _ms() -> int:
+        return int(round((time.perf_counter() - t0) * 1000))
+
     if mode == "git":
-        rc_b, cur_branch, _ = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=5.0)
-        rc_h, head_line, err_h = _run_git(root, ["log", "-1", "--pretty=format:%H\x1f%h\x1f%ci\x1f%s"], timeout=5.0)
+        fast_branch, fast_head_sha = _read_git_head_fast(root)
+        origin_url = _read_git_origin_url_fast(root)
+        origin_gh_slug = _parse_github_slug(origin_url)
+        use_http_fast = bool(fetch and (ref_transport is not None or origin_gh_slug))
+
+        remote_sha_fast = ""
+        remote_fast_err: Exception | None = None
+        use_ls_remote_fast = bool(fetch and not use_http_fast)
+        ls_remote_res: tuple[int, str, str] = (1, "", "")
+
+        # 并发拉取远端 ~500B 哈希与本地 git 状态，把总延迟压缩到单次 RTT
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            fut_log = pool.submit(_run_git, root, ["log", "-1", "--pretty=format:%H\x1f%h\x1f%ci\x1f%s"], 5.0)
+            fut_status = pool.submit(_run_git, root, ["status", "--porcelain"], 8.0)
+            fut_remote = None
+            if use_http_fast:
+                fut_remote = pool.submit(
+                    _fetch_remote_branch_sha,
+                    repo_slug.strip() or origin_gh_slug or slug,
+                    branch,
+                    timeout=10.0,
+                    ref_transport=ref_transport,
+                )
+            elif use_ls_remote_fast:
+                fut_remote = pool.submit(_run_git, root, ["ls-remote", "origin", f"refs/heads/{branch}"], 15.0)
+
+            rc_h, head_line, err_h = fut_log.result()
+            rc_s, porcelain, _ = fut_status.result()
+            if fut_remote is not None:
+                if use_http_fast:
+                    try:
+                        remote_sha_fast = fut_remote.result()
+                    except Exception as exc:
+                        remote_fast_err = exc
+                else:
+                    ls_remote_res = fut_remote.result()
+                    if ls_remote_res[0] == 0 and ls_remote_res[1]:
+                        remote_sha_fast = _parse_git_info_refs_sha(ls_remote_res[1], branch=branch)
+
         if rc_h != 0:
             return {
                 "ok": False,
@@ -285,17 +737,134 @@ def check_for_updates(
                 "branch": branch,
                 "error": f"读取本地 Git 版本失败：{err_h or '仓库状态异常'}",
                 "checked_at": checked_at,
+                "elapsed_ms": _ms(),
             }
         parts = head_line.split("\x1f")
-        local_sha = parts[0] if len(parts) > 0 else ""
+        local_sha = (parts[0] if len(parts) > 0 else fast_head_sha).strip()
         local_short = parts[1] if len(parts) > 1 else local_sha[:7]
         local_date = parts[2][:19] if len(parts) > 2 else ""
         local_subject = parts[3] if len(parts) > 3 else ""
 
-        rc_s, porcelain, _ = _run_git(root, ["status", "--porcelain"], timeout=8.0)
+        cur_branch = fast_branch
+        if not cur_branch:
+            rc_b, b_out, _ = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=5.0)
+            cur_branch = b_out if rc_b == 0 else ""
+
         dirty_files = _parse_git_dirty_files(porcelain if rc_s == 0 else "")
 
+        # 快路径 1：远端哈希与本地 HEAD 完全一致 -> 跳过 git fetch，直接秒返！
+        if fetch and remote_sha_fast and local_sha and remote_sha_fast.lower() == local_sha.lower():
+            return {
+                "ok": True,
+                "mode": "git",
+                "repo": slug,
+                "branch": branch,
+                "current_branch": cur_branch,
+                "local_sha": local_sha,
+                "local_short": local_short,
+                "local_date": local_date,
+                "local_subject": local_subject,
+                "remote_sha": remote_sha_fast,
+                "remote_short": remote_sha_fast[:7],
+                "remote_date": local_date,
+                "remote_subject": local_subject,
+                "has_update": False,
+                "behind_count": 0,
+                "ahead_count": 0,
+                "can_fast_forward": False,
+                "dirty": bool(dirty_files),
+                "dirty_files": dirty_files,
+                "commits": [],
+                "changes_summary": _summarize_changed_files([]),
+                "exe_locked": exe_locked,
+                "protected_paths": PROTECTED_DISPLAY,
+                "checked_at": checked_at,
+                "fast_check": True,
+                "elapsed_ms": _ms(),
+                "message": f"当前已是最新版本（{local_short}）",
+            }
+
+        # 快路径 2：远端哈希不同，先本地确认是不是“本地领先远端未推送”，无需 git fetch
+        if fetch and remote_sha_fast and local_sha:
+            rc_anc, _, _ = _run_git(root, ["merge-base", "--is-ancestor", remote_sha_fast, "HEAD"], timeout=4.0)
+            if rc_anc == 0:
+                rc_ac, ac_out, _ = _run_git(root, ["rev-list", "--count", f"{remote_sha_fast}..HEAD"], timeout=5.0)
+                ahead_count = int(ac_out.strip()) if (rc_ac == 0 and ac_out.strip().isdigit()) else 1
+                rc_rl, rem_line, _ = _run_git(
+                    root,
+                    ["log", "-1", remote_sha_fast, "--pretty=format:%H\x1f%h\x1f%ci\x1f%s"],
+                    timeout=5.0,
+                )
+                rparts = rem_line.split("\x1f") if rc_rl == 0 else []
+                remote_short = rparts[1] if len(rparts) > 1 else remote_sha_fast[:7]
+                remote_date = rparts[2][:19] if len(rparts) > 2 else ""
+                remote_subject = rparts[3] if len(rparts) > 3 else ""
+                return {
+                    "ok": True,
+                    "mode": "git",
+                    "repo": slug,
+                    "branch": branch,
+                    "current_branch": cur_branch,
+                    "local_sha": local_sha,
+                    "local_short": local_short,
+                    "local_date": local_date,
+                    "local_subject": local_subject,
+                    "remote_sha": remote_sha_fast,
+                    "remote_short": remote_short,
+                    "remote_date": remote_date,
+                    "remote_subject": remote_subject,
+                    "has_update": False,
+                    "behind_count": 0,
+                    "ahead_count": ahead_count,
+                    "can_fast_forward": False,
+                    "dirty": bool(dirty_files),
+                    "dirty_files": dirty_files,
+                    "commits": [],
+                    "changes_summary": _summarize_changed_files([]),
+                    "exe_locked": exe_locked,
+                    "protected_paths": PROTECTED_DISPLAY,
+                    "checked_at": checked_at,
+                    "fast_check": True,
+                    "elapsed_ms": _ms(),
+                    "message": f"当前本地领先远端 {ahead_count} 个提交（{local_short}）",
+                }
+
+        # 需要真正同步远端提交详情（发现新提交，或轻量通道不可用需回退 git fetch）
+        need_git_fetch = False
         if fetch:
+            if remote_sha_fast:
+                need_git_fetch = True
+            elif remote_fast_err is not None:
+                is_auth_or_ssh = (
+                    (isinstance(remote_fast_err, urllib.error.HTTPError) and remote_fast_err.code in (401, 403, 404))
+                    or origin_url.startswith(("git@", "ssh://"))
+                    or _has_git_custom_proxy(root)
+                )
+                if is_auth_or_ssh:
+                    need_git_fetch = True
+                else:
+                    return {
+                        "ok": False,
+                        "mode": "git",
+                        "repo": slug,
+                        "branch": branch,
+                        "current_branch": cur_branch,
+                        "local_sha": local_sha,
+                        "local_short": local_short,
+                        "local_date": local_date,
+                        "local_subject": local_subject,
+                        "dirty": bool(dirty_files),
+                        "dirty_files": dirty_files,
+                        "exe_locked": exe_locked,
+                        "protected_paths": PROTECTED_DISPLAY,
+                        "error": f"拉取远端版本信息失败：{_translate_net_error(str(remote_fast_err))}",
+                        "checked_at": checked_at,
+                        "elapsed_ms": _ms(),
+                    }
+            else:
+                need_git_fetch = True
+
+        if need_git_fetch:
             rc_f, _, err_f = _run_git(root, ["fetch", "origin", branch], timeout=25.0)
             if rc_f != 0:
                 return {
@@ -303,7 +872,7 @@ def check_for_updates(
                     "mode": "git",
                     "repo": slug,
                     "branch": branch,
-                    "current_branch": cur_branch if rc_b == 0 else "",
+                    "current_branch": cur_branch,
                     "local_sha": local_sha,
                     "local_short": local_short,
                     "local_date": local_date,
@@ -314,6 +883,7 @@ def check_for_updates(
                     "protected_paths": PROTECTED_DISPLAY,
                     "error": f"拉取远端版本信息失败：{_translate_net_error(err_f)}",
                     "checked_at": checked_at,
+                    "elapsed_ms": _ms(),
                 }
 
         remote_ref = f"origin/{branch}"
@@ -328,6 +898,7 @@ def check_for_updates(
                 "local_short": local_short,
                 "error": f"找不到远端分支 {remote_ref}：{err_r}",
                 "checked_at": checked_at,
+                "elapsed_ms": _ms(),
             }
         rparts = rem_line.split("\x1f")
         remote_sha = rparts[0] if len(rparts) > 0 else ""
@@ -382,7 +953,7 @@ def check_for_updates(
             "mode": "git",
             "repo": slug,
             "branch": branch,
-            "current_branch": cur_branch if rc_b == 0 else "",
+            "current_branch": cur_branch,
             "local_sha": local_sha,
             "local_short": local_short,
             "local_date": local_date,
@@ -402,71 +973,154 @@ def check_for_updates(
             "exe_locked": exe_locked,
             "protected_paths": PROTECTED_DISPLAY,
             "checked_at": checked_at,
+            "fast_check": False,
+            "elapsed_ms": _ms(),
             "message": msg,
         }
 
     # ==================== ZIP 绿色安装版检查通道 ====================
-    meta = _read_version_meta(root)
+    meta = _resolve_local_zip_meta(root, branch=branch, repo_slug=slug)
     local_sha = str(meta.get("sha") or "").strip()
-    local_short = local_sha[:7] if local_sha else "未知"
-    local_date = str(meta.get("updated_at") or meta.get("commit_date") or "").strip()
+    local_code_sha256 = str(meta.get("code_sha256") or "").strip()
+    if local_sha:
+        local_short = local_sha[:7]
+    elif local_code_sha256:
+        local_short = f"本地#{local_code_sha256[:7]}"
+    else:
+        local_short = "未知"
+    local_date = str(meta.get("commit_date") or meta.get("updated_at") or "").strip()
     local_subject = str(meta.get("commit_subject") or "").strip()
 
-    api_url = f"https://api.github.com/repos/{slug}/commits?sha={branch}&per_page=10"
-    fetcher = api_transport or _default_json_get
-    try:
-        raw_commits = fetcher(api_url)
-    except urllib.error.HTTPError as exc:
-        return {
-            "ok": False,
-            "mode": "zip",
-            "repo": slug,
-            "branch": branch,
-            "local_sha": local_sha,
-            "local_short": local_short,
-            "error": f"访问 GitHub 获取更新失败（HTTP {exc.code}）：{_translate_net_error(str(exc))}",
-            "checked_at": checked_at,
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "mode": "zip",
-            "repo": slug,
-            "branch": branch,
-            "local_sha": local_sha,
-            "local_short": local_short,
-            "error": f"访问 GitHub 获取更新失败：{_translate_net_error(str(exc))}",
-            "checked_at": checked_at,
-        }
+    # 若显式注入了 api_transport（如单元测试），保持原 JSON commits 通道兼容
+    if api_transport is not None and ref_transport is None:
+        api_url = f"https://api.github.com/repos/{slug}/commits?sha={branch}&per_page=10"
+        try:
+            raw_commits = api_transport(api_url)
+        except urllib.error.HTTPError as exc:
+            return {
+                "ok": False,
+                "mode": "zip",
+                "repo": slug,
+                "branch": branch,
+                "local_sha": local_sha,
+                "local_short": local_short,
+                "error": f"访问 GitHub 获取更新失败（HTTP {exc.code}）：{_translate_net_error(str(exc))}",
+                "checked_at": checked_at,
+                "elapsed_ms": _ms(),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "mode": "zip",
+                "repo": slug,
+                "branch": branch,
+                "local_sha": local_sha,
+                "local_short": local_short,
+                "error": f"访问 GitHub 获取更新失败：{_translate_net_error(str(exc))}",
+                "checked_at": checked_at,
+                "elapsed_ms": _ms(),
+            }
 
-    if not isinstance(raw_commits, list) or not raw_commits:
-        return {
-            "ok": False,
-            "mode": "zip",
-            "repo": slug,
-            "branch": branch,
-            "error": "远端未返回有效的提交列表",
-            "checked_at": checked_at,
-        }
+        parsed_commits = _parse_github_commits_payload(raw_commits)
+        if not parsed_commits:
+            return {
+                "ok": False,
+                "mode": "zip",
+                "repo": slug,
+                "branch": branch,
+                "error": "远端未返回有效的提交列表",
+                "checked_at": checked_at,
+                "elapsed_ms": _ms(),
+            }
+        top = parsed_commits[0]
+        remote_sha = top["sha"]
+        remote_short = top["short"]
+        remote_date = top["date"]
+        remote_subject = top["subject"]
+    else:
+        # 默认生产通道：先发 ~500 字节 info/refs 拿最新 commit SHA，彻底绕开 api.github.com 403 限流
+        try:
+            remote_sha = _fetch_remote_branch_sha(slug, branch, timeout=10.0, ref_transport=ref_transport)
+        except urllib.error.HTTPError as exc:
+            return {
+                "ok": False,
+                "mode": "zip",
+                "repo": slug,
+                "branch": branch,
+                "local_sha": local_sha,
+                "local_short": local_short,
+                "error": f"访问 GitHub 获取更新失败（HTTP {exc.code}）：{_translate_net_error(str(exc))}",
+                "checked_at": checked_at,
+                "elapsed_ms": _ms(),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "mode": "zip",
+                "repo": slug,
+                "branch": branch,
+                "local_sha": local_sha,
+                "local_short": local_short,
+                "error": f"访问 GitHub 获取更新失败：{_translate_net_error(str(exc))}",
+                "checked_at": checked_at,
+                "elapsed_ms": _ms(),
+            }
 
-    parsed_commits: list[dict[str, str]] = []
-    for item in raw_commits:
-        if not isinstance(item, dict):
-            continue
-        sha = str(item.get("sha") or "").strip()
-        cinfo = item.get("commit") or {}
-        subj = str(cinfo.get("message") or "").splitlines()[0].strip() if cinfo.get("message") else ""
-        cdate = str(((cinfo.get("committer") or {}).get("date") or (cinfo.get("author") or {}).get("date") or ""))[:19].replace("T", " ")
-        if sha:
-            parsed_commits.append({"sha": sha, "short": sha[:7], "date": cdate, "subject": subj})
+        remote_short = remote_sha[:7]
+        remote_date = ""
+        remote_subject = ""
+        parsed_commits = []
 
-    top = parsed_commits[0]
-    remote_sha = top["sha"]
-    remote_short = top["short"]
-    remote_date = top["date"]
-    remote_subject = top["subject"]
+        if local_sha and local_sha.lower() == remote_sha.lower():
+            return {
+                "ok": True,
+                "mode": "zip",
+                "repo": slug,
+                "branch": branch,
+                "current_branch": branch,
+                "local_sha": local_sha,
+                "local_short": local_short,
+                "local_date": local_date,
+                "local_subject": local_subject,
+                "local_code_sha256": local_code_sha256,
+                "remote_sha": remote_sha,
+                "remote_short": remote_short,
+                "remote_date": local_date,
+                "remote_subject": local_subject,
+                "has_update": False,
+                "behind_count": 0,
+                "ahead_count": 0,
+                "can_fast_forward": False,
+                "dirty": False,
+                "dirty_files": [],
+                "commits": [],
+                "changes_summary": {
+                    "files_count": 0,
+                    "exe_changed": False,
+                    "requirements_changed": False,
+                    "weights_changed": False,
+                    "sample_files": [],
+                },
+                "exe_locked": exe_locked,
+                "protected_paths": PROTECTED_DISPLAY,
+                "checked_at": checked_at,
+                "fast_check": True,
+                "elapsed_ms": _ms(),
+                "message": f"当前已是最新版本（{remote_short}）",
+            }
 
-    if local_sha and local_sha == remote_sha:
+        # 确认有更新时，尽力附带拉取提交摘要；若 api.github.com 403 限流或超时也不阻断更新
+        try:
+            api_url = f"https://api.github.com/repos/{slug}/commits?sha={branch}&per_page=10"
+            fetcher = api_transport or (lambda u: _default_json_get(u, timeout=4.0))
+            parsed_commits = _parse_github_commits_payload(fetcher(api_url))
+            if parsed_commits:
+                remote_date = parsed_commits[0]["date"]
+                remote_subject = parsed_commits[0]["subject"]
+        except Exception:
+            parsed_commits = []
+
+    if local_sha and local_sha.lower() == remote_sha.lower():
         has_update = False
         behind_count = 0
         pending_commits: list[dict[str, str]] = []
@@ -475,12 +1129,15 @@ def check_for_updates(
         has_update = True
         pending_commits = []
         for c in parsed_commits:
-            if local_sha and c["sha"] == local_sha:
+            if local_sha and c["sha"].lower() == local_sha.lower():
                 break
             pending_commits.append(c)
-        behind_count = len(pending_commits)
+        behind_count = len(pending_commits) if pending_commits else 1
         if local_sha:
-            msg = f"发现 {behind_count} 个新提交（{local_short} → {remote_short}），可一键安全增量更新"
+            if pending_commits:
+                msg = f"发现 {behind_count} 个新提交（{local_short} → {remote_short}），可一键安全增量更新"
+            else:
+                msg = f"发现新版本（{local_short} → {remote_short}），可一键安全增量更新"
         else:
             msg = f"检测到远端最新版本 {remote_short}（当前为绿色压缩包安装，更新时会自动保护 .env / data / batches / models）"
 
@@ -494,6 +1151,7 @@ def check_for_updates(
         "local_short": local_short,
         "local_date": local_date,
         "local_subject": local_subject,
+        "local_code_sha256": local_code_sha256,
         "remote_sha": remote_sha,
         "remote_short": remote_short,
         "remote_date": remote_date,
@@ -515,6 +1173,8 @@ def check_for_updates(
         "exe_locked": exe_locked,
         "protected_paths": PROTECTED_DISPLAY,
         "checked_at": checked_at,
+        "fast_check": True,
+        "elapsed_ms": _ms(),
         "message": msg,
     }
 
@@ -526,11 +1186,19 @@ def apply_update(
     branch: str = DEFAULT_BRANCH,
     repo_slug: str = "",
     api_transport=None,
+    ref_transport=None,
     download_transport=None,
 ) -> dict[str, Any]:
     """执行一键更新（Git 快进拉取或 ZIP 增量覆盖，全程保护个人数据并妥善处理 exe 文件锁）。"""
     root = Path(root).resolve()
-    chk = check_for_updates(root, fetch=True, branch=branch, repo_slug=repo_slug, api_transport=api_transport)
+    chk = check_for_updates(
+        root,
+        fetch=True,
+        branch=branch,
+        repo_slug=repo_slug,
+        api_transport=api_transport,
+        ref_transport=ref_transport,
+    )
     if not chk.get("ok"):
         return chk
 
@@ -674,9 +1342,16 @@ def apply_update(
     exe_updated = False
     pending_exe_replace = False
     weights_changed = False
+    zip_comment_sha = ""
 
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            try:
+                raw_comment = (zf.comment or b"").decode("ascii", errors="ignore").strip()
+                if _HEX40_RE.fullmatch(raw_comment):
+                    zip_comment_sha = raw_comment.lower()
+            except Exception:
+                zip_comment_sha = ""
             infos = zf.infolist()
             if not infos:
                 raise ValueError("归档包内没有任何文件")
@@ -755,7 +1430,8 @@ def apply_update(
     requirements_changed = bool(new_req_hash and new_req_hash != old_req_hash)
     weights_changed = weights_changed or bool(new_weights_hash and new_weights_hash != old_weights_hash)
 
-    new_sha = chk.get("remote_sha") or ""
+    arch_after = _read_archive_meta(root)
+    new_sha = chk.get("remote_sha") or zip_comment_sha or arch_after.get("sha") or ""
     new_short = chk.get("remote_short") or new_sha[:7]
     _write_version_meta(root, {
         "sha": new_sha,
@@ -763,7 +1439,9 @@ def apply_update(
         "branch": branch,
         "repo": slug,
         "mode": "zip",
-        "commit_subject": chk.get("remote_subject") or "",
+        "commit_date": chk.get("remote_date") or arch_after.get("commit_date") or "",
+        "commit_subject": chk.get("remote_subject") or arch_after.get("commit_subject") or "",
+        "source": "zip_apply",
         "updated_at": _now_str(),
     })
 

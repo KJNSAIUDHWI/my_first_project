@@ -28,6 +28,7 @@ import core  # noqa: E402
 import agent_providers  # noqa: E402
 import capture as capture_mod  # noqa: E402
 import train_bridge  # noqa: E402
+from apps.workbench import updater as updater_mod  # noqa: E402
 from engine import exam_schema as exam_schema_mod  # noqa: E402
 
 from apps.workbench.state_services import (  # noqa: E402
@@ -354,6 +355,13 @@ def open_app_window(url: str) -> None:
 
 def run_server(port: int = 8888, open_browser: bool = False, batches_root: Path | None = None) -> None:
     state = WorkbenchState(root=ROOT, batches_root=batches_root or core.DEFAULT_BATCHES_ROOT, port=port)
+    # 首次启动静默检查并写入本地版本哈希（.app_version.json），已有则直接跳过、不阻塞开机
+    threading.Thread(
+        target=updater_mod.ensure_local_version_meta,
+        args=(state.root,),
+        name="updater-init-meta",
+        daemon=True,
+    ).start()
     # 启动即做一次快速自检缓存
     state.last_check = core.check_environment(state.root, state.batches_root)
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(state))

@@ -63,12 +63,12 @@ function renderUpdateCheck(data) {
       <div class="upd-ver-card">
         <div class="upd-ver-label">当前本地版本</div>
         <div class="upd-ver-sha"><code>${esc(data.local_short || '未知')}</code></div>
-        <div class="upd-ver-sub">${esc(data.local_subject || data.local_date || '首次记录版本')}</div>
+        <div class="upd-ver-sub">${esc(data.local_subject || data.local_date || (data.local_code_sha256 ? '首次启动已自动记录本地指纹' : '首次记录版本'))}</div>
       </div>
       <div class="upd-ver-card ${data.has_update ? 'is-new' : ''}">
         <div class="upd-ver-label">GitHub 最新 (${esc(data.branch || 'main')})</div>
         <div class="upd-ver-sha"><code>${esc(data.remote_short || '-')}</code></div>
-        <div class="upd-ver-sub">${esc(data.remote_subject || data.remote_date || '')}</div>
+        <div class="upd-ver-sub">${esc(data.remote_subject || data.remote_date || (data.has_update ? '点击下方一键增量更新' : ''))}</div>
       </div>
     `;
   }
@@ -126,7 +126,7 @@ function renderUpdateCheck(data) {
 }
 
 async function checkForWorkbenchUpdates(fetchRemote = true) {
-  setUpdateDialogBusy(true, fetchRemote ? '正在连接 GitHub 检查最新版本...' : '正在读取本地版本状态...');
+  setUpdateDialogBusy(true, fetchRemote ? '正在比对 GitHub 最新版本哈希...' : '正在读取本地版本状态...');
   if ($('updateErrText')) $('updateErrText').classList.add('hidden');
   try {
     const res = await fetch(`/api/update/check?fetch=${fetchRemote ? '1' : '0'}`, { cache: 'no-store' });

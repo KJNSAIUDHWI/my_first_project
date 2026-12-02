@@ -354,6 +354,149 @@ class TestUpdaterGitAndZip(unittest.TestCase):
         self.assertTrue(chk2["ok"])
         self.assertFalse(chk2["has_update"])
 
+    def test_fast_info_refs_git_skips_fetch_when_latest_or_ahead(self):
+        if not shutil.which("git"):
+            self.skipTest("git not installed")
+        repo = self.work / "fast_git_repo"
+        repo.mkdir()
+        self._git(repo, "init", "-b", "main")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "user.name", "Tester")
+        self._git(repo, "remote", "add", "origin", "https://github.com/demo/proj.git")
+        (repo / "app.py").write_text("V = 1\n", encoding="utf-8")
+        self._git(repo, "add", ".")
+        self._git(repo, "commit", "-m", "init v1")
+        sha1 = self._git(repo, "rev-parse", "HEAD")
+
+        # 1) 启动静默初始化：首次写入 .app_version.json，二次跳过不重写
+        m1 = updater.ensure_local_version_meta(repo)
+        self.assertEqual(m1["sha"], sha1)
+        self.assertEqual(m1["source"], "git_head")
+        meta_file = repo / updater.VERSION_META_FILE
+        self.assertTrue(meta_file.is_file())
+        mtime1 = meta_file.stat().st_mtime_ns
+        m2 = updater.ensure_local_version_meta(repo)
+        self.assertEqual(m2["sha"], sha1)
+        self.assertEqual(meta_file.stat().st_mtime_ns, mtime1)
+
+        # 2) 构造真实 Git Smart-HTTP pkt-line 响应
+        ref_line = f"{sha1} refs/heads/main\n".encode("ascii")
+        pkt_payload = (
+            b"001e# service=git-upload-pack\n0000"
+            + f"{len(ref_line) + 4:04x}".encode("ascii")
+            + ref_line
+            + b"0000"
+        )
+        self.assertEqual(updater._parse_git_info_refs_sha(pkt_payload, "main"), sha1)
+
+        # 断言：远端哈希一致时走 fast_check 且绝不调用 git fetch
+        git_cmds: list[list[str]] = []
+        orig_run_git = updater._run_git
+
+        def spy_run_git(r, args, timeout=25.0):
+            git_cmds.append(list(args))
+            return orig_run_git(r, args, timeout=timeout)
+
+        with mock.patch.object(updater, "_run_git", side_effect=spy_run_git):
+            chk = updater.check_for_updates(repo, fetch=True, branch="main", ref_transport=lambda u: pkt_payload)
+        self.assertTrue(chk["ok"], chk)
+        self.assertFalse(chk["has_update"])
+        self.assertTrue(chk.get("fast_check"))
+        self.assertFalse(any(cmd and cmd[0] == "fetch" for cmd in git_cmds), git_cmds)
+
+        # 3) 本地再提交一个新 commit（本地领先远端 1 个提交），同样无需 git fetch
+        (repo / "app.py").write_text("V = 2\n", encoding="utf-8")
+        self._git(repo, "commit", "-am", "local ahead")
+        git_cmds.clear()
+        with mock.patch.object(updater, "_run_git", side_effect=spy_run_git):
+            chk_ahead = updater.check_for_updates(repo, fetch=True, branch="main", ref_transport=lambda u: pkt_payload)
+        self.assertTrue(chk_ahead["ok"], chk_ahead)
+        self.assertFalse(chk_ahead["has_update"])
+        self.assertEqual(chk_ahead["ahead_count"], 1)
+        self.assertTrue(chk_ahead.get("fast_check"))
+        self.assertFalse(any(cmd and cmd[0] == "fetch" for cmd in git_cmds), git_cmds)
+
+    def test_zip_export_subst_silent_init_and_403_resilience(self):
+        sha_old = "1" * 40
+        sha_new = "2" * 40
+        install_dir = self.work / "zip_export_subst"
+        (install_dir / "apps" / "workbench").mkdir(parents=True)
+        (install_dir / "apps" / "workbench" / "_archive_meta.txt").write_text(
+            f"sha={sha_old}\ndate=2026-12-01 10:00:00 +0800\nsubject=feat: baked zip\n",
+            encoding="utf-8",
+        )
+        (install_dir / "apps" / "hello.py").write_text("X = 1\n", encoding="utf-8")
+
+        # 1) 首次启动静默写入 .app_version.json（直接识别 GitHub ZIP export-subst 元数据）
+        meta = updater.ensure_local_version_meta(install_dir)
+        self.assertEqual(meta["sha"], sha_old)
+        self.assertEqual(meta["source"], "archive_meta")
+        self.assertEqual(meta["commit_subject"], "feat: baked zip")
+
+        def make_pkt(sha: str) -> bytes:
+            line = f"{sha} refs/heads/main\n".encode("ascii")
+            return b"001e# service=git-upload-pack\n0000" + f"{len(line) + 4:04x}".encode("ascii") + line + b"0000"
+
+        def api_403(_url: str):
+            raise urllib.error.HTTPError(_url, 403, "rate limit exceeded", {}, None)
+
+        # 2) 与远端一致 -> 秒判最新，不调 api.github.com
+        chk_same = updater.check_for_updates(
+            install_dir,
+            ref_transport=lambda u: make_pkt(sha_old),
+            api_transport=api_403,
+        )
+        self.assertTrue(chk_same["ok"], chk_same)
+        self.assertFalse(chk_same["has_update"])
+        self.assertTrue(chk_same.get("fast_check"))
+
+        # 3) 远端更新 + api.github.com 403 限流 -> 仍正常发现更新并完成增量升级
+        chk_new = updater.check_for_updates(
+            install_dir,
+            ref_transport=lambda u: make_pkt(sha_new),
+            api_transport=api_403,
+        )
+        self.assertTrue(chk_new["ok"], chk_new)
+        self.assertTrue(chk_new["has_update"])
+        self.assertEqual(chk_new["remote_sha"], sha_new)
+
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.comment = sha_new.encode("ascii")
+            zf.writestr("proj-main/apps/hello.py", "X = 2\n")
+            zf.writestr(
+                "proj-main/apps/workbench/_archive_meta.txt",
+                f"sha={sha_new}\ndate=2026-12-02 12:00:00 +0800\nsubject=feat: upgraded via zip\n",
+            )
+        applied = updater.apply_update(
+            install_dir,
+            ref_transport=lambda u: make_pkt(sha_new),
+            api_transport=api_403,
+            download_transport=lambda u: zbuf.getvalue(),
+        )
+        self.assertTrue(applied["ok"], applied)
+        self.assertTrue(applied["updated"])
+        self.assertEqual((install_dir / "apps" / "hello.py").read_text(encoding="utf-8"), "X = 2\n")
+        saved = updater._read_version_meta(install_dir)
+        self.assertEqual(saved["sha"], sha_new)
+        self.assertEqual(saved["commit_subject"], "feat: upgraded via zip")
+
+        # 4) 旧版无 _archive_meta.txt 的手动 ZIP -> 首次静默计算本地代码 SHA-256（规范化 CRLF/LF），二次不重复算
+        legacy_dir = self.work / "legacy_zip"
+        (legacy_dir / "apps").mkdir(parents=True)
+        (legacy_dir / "apps" / "demo.py").write_bytes(b"a = 1\r\nb = 2\r\n")
+        m_leg = updater.ensure_local_version_meta(legacy_dir)
+        self.assertEqual(m_leg["source"], "local_sha256")
+        self.assertEqual(len(m_leg["code_sha256"]), 64)
+        # 验证 CRLF 与 LF 算出的本地代码哈希完全一致
+        legacy_lf = self.work / "legacy_zip_lf"
+        (legacy_lf / "apps").mkdir(parents=True)
+        (legacy_lf / "apps" / "demo.py").write_bytes(b"a = 1\nb = 2\n")
+        self.assertEqual(updater.compute_local_code_sha256(legacy_dir), updater.compute_local_code_sha256(legacy_lf))
+        with mock.patch.object(updater, "compute_local_code_sha256", side_effect=AssertionError("should skip recompute")):
+            m_leg2 = updater.ensure_local_version_meta(legacy_dir)
+        self.assertEqual(m_leg2["code_sha256"], m_leg["code_sha256"])
+
 
 class TestHttpRoutesForWordAndUpdater(unittest.TestCase):
     def setUp(self):
