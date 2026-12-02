@@ -8,10 +8,14 @@
 
 将扫描答题卡转换为可逐题核对、可自动判分的结构化识别结果，打通 **本地三级版面检测 → 印刷题号与涂卡识别 → 内存暂存方形拼图手写转录 → 合一网页审阅与局域网协同 → 自动判分导成绩单 → 标框回流与本地微调训练** 的完整工程闭环。
 
-- **双工作模式与 UI 设计**：工作台提供原生单实例 WebView2 桌面壳 `自动改卷工作台.exe`，内置 **「改试卷（暖色极简 2 步）」⇄「模型迭代（冷色工程 4 步）」** 双模式一键切换，配备点击落点高帧率水波揭屏、同色系逐步骤背景色阶、全站零 Emoji 统一 SVG 线性图标、5 应用手动触发式新手引导与可自由拖动的全局同构 AI 帮手。
+- **双工作模式、一体化桌面壳与多模型配置**：工作台提供原生单实例 WebView2 桌面壳 `自动改卷工作台.exe`（支持同窗无缝切换 `8904/8900/8901/8905` 与左上角「← 返回工作台」），内置 **「改试卷（暖色极简 2 步）」⇄「模型迭代（冷色工程 4 步）」** 双模式一键切换、根目录统一明文 `config.json`（支持保存多套 VLM API Key 档案并在任务开始前一键切换、运行中自动锁定防热切）与顶栏内置 **「一键获取更新」**；配备高帧率水波揭屏、同色系逐步骤背景色阶、全站零 Emoji 统一 SVG 线性图标、5 应用手动触发式新手引导与可自由拖动的全局同构 AI 帮手。
 - **开源协议与权重说明**：本仓库**代码采用 [MIT License](LICENSE) 开源**（纯代码轻量化，秒级克隆）；自训纯推理权重包（**45.7 MB** 单文件，AES-256 含文件名加密）托管在 [GitHub Releases (`v2026.11.27`)](https://github.com/KJNSAIUDHWI/my_first_project/releases/tag/v2026.11.27)，**权重暂不公开开源，如需解压密码请联系维护者邮箱：`lkqxsdggyx@gmail.com`**。官方 `PP-OCRv6` 印刷题号 ONNX 模型由脚本直接从百度飞桨官方源拉取。
-- **适用边界**：支持选择题、填空题、实验题识别核对，以及**标准答案（PDF / 照片 / 文字 / JSON）实时流式 VLM 解析（显示 `tok/s`）、严格逐空 0/1 与多选漏选自动判分（支持 LaTeX 公式/分数等价与开放空待核）与 Excel 成绩单 CSV 导出**；已在物理标准答题卡版式验证，切换新学科或新版式可在工作台「模型迭代 → 模型训练」中补充少量标注并微调。
-- **想看项目背景、AI 监工心得、成本杠杆账本、UI 审计战报与作者私货** → 请移步 [**作者的吹牛时间**](docs/作者的吹牛时间.md)。
+- **适用边界**：支持选择题、填空题、实验题识别核对，以及**标准答案（PDF / Word `.doc` `.docx` / 照片 / 文字 / JSON）实时流式 VLM 解析（显示 `tok/s`）、严格逐空 0/1 与多选漏选自动判分（支持 LaTeX 公式/分数等价与开放空待核）与 Excel 成绩单 CSV 导出**；已在物理标准答题卡版式验证，切换新学科或新版式可在工作台「模型迭代 → 识别与审阅 / 模型训练」中借助分层聚类蒸馏与微调快速适配。
+- **延伸文档入口**：
+  - [**代码与文件导航 (`docs/02-文件导航.md`)**](docs/02-文件导航.md) — 全仓模块职责、端口与同构 CLI 速查地图
+  - [**宣传视频源码与本地渲染 (`docs/宣传视频/README.md`)**](docs/宣传视频/README.md) — Remotion 原理动画源码与脱敏素材（当前为早期版本源码，可本地预览/渲染）
+  - [**问题与需求待办日记 (`docs/待办日记.md`)**](docs/待办日记.md) — 近期工程迭代明细与未竟事项
+  - [**作者的吹牛时间 (`docs/作者的吹牛时间.md`)**](docs/作者的吹牛时间.md) — 项目背景、AI 监工心得、成本杠杆账本、UI 审计战报与作者私货
 
 ---
 
@@ -69,11 +73,11 @@ pip install -r requirements.txt
 :: 3. 拉取百度官方 PP-OCRv6 + 下载 GitHub Release 精简推理权重（45.7 MB）并按提示输密码解压
 python scripts\download_weights.py
 
-:: 4. 配置视觉大模型 API 密钥（复制 config.example.json 为 config.json，或在工作台网页右上角可视化填写）
+:: 4. 配置视觉大模型 API 密钥（复制模板为根目录统一 config.json，或在工作台网页右上角可视化管理多套 VLM 档案）
 copy config.example.json config.json
 ```
 
-> **手动下载兜底**：如命令行访问 GitHub 较慢，可先点右上角 **Code → Download ZIP** 下载源码，再从 [Releases](https://github.com/KJNSAIUDHWI/my_first_project/releases/tag/v2026.11.27) 手动下载 `autograde_weights_v20261127.7z`（或 `.zip` 权重包）**直接放到项目根目录**，然后执行 `python scripts\download_weights.py`（或打开工作台点「解压模型权重」，解压后可按需选择是否删除压缩包）。校验指纹见 [`scripts/weights_manifest.json`](scripts/weights_manifest.json)。
+> **手动下载兜底与后续更新**：如命令行访问 GitHub 较慢，可先点右上角 **Code → Download ZIP** 下载源码，再从 [Releases](https://github.com/KJNSAIUDHWI/my_first_project/releases/tag/v2026.11.27) 手动下载 `autograde_weights_v20261127.7z`（或 `.zip` 权重包）**直接放到项目根目录**，然后执行 `python scripts\download_weights.py`（或打开工作台点「解压模型权重」，解压校验通过后可按需勾选删除压缩包）。校验指纹见 [`scripts/weights_manifest.json`](scripts/weights_manifest.json)。根目录 `config.json` 已加入 `.gitignore` 且受更新器永久保护，绝不上传或被覆盖；后续升级只需点击工作台顶栏 **「更新」** 一键同步最新代码。
 
 ---
 
@@ -84,14 +88,14 @@ copy config.example.json config.json
 直接双击根目录 `自动改卷工作台.exe`，或命令行执行 `python apps\workbench\cli.py serve --open`（默认端口 `8888`）。顶栏模式胶囊可在两种工作形态间以圆形水波平滑切换：
 
 - **改试卷模式（默认 · 暖色极简 2 步）**：面向日常改卷老师与协作者，隐藏训练与标框干扰、自动启用**内存暂存 Crop（不向硬盘写大量零碎小图）**、不创建本地训练库：
-  1. **贴入试卷与答案**：左侧拖入/选择试卷文件夹或批量图片（支持 `Ctrl+V` 贴图/路径与实时预映射），右侧可选贴入标准答案（PDF / 照片 / 文本 / JSON），放手即走**独立流式 VLM 解析通道**实时输出结构化答案并显示 `tok/s`（录入后自动上锁防误覆盖），点击居中大按钮 **「开始改试卷」** 一键开跑。
-  2. **改卷与导分**：实时查看识别进度与 API 花费、一键补跑失败项（已成功缓存绝不重复扣费）、自定义多选漏选比例并实时重算得分、一键导出带总分与逐题得分的 Excel 成绩单 CSV，点击唯一主按钮 **「进去审 →」** 进入 `8904` 审阅或点击顶栏 **「协作」** 邀请局域网同伴免安装同步领卷（自动按主机/访客分配身份，零弹窗打扰）。
+  1. **贴入试卷与答案**：左侧拖入/选择试卷文件夹或批量图片（支持 `Ctrl+V` 贴图/路径与实时预映射），右侧可选贴入标准答案（PDF / Word `.doc` `.docx` / 照片 / 文本 / JSON），放手即走**独立流式 VLM 解析通道**实时输出结构化答案并显示 `tok/s`（录入后自动上锁防误覆盖）；可在顶栏或开始按钮旁一键切换不同 VLM 模型档案（任务启动后自动锁定冻结快照，杜绝中途串模型），点击居中大按钮 **「开始改试卷」** 一键开跑。
+  2. **改卷与导分**：实时查看识别进度与 API 花费、一键补跑失败项（已成功缓存绝不重复扣费）、自定义多选漏选比例并实时重算得分、一键导出带总分与逐题得分的 Excel 成绩单 CSV；点击唯一主按钮 **「进去审 →」** 在桌面壳内同窗无缝进入 `8904` 审阅（左上角随时「← 返回工作台」），点击顶栏 **「协作」** 邀请局域网同伴免安装同步领卷，点击顶栏 **「更新」** 一键获取最新版本。
 - **模型迭代模式（冷色完整 4 步）**：面向模型调优与换版式场景，双翼平滑展开 **「运行环境」** 与 **「模型训练」**：
-  1. **运行环境**：采用与识别流水线完全同构的 **6 节点体检 DAG + 下方公共运行基座托盘**（共享依赖不重复堆叠，鼠标悬停任意节点或依赖双向高亮调用关系）；非阻塞版本兼容提醒支持按指纹一键忽略（版本变动自动重弹，可随时恢复）；内置自动测速选源补包、输密码解压权重、视觉大模型 API 可视化配置与零 API 费用本机性能压测。
+  1. **运行环境**：采用与识别流水线完全同构的 **6 节点体检 DAG + 下方公共运行基座托盘**（共享依赖不重复堆叠，鼠标悬停任意节点或依赖双向高亮调用关系）；非阻塞版本兼容提醒支持按指纹一键忽略（版本变动自动重弹，可随时恢复）；内置自动测速选源补包、根目录权重包输密码解压与可选清理、多套视觉大模型 API 档案可视化管理与零 API 费用本机性能压测。
   2. **导入试卷**：额外展开学科归档标签、自定义批次名与「仅入库（用于标注）」入口。
-  3. **识别与审阅**：完整 7 节点实时数据流向架构图 + 真实数据脉冲动画，可选展开 M1/M2/M3 批量标框（`8900`）与涂卡审核（`8905`）。
-  4. **模型训练**：统一管理本地训练数据库（支持自定义路径与 8904 回流开关），一键同步已确认标框，启动带 `GradGuardTrainer` 防 NaN 保护的微调训练，查看 `8901` 监控，核对后手动 **「启用此权重」**（自动备份旧版，随时一键回退）。
-- **全局可拖动 AI 帮手**：`8888` 与 `8904` 共享非阻塞自由拖动/调尺寸浮窗，支持 ZCode / OpenCode / WorkBuddy / 豆包 CLI / Antigravity / 自定义模板多引擎并发对话、一键导入 `.env`/`.json` 配置、同构 CLI 操控页面、以及离屏无头视觉截图自检。
+  3. **识别与审阅**：导入后默认运行 **100% 免费本地 YOLO + 自动版面聚类路由**；提供完整 7 节点实时数据流向架构图与三组流程图交互开关（可逆「过滤无题号框」、Switch 1 按聚类代表页手动或 AI 自动选区执行增量 API 标框蒸馏、Switch 2 独立手写识字开关），并可同窗进入 M1~M4 批量标框（`8900`）与涂卡审核（`8905`）。
+  4. **模型训练**：统一管理本地训练数据库（支持自定义路径与 8904 回流开关），一键同步已确认标框（覆盖 `M1 / M2 / M3 / M4`），启动带 `GradGuardTrainer` 防 NaN 保护的微调训练，查看 `8901` 监控，核对后手动 **「启用此权重」**（自动备份旧版，随时一键回退）。
+- **全局可拖动 AI 帮手**：`8888` 与 `8904` 共享非阻塞自由拖动/调尺寸浮窗，支持 ZCode / OpenCode / WorkBuddy / 豆包 CLI / Antigravity / 自定义模板多引擎并发对话、一键导入配置、同构 CLI 操控页面、以及离屏无头视觉截图自检。
 
 #### 合一审阅台（`8904`）四通道语义配色与常用快捷键
 
@@ -102,17 +106,17 @@ copy config.example.json config.json
 | 放大 / 缩小原卷 | 滚轮缩放（**`F`** 一键适配，双层 Canvas 零卡顿 rAF 渲染） |
 | 平移原卷画布 | 按住中键拖动 / 按住右键拖动 / `空格 + 左键拖动` |
 | 暂隐所有叠层看原字 | 按住 **`Alt`** |
-| 悬停看答案 / 单空改字与重识 | 滑过填空框出聚光遮罩与整卡判分色大号气泡（按行汇总得分比）；单击单空改字、单击 `+2`/`+0` 切人工判分（严格 0/1），双击单空或 `Shift/Ctrl` 选连续多空即时调用 VLM 原地重识 |
+| 看答案（虚/实两态）与单空改字/重识 | 悬停题框出**虚态穿透预览卡**（上滑切换上一题零阻挡）；**单击题框**锁定为实态卡片（可滑入单击单空改字、点 `+2`/`+0` 切人工判分、双击单空或 `Shift/Ctrl` 选多空即时调用 VLM 原地重识），再次单击或按 **`Esc`** 解除锁定 |
 | 左侧栏漏斗筛选与状态徽章 | 点击「本批试卷」旁漏斗图标，一键**隐藏背面空页**、仅看待审/低置信度页，或开关「判分色 / 低置信度显示」；列表同步标注 `审阅中 / 已审 / 空页 / 待审 / 他人锁定` |
 | 低置信度环节诊断与一键信任 | 开启低置信度显示后，**右键点击**任意紫色低置框即可弹出环节诊断卡（精准指出 `PP-OCRv6` 题号 / 规则补号 / CNN 涂卡 / VLM / YOLO 哪一步偏低）并一键点 **「信任无误」**；或按 **`L`** 逐个脉冲聚焦 |
-| 切换审阅 / 原地调框模式 | **`E`**（7 色高辨识度层级色板；**左键长按拖**画新框、**左键单击**缩放/移动、**右键单击**删框、**`Ctrl+Z`** 无损撤销；改卷模式下仅本批临时生效，迭代模式自动回流创建 `data/m1\|m2\|m3` 训练样本） |
+| 切换审阅 / 原地调框模式 | **`E`**（红/绿/蓝/黄统一层级色板；**左键长按拖**画新框、**左键单击**缩放/移动、**右键单击**删框、**`Ctrl+Z`** 无损撤销；选中父框可一键触发下一级 API 标框；改卷模式下仅本批临时生效，迭代模式自动回流创建 `data/m1\|m2\|m3\|m4` 训练样本） |
 | 单框即时调用大模型 API 识别 | 调框模式下选中「单题框」或「姓名学号」框后按 **`R`** |
 | 保存并切页 vs 仅切页不保存 | **`D` / `A`** 保存当前页并切下一张/上一张待审；**`→` / `←`** 仅切换浏览不自动保存（均自动尊重漏斗筛选跳过已隐藏的背面空页） |
 
 ### 方式 B：纯命令行跑批
 
 ```bat
-:: 完整识别（默认 --device auto 优先用 GPU；加 --memory-crops 启用内存暂存零小图落盘）
+:: 完整识别（默认 --device auto 优先用 GPU；--memory-crops 零小图落盘；可加 --vlm-profile <档案ID> 指定模型）
 python -B engine\run.py --recognize --input "D:\papers" --out "D:\grading-results\run-001" --device auto --concurrency 4 --memory-crops
 
 :: 仅补跑失败/结构异常图块（已成功项绝不重复扣费）
@@ -157,29 +161,35 @@ flowchart LR
 
 ## 四、项目目录结构与排错速查
 
-全仓按职责分为 **5 个直观英文目录**（前后端均已模块化拆分，仅保留现役代码）：
+全仓按职责分为 **6 个 Git 托管顶层目录** + 精简根目录文件（前后端均已模块化拆分，详细文件级职责见 [`docs/02-文件导航.md`](docs/02-文件导航.md)）：
 
 | 目录 | 关键文件 | 职责 |
 |---|---|---|
-| **`engine/`** | `run.py`、`recognizer.py`（`recognizer_core/pipeline/stages`）、`exam_schema.py`（`schema_io/parse/grading`）、`memory_budget.py`、`row_layout.py`、`deskew.py`、`choice_reader.py`、`choice_matcher.py`、`choice_mark_cnn.py`、`printed_number_ocr.py`、`vlm_client.py`、`api_pricing.py`、`paths.py`、`model_registry.py`、`diagnostics.py`、`lan_collab.py` | **核心识别与判分引擎**：纠偏、三级检测、选择题配对与 CNN 涂卡、`PP-OCRv6` 题号、`1500²` 内存/磁盘拼图与 VLM 逐行转录、标准答案流式解析与高精度去噪提示词、严格 0/1 与公式/分数等价自动判分、定价永久缓存、中文诊断与局域网锁 |
-| **`training/`** | `yolo_trainer.py`、`choice_cnn_trainer.py`、`grad_guard.py`、`supervisor.py`、`yolo_snapshot.py`、`snapshot_dataset.py`、`cnn_dataset.py`、`cnn_helpers.py`、`box_log.py`、`row_log.py`、`split_plan.py`、`records.py`、`failure_analyzer.py` | **模型微调训练**：M1/M2/M3 统一 YOLO 微调与涂卡 CNN 训练、独立防泄露快照、防 NaN 梯度守护、进程监督留档与人工标框日志 |
-| **`apps/`** | `shared/`（共享 SVG 图标、`tour.js` 5 应用新手引导与可拖动浮窗）、`workbench/`（`8888` 工作台 + `launcher.cs` 原生单实例 WebView2 桌面壳 + `static/` 模块化前端 + `capture.py` 离屏截图）、`review/`（`8904` 合一审阅台 + `store_crud.py` + `static/`含 `fill_cards.js` 模块化前端）、`annotator/`（`8900` 标框）、`choice_review/`（`8905` 涂卡审核）、`train_monitor/`（`8901` 训练监控） | **5 个本地网页应用与原生桌面壳**：双模式工作台、高帧率审阅台、局域网多人协同、全局同构 AI 帮手与桌面 exe 单实例启动器 |
-| **`scripts/`** | `download_weights.py`、`retry_failed_tiles.py`、`benchmark_local.py` | **3 个独立命令行工具**：拉取权重、无重复扣费补跑失败图块、本机零费用性能压测 |
-| **`tests/`** | `test_workbench.py`、`test_grading_and_subbox.py`、`test_ingest_desktop_stream.py`、`test_recognizer.py`、`test_review_ui.cjs`、`test_annotator_ui.cjs`、`test_lan_collab.py`、`test_choice_matching.py`、`test_printed_number_ocr.py`、`test_grad_guard.py`、`test_train_monitor.py` | **自动化回归测试（69 项 Python 单测 + 2 套前端 UI 测试）**：覆盖工作台、答案流式解析与提示词规范、严格 0/1 判分与公式等价、双模式/子空重识、内存拼图、离屏截图、同构 CLI、局域网锁、选择题匹配与数值保护 |
+| **`apps/`** | `shared/`（SVG 图标、`tour.js` 5 应用引导与可拖动浮窗）、`workbench/`（`8888` 工作台 + `launcher.cs` 原生 WebView2 桌面壳 + `updater.py` 一键更新 + `routing_panel.js` 聚类路由 + `capture.py` 离屏截图）、`review/`（`8904` 合一审阅台 + 虚/实两态卡片与原地调框）、`annotator/`（`8900` M1~M4 标框）、`choice_review/`（`8905` 涂卡审核）、`train_monitor/`（`8901` 训练监控） | **5 个本地网页应用与原生桌面壳**：冷暖双模式工作台、高帧率审阅台、局域网多人协同、一键更新、全局同构 AI 帮手与桌面 exe 单实例启动器 |
+| **`engine/`** | `run.py`、`recognizer.py`（`recognizer_core/pipeline/stages/transcribe`）、`app_config.py`、`layout_cluster.py`、`exam_schema.py`（`schema_io/parse/grading`）、`memory_budget.py`、`row_layout.py`、`deskew.py`、`choice_reader.py`、`choice_matcher.py`、`choice_mark_cnn.py`、`printed_number_ocr.py`、`vlm_client.py`、`api_pricing.py`、`paths.py`、`model_registry.py`、`diagnostics.py`、`lan_collab.py` | **核心识别、配置与判分引擎**：统一 `config.json` 与多 VLM 档案冻结、纠偏、三级检测、版面聚类路由、选择题配对与 CNN 涂卡、`PP-OCRv6` 题号、`1500²` 内存/磁盘拼图与 VLM 转录、PDF/Word 标准答案流式解析与等价判分、定价永久缓存与局域网锁 |
+| **`training/`** | `vlm_box_infer.py`、`vlm_prelabel.py`、`crop_sync.py`、`yolo_trainer.py`、`choice_cnn_trainer.py`、`grad_guard.py`、`supervisor.py`、`yolo_snapshot.py`、`snapshot_dataset.py`、`cnn_dataset.py`、`cnn_helpers.py`、`box_log.py`、`row_log.py`、`split_plan.py`、`records.py`、`failure_analyzer.py` | **伪标注蒸馏与模型微调训练**：M3/M4 VLM 粗预标注、统一裁图回流（拦截未核伪标注）、M1~M4 YOLO 微调与涂卡 CNN 训练、独立防泄露快照、防 NaN 梯度守护与追加式中文日志 |
+| **`scripts/`** | `download_weights.py`、`weights_manifest.json`、`retry_failed_tiles.py`、`benchmark_local.py` | **命令行工具与权重校验清单**：根目录 `.7z`/`.zip` 权重包 SHA-256 校验解压与可选清理、无重复扣费补跑失败图块、本机零费用压测 |
+| **`tests/`** | `test_app_config_vlm_profiles.py`、`test_weights_root_archive.py`、`test_shell_word_updater.py`、`test_workbench.py`、`test_layout_cluster.py`、`test_routing_plan.py`、`test_vlm_prelabel.py`、`test_review_prelabel_child.py`、`test_grading_and_subbox.py`、`test_ingest_desktop_stream.py`、`test_recognizer.py`、`test_lan_collab.py`、`test_choice_matching.py`、`test_printed_number_ocr.py`、`test_grad_guard.py`、`test_train_monitor.py`、`test_review_ui.cjs`、`test_annotator_ui.cjs` | **自动化回归测试（108 项 Python 单测 + 2 套前端 UI 契约测试）**：覆盖多 VLM 档案与防热切锁、根目录权重安全解压、Word 解析与一键更新、聚类路由与 VLM 预标注、严格 0/1 判分与虚/实两态卡片、内存拼图、同构 CLI、局域网锁与数值保护 |
+| **`docs/`** | `02-文件导航.md`、`待办日记.md`、`作者的吹牛时间.md`、`assets/`、`宣传视频/`（Remotion 源码 + 82 项脱敏素材哈希 + `verify.mjs`） | **公开工程文档与宣传视频源码**：代码地图、迭代日记、作者吹牛记录、脱敏 UI 实拍与可本地渲染的 Remotion 原理动画源码 |
+
+- **托管根目录文件**：`自动改卷工作台.exe`（原生 WebView2 桌面壳）、`config.example.json`（配置模板）、`requirements.txt`、`README.md`、`LICENSE`、`.gitignore`、`.gitattributes`。
+- **本机运行自动生成与私密项（均已 `.gitignore`，绝不入 Git）**：`config.json`（个人多 VLM 密钥与统一配置）、`models/`（解压后的推理权重）、`batches/`（导入批次与审阅结果）、`data/`（模型迭代训练集，改试卷模式不创建）、`train/`（模型微调产出）、`docs/history/`（本机历史文档原始归档），以及手动放根目录的 `.7z`/`.zip` 权重包。
 
 ### 常见问题与一键运行测试
 
 | 现象 | 排查方式 |
 |---|---|
-| 缺少模型权重 | 运行 `python scripts\download_weights.py`，或检查 `models/` 下 5 个自训 `.pt` 与 `PP-OCRv6` 是否已就位 |
+| 缺少模型权重 / 解压权重包 | 运行 `python scripts\download_weights.py`，或将 `.7z`/`.zip` 权重包放根目录后在工作台点「解压模型权重」（解压核验通过后可按需清理压缩包） |
 | 缺少 Python 依赖 | 运行 `pip install -r requirements.txt`，或在工作台「运行环境」点击自动测速补包 |
-| HTTP 401 / 403 鉴权失败 | 打开工作台右上角「API」检查 Base URL、Model ID 与 API Key 并点「测试连通性」 |
-| 平台额度耗尽中断 | 充值或调额后用相同命令重新运行即可，已成功的 API 图块缓存会自动复用不重复扣费 |
-| 公式显示异常 | 页面会保留原始 LaTeX 文本；首次打开验收页会自动缓存本地 KaTeX 资源 |
+| HTTP 401 / 403 鉴权失败 | 打开工作台右上角「API」检查当前档案的 Base URL、Model ID 与 API Key 并点「测试连通性」 |
+| 提示任务运行中禁止切换模型（HTTP 409） | 识别、补跑、蒸馏或标准答案解析运行期间自动锁定当前模型防串模，等待任务完成或点击停止后再切换档案 |
+| 平台额度耗尽中断 | 充值或调额后用相同命令或点「补跑失败项」即可，已成功的 API 图块缓存会自动复用不重复扣费 |
+| 公式显示异常 | 页面会保留原始 LaTeX 文本；首次打开审阅页会自动缓存本地 KaTeX 资源 |
 
-安装依赖后，一条命令即可运行全部自动化回归测试（不依赖真实试卷数据）：
+安装依赖后，几条命令即可运行全部自动化回归测试与宣传视频资产核验（不依赖真实试卷数据）：
 
 ```bat
 python -B -m unittest discover -s tests -v
 node tests\test_review_ui.cjs && node tests\test_annotator_ui.cjs
+node docs\宣传视频\verify.mjs
 ```
