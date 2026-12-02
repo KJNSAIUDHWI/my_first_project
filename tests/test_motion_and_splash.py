@@ -147,6 +147,31 @@ class TestLauncherSplashAndUiMotionContracts(unittest.TestCase):
         self.assertNotIn("startViewTransition", st_js)
         self.assertNotIn("::view-transition-new(root)", wb_css)
         self.assertIn(".view-stage{", wb_css)
+        self.assertIn("function playModeWaveRing", st_js)
+
+    def test_wave_sse_echo_guard_step_overlay_and_vlm_pill_containment(self):
+        ov_js = (ROOT / "apps" / "workbench" / "static" / "overview.js").read_text(encoding="utf-8")
+        ms_js = (ROOT / "apps" / "workbench" / "static" / "modes_schema.js").read_text(encoding="utf-8")
+        tr_js = (ROOT / "apps" / "workbench" / "static" / "train.js").read_text(encoding="utf-8")
+        wb_css = (ROOT / "apps" / "workbench" / "static" / "workbench.css").read_text(encoding="utf-8")
+
+        # 1) SSE work_mode 自回声必须识别 WORK_MODE_PENDING，且 WORK_MODE_PENDING 须在 await animDone 后才清空
+        self.assertIn("WORK_MODE_PENDING", ov_js)
+        self.assertIn("activeModeTarget", ov_js)
+        await_idx = ms_js.index("await animDone;")
+        clear_idx = ms_js.index("if (WORK_MODE_PENDING === nextMode) WORK_MODE_PENDING = null;")
+        self.assertGreater(clear_idx, await_idx)
+
+        # 2) 步骤退场卡强制 position:absolute !important 且不被 #viewCheck.card / #viewIngest.card 覆盖，ResizeObserver 转场期跳过
+        self.assertIn(".view-stage > .view-pane.is-leaving{position:absolute !important;", wb_css)
+        self.assertNotIn("#viewCheck.card,#viewIngest.card,#viewOverview > #batchCard,#viewTrain > #trainDbCard{position:relative", wb_css)
+        self.assertIn("isTransitionActive()", tr_js)
+
+        # 3) 顶栏 VLM 胶囊内 API 按钮不得被 .btn.sm 的 min-height:31px 撑爆
+        self.assertIn(".topbar-actions .btn.sm.vlm-quick-cfg-btn", wb_css)
+        self.assertIn("height:25px;min-height:0;", wb_css)
+        self.assertIn(".vlm-quick-wrap{", wb_css)
+        self.assertIn("overflow:hidden;", wb_css)
 
 
 if __name__ == "__main__":

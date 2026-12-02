@@ -298,14 +298,22 @@ function connectSSE() {
     try {
       const ev = JSON.parse(e.data);
       const isLiveProgressTick = ev.step === 'recognize' && ev.status === 'running' && !!ev.progress;
-      const isSelfModeEcho = ev.step === 'work_mode' && (ev.source || 'gui') === 'gui' && ev.work_mode === WORK_MODE;
+      const activeModeTarget = (typeof WORK_MODE_PENDING === 'string' && WORK_MODE_PENDING) ? WORK_MODE_PENDING : WORK_MODE;
+      const isSelfModeEcho = ev.step === 'work_mode'
+        && (ev.source || 'gui') === 'gui'
+        && (ev.work_mode === WORK_MODE || ev.work_mode === activeModeTarget);
       if (ev.message && !isLiveProgressTick && !isSelfModeEcho) showBanner(ev.source || 'gui', ev.message, 4000);
       if (ev.vlm && OVERVIEW) OVERVIEW.vlm = ev.vlm;
       if (ev.vlm_lock && OVERVIEW) OVERVIEW.vlm_lock = ev.vlm_lock;
       if ((ev.vlm || ev.vlm_lock) && typeof syncVlmSwitchers === 'function') {
         syncVlmSwitchers(ev.vlm || OVERVIEW?.vlm, ev.vlm_lock || OVERVIEW?.vlm_lock);
       }
-      if (ev.step === 'work_mode' && (ev.work_mode === 'grading' || ev.work_mode === 'iteration') && ev.work_mode !== WORK_MODE) {
+      if (
+        ev.step === 'work_mode'
+        && (ev.work_mode === 'grading' || ev.work_mode === 'iteration')
+        && ev.work_mode !== WORK_MODE
+        && ev.work_mode !== activeModeTarget
+      ) {
         applyWorkModeUI(ev.work_mode, true);
       } else if (ev.step === 'vlm' || ev.step === 'vlm_lock') {
         if (ev.step === 'vlm') highlightElement('vlmQuickWrap');
@@ -401,16 +409,22 @@ document.querySelectorAll('.step-tab').forEach(btn => {
   btn.onclick = e => {
     const targetView = btn.dataset.view;
     if (!targetView) return;
-    setView(targetView, { animate: true, originPt: clickOriginFromEvent(e, btn) });
-    if (targetView === 'check' && !CHECK && !_checkInflight) {
-      _checkInflight = true;
-      api('/api/check')
-        .then(res => { renderCheck(res); })
-        .catch(err => { alert(err.message); })
-        .finally(() => { _checkInflight = false; });
-    } else if (targetView === 'train') {
-      refreshTrainOverview(false);
-    }
+    setView(targetView, {
+      animate: true,
+      originPt: clickOriginFromEvent(e, btn),
+      onAfter: () => {
+        if (CURRENT_VIEW !== targetView) return;
+        if (targetView === 'check' && !CHECK && !_checkInflight) {
+          _checkInflight = true;
+          api('/api/check')
+            .then(res => { renderCheck(res); })
+            .catch(err => { alert(err.message); })
+            .finally(() => { _checkInflight = false; });
+        } else if (targetView === 'train') {
+          refreshTrainOverview(false);
+        }
+      },
+    });
   };
 });
 

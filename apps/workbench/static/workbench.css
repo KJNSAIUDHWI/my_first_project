@@ -83,8 +83,8 @@
   }
 
   /* 双缓冲 GPU 背景舞台（z-index: 0，与前景 #viewStage 严格分层）：支持水波揭底、色温慢渐变与步骤柔切换 */
-  .bg-stage{position:fixed;inset:0;z-index:0;pointer-events:none;contain:strict;transform:translateZ(0)}
-  .bg-layer{position:absolute;inset:0;z-index:1;opacity:0;transition:opacity .32s cubic-bezier(.22,1,.36,1);will-change:opacity}
+  .bg-stage{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;contain:layout style;transform:translateZ(0)}
+  .bg-layer{position:absolute;inset:0;z-index:1;opacity:0;transition:opacity .32s cubic-bezier(.22,1,.36,1)}
   .bg-layer.is-visible{opacity:1}
   .bg-layer.bg-wave-in{z-index:2;opacity:1;transition:none !important;will-change:clip-path}
   .bg-stage.mode-fade .bg-layer{transition:opacity .48s cubic-bezier(.22,1,.36,1)}
@@ -162,24 +162,43 @@
   /* 针对 1080p（1920x1080）与 16:10 宽屏自适应容器：舒展饱满，告别细长柱状感 */
   .wrap{position:relative;z-index:2;max-width:min(1460px,93vw);margin:0 auto;padding:16px 22px 68px}
 
-  /* 背景水波兜底微光晕层（仅用于极少数不支持 WAAPI clip-path 的环境；轻量 480px 纹理 GPU 缩放，零主线程大纹理阻塞） */
+  /* 模式切换同步水波波峰光环（轻量 360px GPU 纹理纯 transform 缩放，与底层 #bgStage 圆形水波像素级同频扫过全屏） */
   .mode-wave{
-    position:fixed;left:var(--wx,50%);top:var(--wy,40px);width:480px;height:480px;
-    border-radius:50%;z-index:1;pointer-events:none;opacity:0;
-    transform:translate(-50%,-50%) scale(.15);will-change:transform,opacity;
+    position:fixed;left:var(--wx,50%);top:var(--wy,40px);width:360px;height:360px;
+    border-radius:50%;z-index:15;pointer-events:none;opacity:0;
+    transform:translate(-50%,-50%) scale(.08);
   }
-  .mode-wave.warm{background:radial-gradient(circle, rgba(217,119,6,.20) 0%, rgba(235,212,182,.16) 44%, rgba(235,212,182,0) 70%)}
-  .mode-wave.cool{background:radial-gradient(circle, rgba(43,108,176,.18) 0%, rgba(164,196,230,.15) 44%, rgba(210,224,240,0) 70%)}
+  .mode-wave.is-animating{will-change:transform,opacity}
+  .mode-wave.warm{
+    background:radial-gradient(circle,
+      rgba(217,119,6,0) 0%,
+      rgba(217,119,6,0) 70%,
+      rgba(234,132,36,.12) 84%,
+      rgba(217,108,24,.36) 94.5%,
+      rgba(255,246,226,.68) 97.6%,
+      rgba(255,246,226,0) 100%
+    );
+  }
+  .mode-wave.cool{
+    background:radial-gradient(circle,
+      rgba(43,108,176,0) 0%,
+      rgba(43,108,176,0) 70%,
+      rgba(72,134,200,.13) 84%,
+      rgba(43,108,176,.36) 94.5%,
+      rgba(232,245,255,.72) 97.6%,
+      rgba(232,245,255,0) 100%
+    );
+  }
   @keyframes modeWaveExpand{
-    0%{transform:translate(-50%,-50%) scale(.18);opacity:.72}
-    55%{opacity:.30}
-    100%{transform:translate(-50%,-50%) scale(6.2);opacity:0}
+    0%{transform:translate(-50%,-50%) scale(.12);opacity:.92}
+    55%{opacity:.66}
+    100%{transform:translate(-50%,-50%) scale(7.2);opacity:0}
   }
-  .mode-wave.play{animation:modeWaveExpand .52s cubic-bezier(.22,.82,.36,1) forwards}
+  .mode-wave.play{animation:modeWaveExpand .66s cubic-bezier(.20,.56,.34,1) forwards}
 
   /* 顶栏：三列对称网格，锁死中央模式切换胶囊 0px 位移，左右控件增删互不干扰 */
   .topbar{
-    position:relative;overflow:hidden;
+    position:relative;z-index:6;overflow:hidden;
     display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;
     background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
     padding:12px 16px 11px;box-shadow:var(--shadow);margin-bottom:14px;
@@ -235,7 +254,7 @@
   .mode-switching .card, .mode-switching .stepper{animation:modeSwitchIn .26s cubic-bezier(.22,1,.36,1)}
 
   /* 主机步骤导航（Flex 双翼滑展轨道 + 选中卡片柔和外光晕圈 + 同色系阶梯区分） */
-  .stepper{position:relative;display:flex;align-items:stretch;gap:0;margin-bottom:14px;min-height:58px;contain:layout style}
+  .stepper{position:relative;z-index:4;display:flex;align-items:stretch;gap:0;margin-bottom:14px;min-height:58px;contain:layout style}
   .stepper.no-anim .step-tab{transition:none !important}
 
   /* ==================== 改试卷极简双贴入工作区 & 爽感确认动效 ==================== */
@@ -375,12 +394,14 @@
   .step-desc{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
   .step-tab.active .step-desc{color:var(--tab-accent, var(--step-accent));font-weight:600}
 
-  /* 视图转场 3D 透视舞台与步骤色阶细条：支持双卡同步轻 3D 翻书页 & 模式 3D 双面翻牌 */
-  .view-stage{position:relative;perspective:1800px;perspective-origin:50% 260px}
-  .view-pane{will-change:transform,opacity;backface-visibility:hidden}
-  .view-pane.is-leaving{position:absolute;top:0;left:0;right:0;pointer-events:none;z-index:1;margin:0 !important}
-  .view-pane.is-entering{position:relative;z-index:2}
-  #viewCheck.card,#viewIngest.card,#viewOverview > #batchCard,#viewTrain > #trainDbCard{position:relative;overflow:hidden}
+  /* 视图转场舞台与步骤色阶细条：静止零 3D/will-change 负担；转场时临时启用双卡定位叠加，杜绝 ID 选择器覆盖 position 导致卡片掉到下方 */
+  .view-stage{position:relative}
+  .view-pane{position:relative}
+  .view-pane.is-animating{will-change:transform,opacity;backface-visibility:hidden}
+  .view-stage > .view-pane.is-leaving{position:absolute !important;top:0;left:0;right:0;width:100%;pointer-events:none;z-index:1;margin:0 !important;contain:layout paint}
+  .view-stage > .view-pane.is-entering{position:relative;z-index:2;contain:layout paint}
+  #viewCheck.card,#viewIngest.card{overflow:hidden}
+  #viewOverview > #batchCard,#viewTrain > #trainDbCard{position:relative;overflow:hidden}
   #viewCheck.card::before,#viewIngest.card::before,#viewOverview > #batchCard::before,#viewTrain > #trainDbCard::before{
     content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--step-grad);opacity:.9;pointer-events:none;
   }
@@ -615,18 +636,26 @@
   .vlm-price-custom{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;margin-bottom:10px;padding:9px 11px;background:var(--surface-subtle);border:1px dashed var(--line-strong);border-radius:10px}
 
   /* 多 VLM 档案切换胶囊（顶栏 + 任务开始前 CTA 旁）与运行中锁定态 */
-  .vlm-quick-wrap{display:inline-flex;align-items:center;gap:4px;height:31px;padding:2px 3px 2px 8px;border:1px solid var(--line);border-radius:10px;background:var(--surface-subtle);white-space:nowrap;transition:border-color .2s,background .2s}
+  .vlm-quick-wrap{display:inline-flex;align-items:center;gap:4px;height:31px;padding:2px 3px 2px 8px;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface-subtle);white-space:nowrap;overflow:hidden;transition:border-color .2s,background .2s}
   .vlm-quick-wrap.is-locked{border-color:var(--warn-border);background:var(--warn-soft)}
-  .vlm-quick-select{appearance:auto;border:0;background:transparent;color:var(--text);font-size:12px;font-weight:600;height:25px;line-height:25px;max-width:112px;min-width:64px;padding:0 2px;cursor:pointer;outline:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .vlm-quick-select{appearance:auto;border:0;background:transparent;color:var(--text);font-size:12px;font-weight:600;height:25px;line-height:25px;max-width:118px;min-width:56px;padding:0 2px;cursor:pointer;outline:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .vlm-quick-select:disabled{color:var(--muted);cursor:not-allowed}
-  .vlm-quick-cfg-btn{border:0;background:var(--card);box-shadow:none;padding:3px 8px;height:25px;flex-shrink:0}
+  .topbar-actions .btn.sm.vlm-quick-cfg-btn,
+  .vlm-quick-wrap .btn.sm.vlm-quick-cfg-btn{
+    border:1px solid var(--line);background:var(--card);box-shadow:none;
+    padding:0 8px;height:25px;min-height:0;line-height:1;font-size:11.5px;border-radius:6px;gap:4px;flex-shrink:0;
+  }
+  .topbar-actions .btn.sm.vlm-quick-cfg-btn:hover:not(:disabled),
+  .vlm-quick-wrap .btn.sm.vlm-quick-cfg-btn:hover:not(:disabled){
+    background:var(--soft);border-color:var(--line-strong);
+  }
   .vlm-lock-ico{display:inline-flex;align-items:center;color:var(--warn);flex:none}
 
   .vlm-prerun-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-size:12.5px;transition:border-color .2s,background .2s}
   .vlm-prerun-pill.is-compact{padding:4px 9px;border-radius:9px;font-size:12px}
   .vlm-prerun-pill.is-locked{border-color:var(--warn-border);background:var(--warn-soft)}
   .vlm-prerun-lbl{color:var(--muted);font-weight:600;white-space:nowrap}
-  .vlm-prerun-select{border:0;background:transparent;color:var(--text);font-size:12.5px;font-weight:600;max-width:210px;cursor:pointer;outline:none}
+  .vlm-prerun-select{border:0;background:transparent;color:var(--text);font-size:12.5px;font-weight:600;height:24px;line-height:24px;max-width:210px;cursor:pointer;outline:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .vlm-prerun-pill.is-compact .vlm-prerun-select{font-size:12px;max-width:165px}
   .vlm-prerun-select:disabled{color:var(--muted);cursor:not-allowed}
 
@@ -1208,7 +1237,8 @@
 
   @media(max-width:1360px){
     .topbar{padding:10px 12px 10px;gap:8px}
-    .topbar-actions .btn.sm{padding:4px 7px;font-size:11.5px}
+    .topbar-actions .btn.sm:not(.vlm-quick-cfg-btn){padding:4px 7px;font-size:11.5px}
+    .topbar-actions .btn.sm.vlm-quick-cfg-btn{padding:0 7px;height:25px;min-height:0;font-size:11.5px}
     .vlm-quick-select{max-width:96px}
     .brand h1{font-size:15.5px}
   }

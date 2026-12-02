@@ -207,7 +207,7 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
     syncBackgroundTheme(m, targetView, {
       waveOrigin: pt,
       waveTone: m === 'iteration' ? 'cool' : 'warm',
-      durationMs: 520,
+      durationMs: 660,
     });
   }
 
@@ -226,7 +226,8 @@ function applyWorkModeUI(mode, animate = false, originPt = null) {
 document.querySelectorAll('#workModePill .mode-cap-btn').forEach(btn => {
   btn.onclick = async e => {
     const nextMode = btn.dataset.workMode;
-    if (!nextMode || nextMode === WORK_MODE) return;
+    const currentEffective = WORK_MODE_PENDING || WORK_MODE;
+    if (!nextMode || nextMode === currentEffective) return;
     const originPt = clickOriginFromEvent(e, btn);
     WORK_MODE_PENDING = nextMode;
     WORK_MODE_LOCK_UNTIL = Date.now() + 2600;
@@ -234,21 +235,21 @@ document.querySelectorAll('#workModePill .mode-cap-btn').forEach(btn => {
     const animDone = applyWorkModeUI(nextMode, true, originPt);
     try {
       const res = await api('/api/config', { method: 'POST', body: JSON.stringify({ work_mode: nextMode, memory_crops: memOn }) });
-      if (WORK_MODE_PENDING === nextMode) WORK_MODE_PENDING = null;
       if (OVERVIEW) {
         OVERVIEW.work_mode = res.work_mode || nextMode;
         if (res.infer_settings) OVERVIEW.infer_settings = res.infer_settings;
         if (res.training_db) OVERVIEW.training_db = res.training_db;
       }
       await animDone;
+      if (WORK_MODE_PENDING === nextMode) WORK_MODE_PENDING = null;
       if (WORK_MODE !== nextMode) return;
       if (res.training_db) renderTrainingDbCard(res.training_db);
       if (OVERVIEW) renderMemCropStrip(OVERVIEW);
       showBanner('gui', nextMode === 'grading' ? '已切换到「改试卷模式」（暖色 · 极简两步改卷）' : '已切换到「模型迭代模式」（冷色 · 展开环境自检与训练库）');
     } catch (err) {
+      await animDone;
       if (WORK_MODE_PENDING === nextMode) WORK_MODE_PENDING = null;
       WORK_MODE_LOCK_UNTIL = 0;
-      await animDone;
       showBanner('gui', '切换模式失败：' + err.message);
     }
   };

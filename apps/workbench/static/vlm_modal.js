@@ -193,6 +193,13 @@ function _formatProfileOption(p) {
   return `${lbl}${keyTag}`;
 }
 
+function _formatCompactProfileOption(p) {
+  const rawLbl = String(p.label || p.id || '').trim();
+  const compact = rawLbl.replace(/[（(][^）)]*[）)]/g, '').trim() || rawLbl;
+  const keyTag = p.has_key ? '' : ' [缺Key]';
+  return `${compact}${keyTag}`;
+}
+
 function syncVlmSwitchers(vlmCfg, vlmLock) {
   if (vlmCfg && typeof vlmCfg === 'object') VLM_CONFIG = vlmCfg;
   if (vlmLock && typeof vlmLock === 'object') VLM_LOCK = vlmLock;
@@ -204,24 +211,27 @@ function syncVlmSwitchers(vlmCfg, vlmLock) {
     : '任务开始前可一键切换当前视觉大模型（运行中自动锁定）';
 
   const targets = [
-    { wrap: $('vlmQuickWrap'), sel: $('vlmQuickSelect'), ico: $('vlmQuickLockIco') },
-    { wrap: $('ingestVlmWrap'), sel: $('ingestVlmSelect'), ico: $('ingestVlmLockIco') },
-    { wrap: $('overviewVlmWrap'), sel: $('overviewVlmSelect'), ico: $('overviewVlmLockIco') },
+    { wrap: $('vlmQuickWrap'), sel: $('vlmQuickSelect'), ico: $('vlmQuickLockIco'), compact: true },
+    { wrap: $('ingestVlmWrap'), sel: $('ingestVlmSelect'), ico: $('ingestVlmLockIco'), compact: false },
+    { wrap: $('overviewVlmWrap'), sel: $('overviewVlmSelect'), ico: $('overviewVlmLockIco'), compact: false },
   ];
 
   const profiles = Array.isArray(cfg?.profiles) ? cfg.profiles : [];
   const activeId = String(cfg?.active || cfg?.profile_id || '');
+  const activeProfile = profiles.find(p => p.id === activeId) || null;
+  const activeFullDesc = activeProfile ? _formatProfileOption(activeProfile) : '';
 
   for (const t of targets) {
     if (t.wrap) {
       t.wrap.classList.toggle('is-locked', locked);
-      t.wrap.title = lockTip;
+      t.wrap.title = activeFullDesc ? `${activeFullDesc} · ${lockTip}` : lockTip;
     }
     if (t.ico) t.ico.classList.toggle('hidden', !locked);
     if (!t.sel) continue;
     if (profiles.length) {
+      const fmt = t.compact ? _formatCompactProfileOption : _formatProfileOption;
       const html = profiles.map(p =>
-        `<option value="${esc(p.id)}" ${p.id === activeId ? 'selected' : ''}>${esc(_formatProfileOption(p))}</option>`
+        `<option value="${esc(p.id)}" ${p.id === activeId ? 'selected' : ''}>${esc(fmt(p))}</option>`
       ).join('');
       if (t.sel.dataset._sig !== html) {
         t.sel.innerHTML = html;
@@ -229,13 +239,18 @@ function syncVlmSwitchers(vlmCfg, vlmLock) {
       }
       t.sel.value = activeId;
     } else if (cfg) {
-      const fallbackText = `${cfg.profile_label || cfg.provider_label || cfg.provider || '大模型'} · ${cfg.model || ''}`;
+      const rawFallback = String(cfg.profile_label || cfg.provider_label || cfg.provider || '大模型');
+      const fallbackText = t.compact
+        ? (rawFallback.replace(/[（(][^）)]*[）)]/g, '').trim() || rawFallback)
+        : `${rawFallback} · ${cfg.model || ''}`;
       t.sel.innerHTML = `<option value="${esc(activeId || 'doubao')}">${esc(fallbackText)}</option>`;
     }
     t.sel.disabled = locked || _vlmSelectInflight || profiles.length <= 1;
     t.sel.title = locked
       ? lockTip
-      : (profiles.length <= 1 ? '当前仅 1 个档案；点「API」可新增多个模型随时切换' : lockTip);
+      : (profiles.length <= 1
+        ? `${activeFullDesc ? activeFullDesc + ' · ' : ''}当前仅 1 个档案；点「API」可新增多个模型随时切换`
+        : `${activeFullDesc ? activeFullDesc + ' · ' : ''}${lockTip}`);
   }
 
   // 若配置弹窗正打开，实时同步弹窗内锁提示与按钮状态

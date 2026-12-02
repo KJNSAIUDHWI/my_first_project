@@ -56,9 +56,12 @@ function highlightElement(id, durationMs = 2600) {
 let _activeBgSlot = 0;
 let _currentBgTheme = '';
 let _activeBgAnim = null;
+let _activeWaveRingAnim = null;
+let _bgWaveFallbackTimer = 0;
 let _bgFadeTimer = 0;
 let _activeStepAnimOut = null;
 let _activeStepAnimIn = null;
+let _stepFallbackTimer = 0;
 let _activeStepSeq = 0;
 let _activeModeFlipAnim = null;
 let _modeFlipBusy = false;
@@ -81,28 +84,80 @@ function clickOriginFromEvent(ev, fallbackEl = null) {
   return { x: window.innerWidth * 0.5, y: 56 };
 }
 
-function playFallbackWave(tone, originPt) {
+function cancelModeWaveRing() {
+  if (_activeWaveRingAnim) {
+    try { _activeWaveRingAnim.cancel(); } catch (_) {}
+    _activeWaveRingAnim = null;
+  }
+  const wave = $('modeWaveOverlay');
+  if (wave) {
+    clearTimeout(wave._wt);
+    wave.classList.remove('play', 'is-animating');
+    wave.style.opacity = '';
+    wave.style.transform = '';
+  }
+}
+
+function playModeWaveRing(tone, originPt, maxR, durationMs = 660, easing = 'cubic-bezier(0.20, 0.56, 0.34, 1)') {
   const wave = $('modeWaveOverlay');
   if (!wave) return;
+  cancelModeWaveRing();
   const wx = Number.isFinite(originPt?.x) ? originPt.x : window.innerWidth * 0.5;
   const wy = Number.isFinite(originPt?.y) ? originPt.y : 56;
+  const radius = Math.max(240, Number(maxR) || Math.hypot(window.innerWidth, window.innerHeight));
+  const crestRadius = 171; // .mode-wave 360px 径向渐变波峰位于 95% 半径（171px），与 clip-path 边界精确像素同频
+  const startScale = 12 / crestRadius;
+  const endScale = Math.max(1.2, radius / crestRadius);
+  const scaleAt = p => (startScale + (endScale - startScale) * p).toFixed(3);
   wave.style.setProperty('--wx', Math.round(wx) + 'px');
   wave.style.setProperty('--wy', Math.round(wy) + 'px');
-  wave.className = 'mode-wave ' + (tone === 'cool' ? 'cool' : 'warm');
+  wave.className = 'mode-wave is-animating ' + (tone === 'cool' ? 'cool' : 'warm');
+  if (typeof wave.animate === 'function') {
+    const anim = wave.animate(
+      [
+        { transform: `translate(-50%, -50%) scale(${scaleAt(0)})`, opacity: 0.96, offset: 0 },
+        { transform: `translate(-50%, -50%) scale(${scaleAt(0.55)})`, opacity: 0.84, offset: 0.55 },
+        { transform: `translate(-50%, -50%) scale(${scaleAt(0.86)})`, opacity: 0.42, offset: 0.86 },
+        { transform: `translate(-50%, -50%) scale(${scaleAt(1)})`, opacity: 0, offset: 1 },
+      ],
+      {
+        duration: durationMs,
+        easing,
+        fill: 'none',
+      }
+    );
+    _activeWaveRingAnim = anim;
+    const done = () => {
+      if (_activeWaveRingAnim === anim) _activeWaveRingAnim = null;
+      wave.classList.remove('is-animating');
+    };
+    anim.onfinish = done;
+    anim.oncancel = done;
+    return;
+  }
   void wave.offsetWidth;
   wave.classList.add('play');
-  clearTimeout(wave._wt);
-  wave._wt = setTimeout(() => wave.classList.remove('play'), 620);
+  wave._wt = setTimeout(() => wave.classList.remove('play', 'is-animating'), durationMs + 60);
+}
+
+function playFallbackWave(tone, originPt) {
+  const wx = Number.isFinite(originPt?.x) ? originPt.x : window.innerWidth * 0.5;
+  const wy = Number.isFinite(originPt?.y) ? originPt.y : 56;
+  const maxR = Math.hypot(Math.max(wx, window.innerWidth - wx), Math.max(wy, window.innerHeight - wy));
+  playModeWaveRing(tone, { x: wx, y: wy }, maxR, 660, 'cubic-bezier(0.20, 0.56, 0.34, 1)');
 }
 
 const VIEW_ORDER = { check: 0, ingest: 1, overview: 2, train: 3 };
 const VIEW_EL_MAP = { check: 'viewCheck', ingest: 'viewIngest', overview: 'viewOverview', train: 'viewTrain' };
 
 function _resetBgWaveClasses(layerA, layerB) {
+  clearTimeout(_bgWaveFallbackTimer);
+  _bgWaveFallbackTimer = 0;
   if (_activeBgAnim) {
     try { _activeBgAnim.cancel(); } catch (_) {}
     _activeBgAnim = null;
   }
+  cancelModeWaveRing();
   [layerA, layerB].forEach(el => {
     if (!el) return;
     el.classList.remove('bg-wave-in');
@@ -120,7 +175,7 @@ function syncBackgroundTheme(mode, view, opts = null) {
   const v = VIEW_EL_MAP[view] ? view : 'overview';
   const theme = `${m}:${v}`;
   const forceWave = Boolean(opts && opts.waveOrigin);
-  if (theme === _currentBgTheme && !forceWave) return;
+  if (theme === _currentBgTheme && (!forceWave || _activeBgAnim)) return;
   const instant = Boolean(opts && opts.instant) || IS_MIRROR_MODE
     || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   _currentBgTheme = theme;
@@ -139,12 +194,14 @@ function syncBackgroundTheme(mode, view, opts = null) {
     return;
   }
 
-  // 方案 A（wave_flip）：水波仅在底层 .bg-stage 径向荡开换色，严格与前景 3D 翻牌分层互不截断
+  // 方案 A（wave_flip）：底层 #bgStage 圆形水波揭底 + 同频半透波峰光环 #modeWaveOverlay 同步荡开，与前景 3D 翻牌互补不截断
   if (forceWave && typeof nextEl.animate === 'function') {
     const pt = opts.waveOrigin;
     const wx = Number.isFinite(pt?.x) ? pt.x : window.innerWidth * 0.5;
     const wy = Number.isFinite(pt?.y) ? pt.y : 56;
     const maxR = Math.hypot(Math.max(wx, window.innerWidth - wx), Math.max(wy, window.innerHeight - wy));
+    const dur = Number(opts.durationMs) || 660;
+    const easing = 'cubic-bezier(0.20, 0.56, 0.34, 1)';
     stage.classList.remove('instant');
     curEl.classList.add('is-visible');
     curEl.style.zIndex = '1';
@@ -155,20 +212,23 @@ function syncBackgroundTheme(mode, view, opts = null) {
     const anim = nextEl.animate(
       {
         clipPath: [
-          `circle(14px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`,
+          `circle(12px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`,
           `circle(${maxR.toFixed(0)}px at ${wx.toFixed(0)}px ${wy.toFixed(0)}px)`,
         ],
       },
       {
-        duration: Number(opts.durationMs) || 520,
-        easing: 'cubic-bezier(0.22, 0.82, 0.36, 1)',
+        duration: dur,
+        easing,
         fill: 'forwards',
       }
     );
     _activeBgAnim = anim;
     _activeBgSlot = _activeBgSlot === 0 ? 1 : 0;
+    playModeWaveRing(opts.waveTone || (m === 'iteration' ? 'cool' : 'warm'), { x: wx, y: wy }, maxR, dur, easing);
     const finalize = () => {
       if (_activeBgAnim !== anim) return;
+      clearTimeout(_bgWaveFallbackTimer);
+      _bgWaveFallbackTimer = 0;
       _activeBgAnim = null;
       stage.classList.add('instant');
       nextEl.classList.add('is-visible');
@@ -182,6 +242,7 @@ function syncBackgroundTheme(mode, view, opts = null) {
     };
     anim.onfinish = finalize;
     anim.oncancel = () => { if (_activeBgAnim === anim) _activeBgAnim = null; };
+    _bgWaveFallbackTimer = setTimeout(finalize, dur + 140);
     return;
   }
 
@@ -206,8 +267,19 @@ function scheduleViewSvgLayout(view) {
   });
 }
 
+function _cancelPaneAnimations(el) {
+  if (!el || typeof el.getAnimations !== 'function') return;
+  try {
+    el.getAnimations().forEach(a => {
+      if (a && a.playState !== 'idle') a.cancel();
+    });
+  } catch (_) {}
+}
+
 function cancelActiveViewTransition() {
   _activeStepSeq += 1;
+  clearTimeout(_stepFallbackTimer);
+  _stepFallbackTimer = 0;
   if (_activeStepAnimOut) {
     try { _activeStepAnimOut.cancel(); } catch (_) {}
     _activeStepAnimOut = null;
@@ -219,7 +291,8 @@ function cancelActiveViewTransition() {
   Object.entries(VIEW_EL_MAP).forEach(([v, id]) => {
     const el = $(id);
     if (!el) return;
-    el.classList.remove('is-leaving', 'is-entering');
+    _cancelPaneAnimations(el);
+    el.classList.remove('is-leaving', 'is-entering', 'is-animating');
     el.style.transformOrigin = '';
     el.classList.toggle('hidden', v !== CURRENT_VIEW);
   });
@@ -236,7 +309,10 @@ function cancelActiveModeFlip() {
   }
   Object.values(VIEW_EL_MAP).forEach(id => {
     const el = $(id);
-    if (el) el.style.transformOrigin = '';
+    if (!el) return;
+    _cancelPaneAnimations(el);
+    el.classList.remove('is-animating');
+    el.style.transformOrigin = '';
   });
   const stage = $('viewStage');
   if (stage) stage.style.minHeight = '';
@@ -244,10 +320,10 @@ function cancelActiveModeFlip() {
 
 /**
  * 前景主内容卡片 3D 双面翻牌引擎（供「水波翻牌」与「渐变翻牌」共用）：
+ * - 静止零 3D/will-change 开销，仅在翻转期间内嵌 perspective(1800px) 到 GPU transform
  * - 前半程 0° → ±84° 收至纸面侧缘（绝不出现反向镜像文字）
  * - 中点静默切换主题色/视图 DOM
- * - 后半程 ∓84° → 0° 舒展落位，全程纯 GPU transform/opacity 合成零抖动
- * - 连续快速点击自动递增序号安全中断，绝不残留半翻或隐藏状态
+ * - 后半程 ∓84° → 0° 舒展落位，连续快速点击自动递增序号安全中断
  */
 function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = null }) {
   cancelActiveViewTransition();
@@ -269,14 +345,15 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
   const sign = dir >= 0 ? 1 : -1;
 
   return new Promise(resolve => {
+    oldEl.classList.add('is-animating');
     oldEl.style.transformOrigin = '50% 42%';
     const half1 = oldEl.animate(
       [
-        { opacity: 1, transform: 'rotateY(0deg) scale(1)' },
-        { opacity: 0.68, transform: `rotateY(${sign * 84}deg) scale(0.962)` },
+        { opacity: 1, transform: 'perspective(1800px) rotateY(0deg) scale(1)' },
+        { opacity: 0.68, transform: `perspective(1800px) rotateY(${sign * 84}deg) scale(0.962)` },
       ],
       {
-        duration: 195,
+        duration: 200,
         easing: 'cubic-bezier(0.42, 0, 0.82, 0.52)',
         fill: 'forwards',
       }
@@ -290,7 +367,9 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
         if (stage) stage.style.minHeight = '';
         Object.values(VIEW_EL_MAP).forEach(id => {
           const el = $(id);
-          if (el) el.style.transformOrigin = '';
+          if (!el) return;
+          el.classList.remove('is-animating');
+          el.style.transformOrigin = '';
         });
       }
       resolve();
@@ -304,6 +383,7 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
         return;
       }
       try { half1.cancel(); } catch (_) {}
+      oldEl.classList.remove('is-animating');
       oldEl.style.transformOrigin = '';
       if (typeof mutateDOM === 'function') mutateDOM();
       if (typeof onHalfway === 'function') onHalfway();
@@ -314,18 +394,15 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
         cleanupAndResolve();
         return;
       }
-      if (stage) {
-        const nextH = newEl.offsetHeight || 0;
-        stage.style.minHeight = Math.max(oldH, nextH) + 'px';
-      }
+      newEl.classList.add('is-animating');
       newEl.style.transformOrigin = '50% 42%';
       const half2 = newEl.animate(
         [
-          { opacity: 0.68, transform: `rotateY(${-sign * 84}deg) scale(0.962)` },
-          { opacity: 1, transform: 'rotateY(0deg) scale(1)' },
+          { opacity: 0.68, transform: `perspective(1800px) rotateY(${-sign * 84}deg) scale(0.962)` },
+          { opacity: 1, transform: 'perspective(1800px) rotateY(0deg) scale(1)' },
         ],
         {
-          duration: 265,
+          duration: 270,
           easing: 'cubic-bezier(0.18, 0.88, 0.28, 1)',
           fill: 'none',
         }
@@ -334,6 +411,7 @@ function playModeCardFlip({ dir = 1, mutateDOM, onHalfway = null, onFinish = nul
       half2.oncancel = cleanupAndResolve;
       half2.onfinish = () => {
         if (_modeFlipSeq === seq) {
+          newEl.classList.remove('is-animating');
           newEl.style.transformOrigin = '';
           _activeModeFlipAnim = null;
           _modeFlipBusy = false;
@@ -368,7 +446,8 @@ function applyViewDOM(view, opts = null) {
   Object.entries(VIEW_EL_MAP).forEach(([v, id]) => {
     const el = $(id);
     if (!el) return;
-    el.classList.remove('is-leaving', 'is-entering');
+    el.classList.remove('is-leaving', 'is-entering', 'is-animating');
+    el.style.transformOrigin = '';
     el.classList.toggle('hidden', v !== view);
   });
   _syncStepperTabsUI(view);
@@ -385,14 +464,17 @@ function applyViewDOM(view, opts = null) {
 }
 
 /**
- * 模式内步骤切换：双卡片同步过渡 + 轻度 3D 翻书页斜角（约 9° 透视微偏转），
- * 旧页按方向轻翻退场、新页同步承接落位，方向感清晰不眼晕。
+ * 模式内步骤切换：双卡片零重排定位叠加 + 轻度 3D 翻书页斜角（约 7.5° 透视微偏转），
+ * - 离场卡严格 position:absolute 覆盖顶齐，杜绝任何卡被顶到下方；
+ * - 仅测量一次 prevH，无第二次强制同步重排，且延迟重型 DOM 回调至动画落定后执行；
+ * - 快速连点自动递增序号取消残余动画并带兜底计时器，绝不卡死。
  */
-function playPageTurnTransition(prevView, nextView, dir) {
+function playPageTurnTransition(prevView, nextView, dir, onAfter = null) {
   const prevEl = $(VIEW_EL_MAP[prevView]);
   const nextEl = $(VIEW_EL_MAP[nextView]);
   if (!prevEl || !nextEl || prevEl === nextEl || typeof nextEl.animate !== 'function') {
     applyViewDOM(nextView, { instantBg: false, syncSvg: false });
+    if (typeof onAfter === 'function') onAfter();
     return;
   }
 
@@ -410,35 +492,36 @@ function playPageTurnTransition(prevView, nextView, dir) {
     if (!el) return;
     if (v === prevView) {
       el.classList.remove('hidden', 'is-entering');
-      el.classList.add('is-leaving');
+      el.classList.add('is-leaving', 'is-animating');
     } else if (v === nextView) {
       el.classList.remove('hidden', 'is-leaving');
-      el.classList.add('is-entering');
+      el.classList.add('is-entering', 'is-animating');
     } else {
-      el.classList.remove('is-leaving', 'is-entering');
+      el.classList.remove('is-leaving', 'is-entering', 'is-animating');
       el.classList.add('hidden');
     }
   });
 
-  const nextH = nextEl.offsetHeight || 0;
-  if (stage) stage.style.minHeight = Math.max(prevH, nextH) + 'px';
+  // 仅锁旧卡高度防页面底部闪缩，新卡以 position:relative 自然撑开，免去二次强制同步重排
+  if (stage && prevH > 0) stage.style.minHeight = prevH + 'px';
 
   const sign = dir >= 0 ? 1 : -1;
   prevEl.style.transformOrigin = sign > 0 ? 'left center' : 'right center';
   nextEl.style.transformOrigin = sign > 0 ? 'right center' : 'left center';
 
-  const timing = { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' };
+  const dur = 235;
+  const timing = { duration: dur, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' };
   const animOut = prevEl.animate(
     [
-      { opacity: 1, transform: 'translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
-      { opacity: 0, transform: `translate3d(${-sign * 42}px, 0, -24px) rotateY(${-sign * 9}deg) scale(0.982)` },
+      { opacity: 1, transform: 'perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
+      { opacity: 0, transform: `perspective(1600px) translate3d(${-sign * 36}px, 0, 0) rotateY(${-sign * 7.5}deg) scale(0.986)` },
     ],
     { ...timing, fill: 'forwards' }
   );
   const animIn = nextEl.animate(
     [
-      { opacity: 0, transform: `translate3d(${sign * 46}px, 0, -24px) rotateY(${sign * 9.5}deg) scale(0.985)` },
-      { opacity: 1, transform: 'translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
+      { opacity: 0, transform: `perspective(1600px) translate3d(${sign * 40}px, 0, 0) rotateY(${sign * 8}deg) scale(0.988)` },
+      { opacity: 1, transform: 'perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1)' },
     ],
     timing
   );
@@ -448,37 +531,44 @@ function playPageTurnTransition(prevView, nextView, dir) {
 
   const finish = () => {
     if (_activeStepSeq !== seq) return;
+    clearTimeout(_stepFallbackTimer);
+    _stepFallbackTimer = 0;
     _activeStepAnimOut = null;
     _activeStepAnimIn = null;
     try { animOut.cancel(); } catch (_) {}
-    prevEl.classList.remove('is-leaving');
+    prevEl.classList.remove('is-leaving', 'is-animating');
     prevEl.classList.add('hidden');
     prevEl.style.transformOrigin = '';
-    nextEl.classList.remove('is-entering');
+    nextEl.classList.remove('is-entering', 'is-animating');
     nextEl.style.transformOrigin = '';
     if (stage) stage.style.minHeight = '';
     scheduleViewSvgLayout(nextView);
+    if (typeof onAfter === 'function') onAfter();
   };
   animIn.onfinish = finish;
   animIn.oncancel = () => { if (_activeStepAnimIn === animIn) _activeStepAnimIn = null; };
   animOut.oncancel = () => { if (_activeStepAnimOut === animOut) _activeStepAnimOut = null; };
+  _stepFallbackTimer = setTimeout(finish, dur + 120);
 }
 
 function setView(view, opts = null) {
   if (!OVERVIEW?.is_host && view !== 'overview') view = 'overview';
+  cancelActiveModeFlip();
   cancelActiveViewTransition();
   const prevView = CURRENT_VIEW;
   const changed = view !== prevView;
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const animate = Boolean(opts && opts.animate && changed && !reduceMotion && !IS_MIRROR_MODE);
+  const onAfter = typeof opts?.onAfter === 'function' ? opts.onAfter : null;
   if (animate) {
     const dir = (VIEW_ORDER[view] ?? 1) >= (VIEW_ORDER[prevView] ?? 1) ? 1 : -1;
-    playPageTurnTransition(prevView, view, dir);
+    playPageTurnTransition(prevView, view, dir, onAfter);
   } else {
     applyViewDOM(view, {
       instantBg: !changed || reduceMotion || IS_MIRROR_MODE,
       syncSvg: false,
     });
+    if (onAfter) onAfter();
   }
   scheduleReportUiState();
 }

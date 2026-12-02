@@ -374,9 +374,10 @@ $('btnStopTrain').onclick = async () => {
   finally { $('btnStopTrain').disabled = false; }
 };
 
-// 容器尺寸监听，保证两套架构图 SVG 连线永不漂移
+// 容器尺寸监听，保证两套架构图 SVG 连线永不漂移（转场期间静默跳过，避免 3D 变换中间态强制重排与错位）
 if (typeof ResizeObserver !== 'undefined') {
   const ro = new ResizeObserver(() => {
+    if (typeof isTransitionActive === 'function' && isTransitionActive()) return;
     if (CURRENT_VIEW === 'check') drawEnvArchConnectors();
     if (CURRENT_VIEW === 'overview') PipeFlow.relayout(true);
   });
