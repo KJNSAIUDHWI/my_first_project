@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""工作台 Step 3 分层路由规划、AI 自动选区与增量 API 标框蒸馏 Mixin（CLI/GUI 同构）。"""
+"""工作台 Step 3 状态树路由规划、参考图管理、单图零污染探测、AI 演播与增量 API 蒸馏 Mixin（CLI/GUI 同构）。"""
 from __future__ import annotations
 
+import base64
+import copy
 import io
 import json
 import threading
@@ -9,16 +11,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from PIL import Image, ImageDraw, ImageFont
 
 from apps.workbench import core
-from engine import layout_cluster
-from engine.vlm_client import load_vlm_config, save_json, tolerant_json
+from engine import app_config, layout_cluster
+from engine.vlm_client import save_json, tolerant_json
+from training import ref_examples
 from training.vlm_box_infer import (
     _compute_cost_cny,
     _default_vlm_transport,
+    infer_m1_vlm_on_image,
+    infer_m2_vlm_on_image,
     infer_m3_vlm_on_image,
     infer_m4_vlm_on_image,
     pad_thin_crop_bounds,
@@ -26,18 +31,20 @@ from training.vlm_box_infer import (
 )
 
 AUTO_PLAN_SYSTEM_PROMPT = """你是试卷版面质检与蒸馏路由专家。
-你看到的是一张同版面试卷簇的代表页：
-- **蓝色粗框 + 标签（z1, z2, ...）** 是 M1 识别出的各个「非选答题区」槽位；
-- **绿色细框** 是当前免费本地 M3 YOLO 在这些区内切出的「单题框」。
+你看到的是一张同版面试卷的代表页：
+- **蓝色/红色粗框 + 标签（非选区 1 / z1, 非选区 2 / z2, ...）** 是 M1 识别出的各个「非选答题区」；
+- **绿色细框** 是当前免费本地 M3 YOLO 在这些区内切出的「大题框」；
+- **红色虚线标出的孤儿框** 是本地 1:1 配对体检发现的未配对大题号或未配对大题框。
 
-请你逐一检查每一个蓝色槽位（z1, z2, ...），判断该槽位内当前的**本地 M3 YOLO（绿色框）**是否已经足够好用：
-1. 如果绿框已经完整、准确地包住了该区内所有大题（没有明显漏题、没有把多道题粘在一起、没有把右侧电路图/实验图/跨栏填空截断），则该槽位**保留本地 YOLO**（`m3_engine: "yolo"`，省钱！）。
-2. 只有当该槽位内的绿框出现**明显漏题、错切、同题出现多个重叠框/半截框、多题合并、严重截断附图或几乎没框出来**时，才将该槽位切换为 **API 蒸馏标框**（`m3_engine: "vlm_api"`）。
-3. **重要领域规则**：试卷中的「作图题」（如“四、作图题”）在 M1 阶段是刻意不画蓝框的，**绝不要因为作图题没有蓝框而报错或误选其他槽位**。
-4. 默认不开启 M4（`m4_engine: "skip"`），除非用户明确要求或该题是极复杂多空实验题需要额外视觉细框。
+请你结合本地 1:1 配对体检结果与画面实景，逐一检查每一个非选区槽位（z1, z2, ...），判断该区当前的**本地 M3 YOLO**是否足够好用：
+1. 如果该区 1:1 配对完整且绿框完整包住所有大题（没有漏题、粘连或截断电路图/实验图），则**保留本地 YOLO**（`m3_engine: "yolo"`，省钱！）。
+2. 只有当该区出现**未配对大题号/大题框、明显漏题、错切、重叠碎框、多题合并或严重截断附图**时，才切换为 **API 蒸馏标框**（`m3_engine: "vlm_api"`）。
+3. 若该区本地大题号(6)基本准确、只是大题框(5)漏切或错切，可在 `m3_classes` 中返回 `[5]`（仅补大题框，省钱且保留精准大题号）；若大题号也不准则返回 `[5, 6]`。
+4. **重要领域规则**：试卷中的「作图题」（如“四、作图题”）在 M1 阶段刻意不画框，**绝不要因为作图题无框而误选其他区**。
+5. 默认不开启 M4（`m4_engine: "skip"`），除非用户明确要求或该题是极复杂多空实验题。
 
 严格返回合法 JSON，不要输出多余说明：
-{"slots":[{"slot_id":"z1","m3_engine":"yolo","m4_engine":"skip","confidence":0.92,"reason":"15字以内简短中文理由"}]}"""
+{"slots":[{"slot_id":"z1","m3_engine":"yolo","m3_classes":[5],"m4_engine":"skip","confidence":0.92,"reason":"15字以内简短中文理由"}]}"""
 
 
 def _load_font(size: int = 18):
@@ -51,7 +58,7 @@ def _load_font(size: int = 18):
 
 
 def _render_auto_plan_overlay(img_path: Path, page: dict, slots: list[dict]) -> bytes:
-    """将代表页的 M1 槽位（蓝框 + z1/z2 编号）与现有本地 M3 框（绿框）绘制为紧凑预览图供 VLM 质检。"""
+    """将代表页的 M1 非选区（蓝/红框）与本地 M3 框（绿框）绘制为紧凑预览图供 VLM 质检。"""
     with Image.open(img_path) as raw_im:
         im = raw_im.convert("RGB")
         orig_w, orig_h = im.size
@@ -62,13 +69,15 @@ def _render_auto_plan_overlay(img_path: Path, page: dict, slots: list[dict]) -> 
         draw = ImageDraw.Draw(im)
         font = _load_font(max(14, int(20 * scale)))
 
-        # 先画当前 M3 单题框（绿框）
         for b in page.get("boxes") or []:
-            if int(b.get("cls", -1)) == 5 and len(b.get("box") or []) == 4:
+            cid = int(b.get("cls", -1))
+            if cid == 5 and len(b.get("box") or []) == 4:
                 x1, y1, x2, y2 = [v * scale for v in b["box"]]
                 draw.rectangle([x1, y1, x2, y2], outline=(22, 163, 74), width=3)
+            elif cid == 6 and len(b.get("box") or []) == 4:
+                x1, y1, x2, y2 = [v * scale for v in b["box"]]
+                draw.rectangle([x1, y1, x2, y2], outline=(239, 68, 68), width=2)
 
-        # 再画 M1 槽位框（蓝色粗框 + z1/z2 大号标签）
         fills = [b for b in (page.get("boxes") or []) if int(b.get("cls", -1)) == 4 and len(b.get("box") or []) == 4]
         matched = layout_cluster.match_page_slots(fills, orig_w, orig_h, slots)
         for s in slots:
@@ -76,12 +85,15 @@ def _render_auto_plan_overlay(img_path: Path, page: dict, slots: list[dict]) -> 
             box = (matched.get(sid) or {}).get("box") or s.get("medoid_box")
             if not box or len(box) != 4:
                 continue
+            is_def = (s.get("health") or {}).get("status") == "defect"
+            col = (239, 68, 68) if is_def else (37, 99, 235)
             x1, y1, x2, y2 = [v * scale for v in box]
-            draw.rectangle([x1, y1, x2, y2], outline=(37, 99, 235), width=4)
-            tag = f"{sid} ({s.get('label') or sid})"
+            draw.rectangle([x1, y1, x2, y2], outline=col, width=4)
+            disp = s.get("display_name") or s.get("label") or sid
+            tag = f"{sid} ({disp})"
             tb = draw.textbbox((0, 0), tag, font=font)
             tw, th = tb[2] - tb[0], tb[3] - tb[1]
-            draw.rectangle([x1, max(0, y1 - th - 6), x1 + tw + 10, max(th + 6, y1)], fill=(37, 99, 235))
+            draw.rectangle([x1, max(0, y1 - th - 6), x1 + tw + 10, max(th + 6, y1)], fill=col)
             draw.text((x1 + 5, max(2, y1 - th - 4)), tag, fill=(255, 255, 255), font=font)
 
         buf = io.BytesIO()
@@ -89,10 +101,350 @@ def _render_auto_plan_overlay(img_path: Path, page: dict, slots: list[dict]) -> 
         return buf.getvalue()
 
 
-def _box_center_in(box: list[float], region: list[float]) -> bool:
+def _box_center_in(box: list[float], region: list[float], pad: float = 0.0) -> bool:
     cx = (float(box[0]) + float(box[2])) * 0.5
     cy = (float(box[1]) + float(box[3])) * 0.5
-    return float(region[0]) <= cx <= float(region[2]) and float(region[1]) <= cy <= float(region[3])
+    return (
+        float(region[0]) - pad <= cx <= float(region[2]) + pad
+        and float(region[1]) - pad <= cy <= float(region[3]) + pad
+    )
+
+
+def _prepare_few_shot_cache(
+    distill_cfg: dict[str, Any],
+    *,
+    root: Path,
+    max_refs: int = 1,
+) -> dict[str, list[dict]]:
+    """为同一版面的批量/单图调用一次性构建确定性 Few-Shot 参考图前缀缓存（命中服务端 Prefix Cache）。"""
+    if str(distill_cfg.get("input_mode") or "with_ref") != "with_ref":
+        return {}
+    tree = distill_cfg.get("tree") or {}
+    ref_images = distill_cfg.get("ref_images") or {}
+    use_grid = bool(distill_cfg.get("use_grid", True))
+    cache: dict[str, list[dict]] = {}
+    for stage in ("m1", "m2", "m3", "m4"):
+        node = tree.get(stage) or {}
+        if node.get("engine") != "vlm_api":
+            continue
+        cls_list = node.get("classes") or list(layout_cluster.STAGE_CLASSES[stage])
+        eff_grid = False if stage == "m4" else use_grid
+        examples = ref_examples.resolve_few_shot_examples(
+            stage,
+            ref_images.get(stage) or ["auto"],
+            target_classes=cls_list,
+            use_grid=eff_grid,
+            max_refs=max_refs,
+            root=root,
+        )
+        if examples:
+            cache[stage] = examples
+    return cache
+
+
+def _run_distill_on_page(
+    pg: dict,
+    img_path: Path,
+    cl: dict,
+    distill_cfg: dict[str, Any],
+    *,
+    cfg: dict,
+    root: Path,
+    few_shot_cache: dict[str, list[dict]] | None = None,
+    transport: Callable | None = None,
+    stop_flag: threading.Event | None = None,
+    cancel_event: threading.Event | None = None,
+    m3_mode_override: str | None = None,
+) -> dict[str, Any]:
+    """在内存副本上对单页执行全四级（M1/M2/M3/M4）细粒度原位蒸馏替换，不直接修改磁盘。
+
+    同时被单图探测（probe）与批量执行（execute）复用，保证探测与放量行为 100% 一致。
+    """
+    pid = str(pg.get("id") or "")
+    tree = (distill_cfg or {}).get("tree") or {}
+    use_grid = bool((distill_cfg or {}).get("use_grid", True))
+    use_qno_anchor = bool((distill_cfg or {}).get("use_yolo_qno_anchor", True))
+    fs_cache = few_shot_cache or {}
+
+    boxes = copy.deepcopy(list(pg.get("boxes") or []))
+    items = copy.deepcopy(list(pg.get("items") or []))
+    items_changed = False
+    added_api_boxes: list[dict] = []
+    cleared_zone_rects: list[list[float]] = []
+
+    used_item_ids = {str(it.get("id") or "") for it in items if isinstance(it, dict)}
+    item_seq = len(items)
+
+    def _alloc_api_item_id() -> str:
+        nonlocal item_seq
+        while True:
+            cand = f"{pid}_v{item_seq:03d}"
+            item_seq += 1
+            if cand not in used_item_ids:
+                used_item_ids.add(cand)
+                return cand
+
+    def _stopped() -> bool:
+        return bool((stop_flag and stop_flag.is_set()) or (cancel_event and cancel_event.is_set()))
+
+    page_cost = 0.0
+    page_ms = 0.0
+    counts = {"m1": 0, "m2": 0, "m3": 0, "m4": 0}
+    calls_made = {"m1": 0, "m2": 0, "m3": 0, "m4": 0}
+
+    with Image.open(img_path) as raw_im:
+        im_rgb = raw_im.convert("RGB")
+        pw, ph = im_rgb.size
+
+        # 1) M1 整页版面细粒度替换
+        m1_node = tree.get("m1") or {}
+        if m1_node.get("engine") == "vlm_api" and not _stopped():
+            m1_classes = [int(c) for c in (m1_node.get("classes") or [0, 1, 4]) if int(c) in (0, 1, 4)] or [0, 1, 4]
+            m1_res = infer_m1_vlm_on_image(
+                im_rgb,
+                cfg=cfg,
+                root=root,
+                target_classes=m1_classes,
+                use_grid=use_grid,
+                few_shot_examples=fs_cache.get("m1"),
+                transport=transport,
+            )
+            page_cost += float(m1_res.get("cost_cny") or 0.0)
+            page_ms += float(m1_res.get("ms") or 0.0)
+            calls_made["m1"] += 1
+            new_m1 = m1_res.get("pixel_boxes") or []
+            cls_set = set(m1_classes)
+            boxes = [b for b in boxes if int(b.get("cls", -1)) not in cls_set]
+            boxes.extend(new_m1)
+            added_api_boxes.extend(copy.deepcopy(new_m1))
+            counts["m1"] += len(new_m1)
+
+        # 2) M2 选择区细粒度替换（只替换勾选的 2:题号 / 3:选项）
+        m2_node = tree.get("m2") or {}
+        if m2_node.get("engine") == "vlm_api" and not _stopped():
+            m2_classes = [int(c) for c in (m2_node.get("classes") or [2, 3]) if int(c) in (2, 3)] or [2, 3]
+            m2_target_ids = set(layout_cluster.resolve_stage_target_slots(cl, "m2"))
+            c_slots = cl.get("choice_slots") or []
+            p_choices = [b for b in boxes if int(b.get("cls", -1)) == 1 and len(b.get("box") or []) == 4]
+            c_matched = layout_cluster.match_page_slots(p_choices, pw, ph, c_slots) if c_slots else {}
+            target_zones: list[tuple[str, list[float]]] = []
+            for s in c_slots:
+                sid = s["slot_id"]
+                if sid in m2_target_ids and sid in c_matched:
+                    target_zones.append((sid, [float(v) for v in c_matched[sid]["box"]]))
+            # 若刚用 M1 重切且尚无 choice_slots 匹配，兜底作用于当前页所有 cls=1
+            if not target_zones and p_choices and not c_slots:
+                target_zones = [(f"c_z{i}", [float(v) for v in b["box"]]) for i, b in enumerate(p_choices, 1)]
+
+            cls_set = set(m2_classes)
+            for sid, zbox in target_zones:
+                if _stopped():
+                    break
+                ix1, iy1 = max(0, int(round(zbox[0]))), max(0, int(round(zbox[1])))
+                ix2, iy2 = min(pw, int(round(zbox[2]))), min(ph, int(round(zbox[3])))
+                if ix2 - ix1 < 24 or iy2 - iy1 < 24:
+                    continue
+                z_rect = [float(ix1), float(iy1), float(ix2), float(iy2)]
+                c_crop = im_rgb.crop((ix1, iy1, ix2, iy2))
+                m2_res = infer_m2_vlm_on_image(
+                    c_crop,
+                    cfg=cfg,
+                    root=root,
+                    target_classes=m2_classes,
+                    use_grid=use_grid,
+                    few_shot_examples=fs_cache.get("m2"),
+                    offset_x=float(ix1),
+                    offset_y=float(iy1),
+                    transport=transport,
+                )
+                page_cost += float(m2_res.get("cost_cny") or 0.0)
+                page_ms += float(m2_res.get("ms") or 0.0)
+                calls_made["m2"] += 1
+                new_m2 = m2_res.get("pixel_boxes") or []
+                for nb in new_m2:
+                    nb["slot_id"] = sid
+                boxes = [
+                    b for b in boxes
+                    if not (int(b.get("cls", -1)) in cls_set and _box_center_in(b["box"], z_rect, pad=6.0))
+                ]
+                boxes.extend(new_m2)
+                added_api_boxes.extend(copy.deepcopy(new_m2))
+                counts["m2"] += len(new_m2)
+
+        # 3) M3 非选区细粒度替换（只替换勾选的 5:大题框 / 6:大题号） + 4) M4 细框
+        m3_node = tree.get("m3") or {}
+        m4_node = tree.get("m4") or {}
+        f_slots = cl.get("slots") or []
+
+        m3_target_ids = set(layout_cluster.resolve_stage_target_slots(cl, "m3")) if m3_node.get("engine") == "vlm_api" else set()
+        for s in f_slots:
+            if s.get("m3_engine") == "vlm_api":
+                m3_target_ids.add(s["slot_id"])
+
+        m4_target_ids: set[str] = set()
+        if m4_node.get("engine") == "vlm_api":
+            m4_target_ids = set(m3_target_ids) if m3_target_ids else {s["slot_id"] for s in f_slots}
+        for s in f_slots:
+            if s.get("m4_engine") == "vlm_api":
+                m4_target_ids.add(s["slot_id"])
+
+        active_fill_ids = m3_target_ids | m4_target_ids
+        if active_fill_ids and not _stopped():
+            p_fills = [b for b in boxes if int(b.get("cls", -1)) == 4 and len(b.get("box") or []) == 4]
+            f_matched = layout_cluster.match_page_slots(p_fills, pw, ph, f_slots) if f_slots else {}
+
+            if m3_mode_override == "block_only":
+                m3_classes = [5]
+            elif m3_node.get("classes"):
+                m3_classes = [int(c) for c in m3_node["classes"] if int(c) in (5, 6)] or [5, 6]
+            else:
+                m3_classes = [5] if m3_mode_override == "block_only" else [5, 6]
+            m4_classes = [int(c) for c in (m4_node.get("classes") or [7, 9]) if int(c) in (7, 9)] or [7, 9]
+
+            for s in f_slots:
+                if _stopped():
+                    break
+                sid = s["slot_id"]
+                if sid not in active_fill_ids:
+                    continue
+                fbox_dict = f_matched.get(sid)
+                if not fbox_dict:
+                    continue
+                fx1, fy1, fx2, fy2 = [float(v) for v in fbox_dict["box"]]
+                ix1, iy1 = max(0, int(round(fx1))), max(0, int(round(fy1)))
+                ix2, iy2 = min(pw, int(round(fx2))), min(ph, int(round(fy2)))
+                if ix2 - ix1 < 24 or iy2 - iy1 < 24:
+                    continue
+                zone_rect = [float(ix1), float(iy1), float(ix2), float(iy2)]
+
+                # 3a) M3 替换
+                if sid in m3_target_ids:
+                    z_crop = im_rgb.crop((ix1, iy1, ix2, iy2))
+                    qno_anchors = None
+                    if m3_classes == [5] and use_qno_anchor:
+                        # 提取本区已有本地大题号(6) 局部坐标作为锚点提示
+                        qno_anchors = [
+                            [
+                                float(b["box"][0]) - ix1,
+                                float(b["box"][1]) - iy1,
+                                float(b["box"][2]) - ix1,
+                                float(b["box"][3]) - iy1,
+                            ]
+                            for b in boxes
+                            if int(b.get("cls", -1)) == 6 and _box_center_in(b["box"], zone_rect, pad=8.0)
+                        ]
+                    m3_res = infer_m3_vlm_on_image(
+                        z_crop,
+                        cfg=cfg,
+                        root=root,
+                        m3_mode="block_only" if m3_classes == [5] else "block_and_num",
+                        target_classes=m3_classes,
+                        qno_anchors=qno_anchors,
+                        use_grid=use_grid,
+                        few_shot_examples=fs_cache.get("m3"),
+                        offset_x=float(ix1),
+                        offset_y=float(iy1),
+                        transport=transport,
+                    )
+                    page_cost += float(m3_res.get("cost_cny") or 0.0)
+                    page_ms += float(m3_res.get("ms") or 0.0)
+                    calls_made["m3"] += 1
+                    new_m3 = m3_res.get("pixel_boxes") or []
+                    for nb in new_m3:
+                        nb["slot_id"] = sid
+
+                    cls_set = set(m3_classes)
+                    # 细粒度原位替换：仅移除本区被勾选的 M3 类别，保留未勾选的类别（如保留原高精度大题号 cls=6！）
+                    boxes = [
+                        b for b in boxes
+                        if not (int(b.get("cls", -1)) in cls_set and _box_center_in(b["box"], zone_rect, pad=8.0))
+                    ]
+                    boxes.extend(new_m3)
+                    added_api_boxes.extend(copy.deepcopy(new_m3))
+                    counts["m3"] += len(new_m3)
+
+                    if 5 in cls_set:
+                        cleared_zone_rects.append(zone_rect)
+                        items = [
+                            it for it in items
+                            if not (
+                                it.get("kind") == "fill"
+                                and isinstance(it.get("box"), list)
+                                and len(it["box"]) == 4
+                                and _box_center_in(it["box"], zone_rect, pad=8.0)
+                            )
+                        ]
+                        for nb in new_m3:
+                            if int(nb.get("cls", -1)) == 5:
+                                ident = _alloc_api_item_id()
+                                nb["item_id"] = ident
+                                q_val = nb.get("q")
+                                items.append({
+                                    "id": ident,
+                                    "page_id": pid,
+                                    "kind": "fill",
+                                    "box": list(nb["box"]),
+                                    "number": int(q_val) if isinstance(q_val, int) else None,
+                                    "source_box": "vlm_api",
+                                    "issues": [],
+                                    "status": "待可选识字",
+                                })
+                        items_changed = True
+
+                # 3b) M4 细框替换（基于当前该区最新 cls=5 单题框）
+                if sid in m4_target_ids:
+                    cur_q_blocks = [
+                        b for b in boxes
+                        if int(b.get("cls", -1)) == 5 and _box_center_in(b["box"], zone_rect, pad=8.0)
+                    ]
+                    cur_q_blocks.sort(key=lambda b: (round(float(b["box"][1]), 1), round(float(b["box"][0]), 1)))
+                    cls4_set = set(m4_classes)
+                    boxes = [
+                        b for b in boxes
+                        if not (int(b.get("cls", -1)) in cls4_set and _box_center_in(b["box"], zone_rect, pad=8.0))
+                    ]
+                    for qb in cur_q_blocks:
+                        if _stopped():
+                            break
+                        qx1, qy1, qx2, qy2 = pad_thin_crop_bounds(
+                            qb["box"], pw, ph, min_h=38, pad_x=4, pad_bottom=4,
+                            bounds=(ix1, iy1, ix2, iy2),
+                        )
+                        if qx2 - qx1 < 36 or qy2 - qy1 < 14:
+                            continue
+                        q_crop = im_rgb.crop((qx1, qy1, qx2, qy2))
+                        m4_res = infer_m4_vlm_on_image(
+                            q_crop,
+                            cfg=cfg,
+                            root=root,
+                            target_classes=m4_classes,
+                            use_grid=False,
+                            few_shot_examples=fs_cache.get("m4"),
+                            offset_x=float(qx1),
+                            offset_y=float(qy1),
+                            transport=transport,
+                        )
+                        page_cost += float(m4_res.get("cost_cny") or 0.0)
+                        page_ms += float(m4_res.get("ms") or 0.0)
+                        calls_made["m4"] += 1
+                        new_m4 = m4_res.get("pixel_boxes") or []
+                        for nb in new_m4:
+                            nb["slot_id"] = sid
+                        boxes.extend(new_m4)
+                        added_api_boxes.extend(copy.deepcopy(new_m4))
+                        counts["m4"] += len(new_m4)
+
+    return {
+        "boxes": boxes,
+        "items": items,
+        "items_changed": items_changed,
+        "api_boxes": added_api_boxes,
+        "cleared_zone_rects": cleared_zone_rects,
+        "counts": counts,
+        "calls_made": calls_made,
+        "cost_cny": round(page_cost, 6),
+        "ms": round(page_ms, 1),
+    }
 
 
 class WorkbenchRoutingMixin:
@@ -120,8 +472,7 @@ class WorkbenchRoutingMixin:
             try:
                 loaded = json.loads(plan_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict) and loaded.get("batch_id") == active["batch_id"]:
-                    loaded["estimate"] = layout_cluster.estimate_routing_cost(loaded, root=self.root)
-                    plan = loaded
+                    plan = layout_cluster.ensure_plan_v2(loaded, rec_dir, root=self.root)
             except Exception:
                 pass
         if plan is None:
@@ -140,7 +491,22 @@ class WorkbenchRoutingMixin:
                 plan["filter_stats"] = {"filtered_boxes": filt_cnt}
         return plan
 
-    def _build_page_preview_payload(self, rec_dir: Path, batch_id: str, page_id: str) -> dict | None:
+    def _find_cluster_for_page(self, plan: dict | None, page_id: str) -> dict | None:
+        if not isinstance(plan, dict):
+            return None
+        for c in plan.get("clusters") or []:
+            if page_id in (c.get("page_ids") or []):
+                return c
+        return None
+
+    def _build_page_preview_payload(
+        self,
+        rec_dir: Path,
+        batch_id: str,
+        page_id: str,
+        *,
+        plan: dict | None = None,
+    ) -> dict | None:
         results = core.read_json(rec_dir / "results.json", {}) or {}
         pages = results.get("pages") or []
         pg = next((p for p in pages if p.get("id") == page_id), None)
@@ -148,16 +514,24 @@ class WorkbenchRoutingMixin:
             pg = pages[0]
         if pg is None:
             return None
+        pid = str(pg.get("id") or "")
+        cl = self._find_cluster_for_page(plan, pid)
+        health = layout_cluster.evaluate_page_health(
+            pg,
+            cl.get("choice_slots") if cl else None,
+            cl.get("slots") if cl else None,
+        )
         return {
-            "page_id": pg.get("id") or "",
+            "page_id": pid,
             "name": pg.get("name") or "",
             "width": int(pg.get("width") or 0),
             "height": int(pg.get("height") or 0),
             "status": pg.get("status") or "",
-            "image_url": f"/api/routing/page-image?batch_id={batch_id}&page_id={pg.get('id') or ''}",
+            "image_url": f"/api/routing/page-image?batch_id={batch_id}&page_id={pid}",
             "boxes": pg.get("boxes") or [],
             "items_count": len(pg.get("items") or []),
             "transcribed_count": sum(1 for it in (pg.get("items") or []) if "transcription" in it),
+            "health": health,
         }
 
     def routing_get_plan(self, batch_id: str | None = None, auto_cluster: bool = True) -> dict:
@@ -166,15 +540,24 @@ class WorkbenchRoutingMixin:
         except Exception as exc:
             return {"ok": False, "error": str(exc), "plan": None, "routing_job": self.routing_job_snapshot()}
         plan = self._load_or_init_plan(active, rec_dir, auto_cluster=auto_cluster)
+        distill_defaults = app_config.get_distill_config(root=self.root)
         if not plan:
-            return {"ok": True, "batch_id": active["batch_id"], "plan": None, "page": None, "routing_job": self.routing_job_snapshot()}
+            return {
+                "ok": True,
+                "batch_id": active["batch_id"],
+                "plan": None,
+                "page": None,
+                "distill_defaults": distill_defaults,
+                "routing_job": self.routing_job_snapshot(),
+            }
         av = plan.get("active_view") or {}
-        page_payload = self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or ""))
+        page_payload = self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or ""), plan=plan)
         return {
             "ok": True,
             "batch_id": active["batch_id"],
             "plan": plan,
             "page": page_payload,
+            "distill_defaults": distill_defaults,
             "routing_job": self.routing_job_snapshot(),
         }
 
@@ -183,7 +566,7 @@ class WorkbenchRoutingMixin:
         plan = layout_cluster.build_initial_routing_plan(
             active["batch_id"], rec_dir, root=self.root, preserve_existing=preserve_existing,
         )
-        msg = f"版面聚类完成：{len(plan.get('clusters') or [])} 个版面簇（有效 {plan['valid_pages']}/{plan['total_pages']} 页）"
+        msg = f"版面分组与 1:1 配对体检完成：{len(plan.get('clusters') or [])} 个版面（有效 {plan['valid_pages']}/{plan['total_pages']} 页）"
         self.bus.publish({
             "source": source,
             "step": "routing_plan",
@@ -198,12 +581,13 @@ class WorkbenchRoutingMixin:
             "ok": True,
             "batch_id": active["batch_id"],
             "plan": plan,
-            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or "")),
+            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or ""), plan=plan),
+            "distill_defaults": app_config.get_distill_config(root=self.root),
             "message": msg,
         }
 
     def _apply_unmatched_m3_filter_batch(self, active: dict, rec_dir: Path, enabled: bool) -> dict:
-        """对当前批次 results.json 与 pages/*.json 执行可逆无题号 M3 框过滤/还原，并刷新聚类槽位均值。"""
+        """对当前批次 results.json 与 pages/*.json 执行可逆无题号 M3 框过滤/还原。"""
         from engine.recognizer_core import apply_unmatched_m3_filter_page
 
         results_path = rec_dir / "results.json"
@@ -276,7 +660,6 @@ class WorkbenchRoutingMixin:
             sw["filter_unmatched_m3"] = want_filter
             core.save_config({"filter_unmatched_m3": want_filter}, self.batches_root)
             filter_res = self._apply_unmatched_m3_filter_batch(active, rec_dir, want_filter)
-            # 先把最新开关落盘，再刷新聚类槽位里的本地 M3 均题数（保留全部已有选区与开关）
             plan["updated_at"] = datetime.now().isoformat(timespec="seconds")
             save_json(rec_dir / "routing_plan.json", plan)
             plan = layout_cluster.build_initial_routing_plan(
@@ -310,7 +693,7 @@ class WorkbenchRoutingMixin:
             "ok": True,
             "batch_id": active["batch_id"],
             "plan": plan,
-            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or "")),
+            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or ""), plan=plan),
             "filter_result": filter_res,
             "message": msg,
         }
@@ -326,7 +709,6 @@ class WorkbenchRoutingMixin:
         if level not in ("m1", "m2", "m3", "m4", "all"):
             level = "m3"
 
-        # 切换簇但未显式指定 page_id 时，自动跳到该簇的代表页
         if cid and not pid:
             c_obj = next((c for c in (plan.get("clusters") or []) if c.get("cluster_id") == cid), None)
             if c_obj:
@@ -362,10 +744,11 @@ class WorkbenchRoutingMixin:
             "ok": True,
             "batch_id": active["batch_id"],
             "plan": plan,
-            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], pid),
+            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], pid, plan=plan),
         }
 
     def routing_select_slot(self, body: dict, source: str = "gui") -> dict:
+        """向后兼容的单槽位选择接口，同步维护新版 distill_config.tree。"""
         active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
         plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
         assert plan is not None
@@ -375,6 +758,7 @@ class WorkbenchRoutingMixin:
             updates = [body]
 
         changed_slots: list[str] = []
+        touched_clusters: dict[str, dict] = {}
         last_cid = ""
         last_sid = ""
         for item in updates:
@@ -384,10 +768,10 @@ class WorkbenchRoutingMixin:
             sid = str(item.get("slot_id") or "").strip()
             c_obj = next((c for c in (plan.get("clusters") or []) if c.get("cluster_id") == cid), None)
             if not c_obj:
-                raise ValueError(f"未找到版面簇：{cid}")
+                raise ValueError(f"未找到版面：{cid}")
             s_obj = next((s for s in (c_obj.get("slots") or []) if s.get("slot_id") == sid), None)
             if not s_obj:
-                raise ValueError(f"版面簇 {cid} 中未找到槽位：{sid}")
+                raise ValueError(f"{c_obj.get('label') or cid} 中未找到区域：{sid}")
 
             if "m3_engine" in item and item["m3_engine"] is not None:
                 m3_e = str(item["m3_engine"]).strip().lower()
@@ -406,8 +790,20 @@ class WorkbenchRoutingMixin:
                     s_obj["ai_confidence"] = round(float(item["ai_confidence"]), 3)
                 except (TypeError, ValueError):
                     pass
+            if isinstance(item.get("m3_classes"), list) and item["m3_classes"]:
+                dc = c_obj.setdefault("distill_config", layout_cluster.default_cluster_distill_config())
+                dc.setdefault("tree", {}).setdefault("m3", {})["classes"] = [
+                    int(x) for x in item["m3_classes"] if int(x) in (5, 6)
+                ] or [5, 6]
             changed_slots.append(f"{cid}:{sid}")
+            touched_clusters[cid] = c_obj
             last_cid, last_sid = cid, sid
+
+        for c_obj in touched_clusters.values():
+            layout_cluster.sync_cluster_tree_and_slots(c_obj, source="slots")
+            c_obj["distill_summary"] = layout_cluster.summarize_cluster_distill(c_obj)
+            if isinstance(c_obj.get("probe"), dict):
+                c_obj["probe"]["stale"] = True
 
         plan["estimate"] = layout_cluster.estimate_routing_cost(plan, root=self.root)
         if plan["estimate"]["selected_slots"] > 0:
@@ -426,7 +822,7 @@ class WorkbenchRoutingMixin:
 
         msg = str(body.get("message") or "").strip()
         if not msg and changed_slots:
-            msg = f"已更新蒸馏选区 {', '.join(changed_slots)}（预估 ¥{plan['estimate']['est_cost_cny']:.4f}）"
+            msg = f"已更新蒸馏配置 {', '.join(changed_slots)}（预估 ¥{plan['estimate']['est_cost_cny']:.4f}）"
         self.bus.publish({
             "source": str(body.get("actor") or source or "gui"),
             "step": "routing_plan",
@@ -439,6 +835,384 @@ class WorkbenchRoutingMixin:
         })
         return {"ok": True, "batch_id": active["batch_id"], "plan": plan, "changed_slots": changed_slots}
 
+    def routing_update_tree(self, body: dict, source: str = "gui") -> dict:
+        """新版方案 C 状态树配置入口：更新版面决策树/参考图/作用域，并支持复制到其他版面、存全局默认、模板管理与重置。"""
+        active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
+        plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
+        assert plan is not None
+
+        action = str(body.get("action") or "update").strip().lower()
+        cid = str(body.get("cluster_id") or (plan.get("active_view") or {}).get("cluster_id") or "").strip()
+        clusters = plan.get("clusters") or []
+        c_obj = next((c for c in clusters if c.get("cluster_id") == cid), clusters[0] if clusters else None)
+        if not c_obj and action not in ("delete_preset",):
+            raise ValueError(f"未找到版面：{cid}")
+
+        distill_defaults = app_config.get_distill_config(root=self.root)
+        msg = ""
+
+        if action == "update":
+            assert c_obj is not None
+            cur_dc = copy.deepcopy(c_obj.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults))
+            patch = body.get("distill_config") if isinstance(body.get("distill_config"), dict) else body
+            for k in ("input_mode", "use_grid", "use_yolo_qno_anchor", "vlm_profile"):
+                if k in patch and patch[k] is not None:
+                    cur_dc[k] = patch[k]
+            if isinstance(patch.get("ref_images"), dict):
+                ri = cur_dc.setdefault("ref_images", {})
+                for st in ("m1", "m2", "m3", "m4"):
+                    if st in patch["ref_images"] and isinstance(patch["ref_images"][st], list):
+                        ri[st] = patch["ref_images"][st]
+            if isinstance(patch.get("tree"), dict):
+                tr = cur_dc.setdefault("tree", {})
+                for st in ("m1", "m2", "m3", "m4"):
+                    if isinstance(patch["tree"].get(st), dict):
+                        merged_node = dict(tr.get(st) or {})
+                        merged_node.update(patch["tree"][st])
+                        tr[st] = merged_node
+
+            c_obj["distill_config"] = layout_cluster.normalize_cluster_distill_config(cur_dc, distill_defaults=distill_defaults)
+            layout_cluster.sync_cluster_tree_and_slots(c_obj, source="tree")
+            c_obj["distill_summary"] = layout_cluster.summarize_cluster_distill(c_obj)
+            # 校验已有单图探测缓存是否仍然匹配当前配置
+            if isinstance(c_obj.get("probe"), dict):
+                p_pid = str(c_obj["probe"].get("page_id") or "")
+                p_model = str(c_obj["probe"].get("vlm_model") or "")
+                new_hash = layout_cluster.compute_distill_config_hash(
+                    c_obj["distill_config"], cluster_id=c_obj["cluster_id"], page_id=p_pid, vlm_model=p_model,
+                )
+                c_obj["probe"]["stale"] = (c_obj["probe"].get("config_hash") != new_hash)
+            msg = f"已更新 {c_obj['label']} 蒸馏策略：{c_obj['distill_summary']}"
+
+        elif action == "copy_to_all":
+            assert c_obj is not None
+            src_dc = copy.deepcopy(c_obj.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults))
+            copied = 0
+            for target in clusters:
+                if target["cluster_id"] == c_obj["cluster_id"]:
+                    continue
+                cloned = copy.deepcopy(src_dc)
+                # 其他版面的 slot_ids 若采用 defective_only 则按各自配对缺陷自动解析
+                for st in ("m2", "m3"):
+                    if (cloned.get("tree") or {}).get(st, {}).get("scope") == "defective_only":
+                        cloned["tree"][st]["slot_ids"] = []
+                target["distill_config"] = layout_cluster.normalize_cluster_distill_config(cloned, distill_defaults=distill_defaults)
+                layout_cluster.sync_cluster_tree_and_slots(target, source="tree")
+                target["distill_summary"] = layout_cluster.summarize_cluster_distill(target)
+                if isinstance(target.get("probe"), dict):
+                    target["probe"]["stale"] = True
+                copied += 1
+            msg = f"已将 {c_obj['label']} 的蒸馏配置复制到其余 {copied} 个版面"
+
+        elif action == "save_default":
+            assert c_obj is not None
+            dc = c_obj.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults)
+            def_scope = (dc.get("tree") or {}).get("m3", {}).get("scope") or "defective_only"
+            if def_scope not in ("defective_only", "all_zones"):
+                def_scope = "defective_only"
+            patch_global: dict[str, Any] = {
+                "default_input_mode": dc.get("input_mode", "with_ref"),
+                "use_grid": bool(dc.get("use_grid", True)),
+                "use_yolo_qno_anchor": bool(dc.get("use_yolo_qno_anchor", True)),
+                "default_scope": def_scope,
+            }
+            if body.get("max_cost_cny") is not None:
+                patch_global["max_cost_cny"] = body["max_cost_cny"]
+            distill_defaults = app_config.save_distill_config(patch_global, root=self.root)
+            msg = f"已将「{'带参考图' if distill_defaults['default_input_mode'] == 'with_ref' else '纯提示词'}」等蒸馏参数存为全局默认（写入 config.json）"
+
+        elif action == "save_preset":
+            assert c_obj is not None
+            pname = str(body.get("preset_name") or "").strip()
+            if not pname:
+                raise ValueError("请填写模板名称")
+            dc = c_obj.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults)
+            distill_defaults = app_config.save_distill_preset(pname, {
+                "label": pname,
+                "input_mode": dc.get("input_mode", "with_ref"),
+                "use_grid": bool(dc.get("use_grid", True)),
+                "use_yolo_qno_anchor": bool(dc.get("use_yolo_qno_anchor", True)),
+                "tree": dc.get("tree") or {},
+            }, root=self.root)
+            msg = f"已保存跨批次蒸馏模板「{pname}」（写入 config.json）"
+
+        elif action == "apply_preset":
+            assert c_obj is not None
+            pname = str(body.get("preset_name") or "").strip()
+            preset = (distill_defaults.get("presets") or {}).get(pname)
+            if not preset:
+                raise ValueError(f"未找到蒸馏模板：{pname}")
+            targets = clusters if body.get("all_clusters") else [c_obj]
+            for target in targets:
+                cur_dc = copy.deepcopy(target.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults))
+                cur_dc["input_mode"] = preset.get("input_mode", "with_ref")
+                cur_dc["use_grid"] = bool(preset.get("use_grid", True))
+                cur_dc["use_yolo_qno_anchor"] = bool(preset.get("use_yolo_qno_anchor", True))
+                cur_dc["tree"] = copy.deepcopy(preset.get("tree") or cur_dc["tree"])
+                target["distill_config"] = layout_cluster.normalize_cluster_distill_config(cur_dc, distill_defaults=distill_defaults)
+                layout_cluster.sync_cluster_tree_and_slots(target, source="tree")
+                target["distill_summary"] = layout_cluster.summarize_cluster_distill(target)
+                if isinstance(target.get("probe"), dict):
+                    target["probe"]["stale"] = True
+            msg = f"已套用蒸馏模板「{pname}」"
+
+        elif action == "delete_preset":
+            pname = str(body.get("preset_name") or "").strip()
+            distill_defaults = app_config.delete_distill_preset(pname, root=self.root)
+            msg = f"已删除蒸馏模板「{pname}」"
+
+        elif action == "reset_yolo":
+            targets = clusters if body.get("all_clusters") else ([c_obj] if c_obj else [])
+            for target in targets:
+                fresh = layout_cluster.default_cluster_distill_config(distill_defaults)
+                target["distill_config"] = fresh
+                target["probe"] = None
+                for s in target.get("slots") or []:
+                    s["m3_engine"] = "yolo"
+                    s["m4_engine"] = "skip"
+                    s["ai_reason"] = ""
+                    s["ai_confidence"] = None
+                layout_cluster.sync_cluster_tree_and_slots(target, source="tree")
+                target["distill_summary"] = layout_cluster.summarize_cluster_distill(target)
+            msg = "已恢复全本地 YOLO（0 API 调用）"
+
+        else:
+            raise ValueError(f"未知状态树操作：{action}")
+
+        plan["estimate"] = layout_cluster.estimate_routing_cost(plan, root=self.root)
+        if plan["estimate"]["total_api_calls"] > 0:
+            plan.setdefault("switches", {})["api_prelabel_enabled"] = True
+        plan["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_json(rec_dir / "routing_plan.json", plan)
+
+        self.bus.publish({
+            "source": source,
+            "step": "routing_plan",
+            "action": "tree_update",
+            "status": plan.get("status") or "ready",
+            "batch_id": active["batch_id"],
+            "cluster_id": c_obj["cluster_id"] if c_obj else "",
+            "plan": plan,
+            "distill_defaults": distill_defaults,
+            "message": msg,
+        })
+        av = plan.get("active_view") or {}
+        return {
+            "ok": True,
+            "batch_id": active["batch_id"],
+            "plan": plan,
+            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], str(av.get("page_id") or ""), plan=plan),
+            "distill_defaults": distill_defaults,
+            "message": msg,
+        }
+
+    def routing_list_refs(self, stage: str | None = None) -> dict:
+        stages = [stage] if stage in ("m1", "m2", "m3", "m4") else ["m1", "m2", "m3", "m4"]
+        by_stage = {st: ref_examples.list_ref_candidates(st, root=self.root, limit=8) for st in stages}
+        return {
+            "ok": True,
+            "refs": by_stage,
+            "distill_defaults": app_config.get_distill_config(root=self.root),
+        }
+
+    def routing_save_ref(self, body: dict, source: str = "gui") -> dict:
+        stage = str(body.get("stage") or "").strip().lower()
+        if stage not in ("m1", "m2", "m3", "m4"):
+            raise ValueError("请指定参考图所属模块（m1 / m2 / m3 / m4）")
+        label = str(body.get("label") or "").strip()
+
+        raw_b64 = str(body.get("image_base64") or "").strip()
+        if raw_b64:
+            if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            img_bytes = base64.b64decode(raw_b64)
+            boxes = body.get("boxes") if isinstance(body.get("boxes"), list) else []
+            saved = ref_examples.save_custom_ref_image(stage, img_bytes, label=label, boxes=boxes, root=self.root)
+            return {**saved, "refs": ref_examples.list_ref_candidates(stage, root=self.root, limit=8)}
+
+        # 从当前批次某一页/某区域截取并保存为自定义参考图
+        active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
+        plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
+        results = core.read_json(rec_dir / "results.json", {}) or {}
+        pages = results.get("pages") or []
+        pid = str(body.get("page_id") or (plan or {}).get("active_view", {}).get("page_id") or "").strip()
+        pg = next((p for p in pages if p.get("id") == pid), None)
+        if not pg or not pg.get("image"):
+            raise ValueError(f"未找到页面：{pid}")
+        img_path = rec_dir / pg["image"]
+        if not img_path.is_file():
+            raise ValueError("页面图片不存在")
+
+        with Image.open(img_path) as raw_im:
+            im = raw_im.convert("RGB")
+            pw, ph = im.size
+            crop_rect = [0.0, 0.0, float(pw), float(ph)]
+            if stage in ("m2", "m3"):
+                target_cls = 1 if stage == "m2" else 4
+                slot_id = str(body.get("slot_id") or "").strip()
+                cl = self._find_cluster_for_page(plan, pid)
+                zones = [b for b in (pg.get("boxes") or []) if int(b.get("cls", -1)) == target_cls and len(b.get("box") or []) == 4]
+                chosen = None
+                if cl and slot_id:
+                    slist = (cl.get("choice_slots") if stage == "m2" else cl.get("slots")) or []
+                    mapped = layout_cluster.match_page_slots(zones, pw, ph, slist)
+                    chosen = mapped.get(slot_id)
+                if not chosen and zones:
+                    chosen = zones[0]
+                if chosen:
+                    crop_rect = [float(v) for v in chosen["box"]]
+            elif stage == "m4":
+                bigs = [b for b in (pg.get("boxes") or []) if int(b.get("cls", -1)) == 5 and len(b.get("box") or []) == 4]
+                if bigs:
+                    crop_rect = [float(v) for v in bigs[0]["box"]]
+
+            cx1, cy1 = max(0, int(round(crop_rect[0]))), max(0, int(round(crop_rect[1])))
+            cx2, cy2 = min(pw, int(round(crop_rect[2]))), min(ph, int(round(crop_rect[3])))
+            cw, ch = max(1, cx2 - cx1), max(1, cy2 - cy1)
+            sub_im = im.crop((cx1, cy1, cx2, cy2))
+            buf = io.BytesIO()
+            sub_im.save(buf, format="JPEG", quality=92)
+            allowed = set(layout_cluster.STAGE_CLASSES[stage])
+            yboxes = []
+            for b in pg.get("boxes") or []:
+                cid = int(b.get("cls", -1))
+                if cid not in allowed or len(b.get("box") or []) != 4:
+                    continue
+                if not _box_center_in(b["box"], [float(cx1), float(cy1), float(cx2), float(cy2)], pad=8.0):
+                    continue
+                bx1 = max(0.0, min(float(cw), float(b["box"][0]) - cx1))
+                by1 = max(0.0, min(float(ch), float(b["box"][1]) - cy1))
+                bx2 = max(0.0, min(float(cw), float(b["box"][2]) - cx1))
+                by2 = max(0.0, min(float(ch), float(b["box"][3]) - cy1))
+                if bx2 - bx1 > 2 and by2 - by1 > 2:
+                    yboxes.append([cid, (bx1 + bx2) / (2.0 * cw), (by1 + by2) / (2.0 * ch), (bx2 - bx1) / cw, (by2 - by1) / ch])
+
+        eff_label = label or f"{pg.get('name') or pid} ({stage.upper()})"
+        saved = ref_examples.save_custom_ref_image(stage, buf.getvalue(), label=eff_label, boxes=yboxes, root=self.root)
+        return {**saved, "refs": ref_examples.list_ref_candidates(stage, root=self.root, limit=8)}
+
+    def routing_probe(
+        self,
+        body: dict,
+        source: str = "gui",
+        *,
+        transport: Callable | None = None,
+    ) -> dict:
+        """单图零污染探测：仅对当前版面代表页/指定页试跑 1 组 API，绝不修改 results.json，结果可被放量执行零扣费复用。"""
+        active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
+        plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
+        assert plan is not None
+
+        cid = str(body.get("cluster_id") or (plan.get("active_view") or {}).get("cluster_id") or "").strip()
+        clusters = plan.get("clusters") or []
+        cl = next((c for c in clusters if c.get("cluster_id") == cid), clusters[0] if clusters else None)
+        if not cl:
+            return {"ok": False, "error": "当前批次没有可探测的版面"}
+        if not layout_cluster.cluster_has_api_tasks(cl):
+            return {"ok": False, "error": f"{cl['label']} 当前全部走本地 YOLO，请先在上方状态树点选要走 API 的层级与子项"}
+
+        dc = cl.get("distill_config") or layout_cluster.default_cluster_distill_config()
+        req_profile = str(body.get("vlm_profile") or dc.get("vlm_profile") or "").strip() or None
+        if transport is not None:
+            cfg = {"profile_id": "mock", "profile_label": "Mock VLM", "provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
+            vlm_summary = {"id": "mock", "label": "Mock VLM", "provider": "mock", "model": "mock-vlm"}
+        else:
+            try:
+                cfg, vlm_summary = self._resolve_frozen_vlm(req_profile)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+        if transport is None and not cfg.get("api_key"):
+            return {"ok": False, "error": f"档案「{vlm_summary['label']}」尚未配置视觉大模型 API Key，请先在工作台顶栏「API」配置"}
+
+        results = core.read_json(rec_dir / "results.json", {}) or {}
+        pages_by_id = {str(p.get("id") or ""): p for p in (results.get("pages") or [])}
+        pid = str(body.get("page_id") or cl.get("representative_page_id") or (cl.get("page_ids") or [""])[0]).strip()
+        if pid not in (cl.get("page_ids") or []):
+            pid = str(cl.get("representative_page_id") or (cl.get("page_ids") or [""])[0])
+        pg = pages_by_id.get(pid)
+        if not pg or pg.get("error") or not pg.get("image"):
+            return {"ok": False, "error": f"目标探测页 {pid} 缺失或读图失败"}
+        img_path = rec_dir / pg["image"]
+        if not img_path.is_file():
+            return {"ok": False, "error": f"探测页原图不存在：{pid}"}
+
+        before_health = layout_cluster.evaluate_page_health(pg, cl.get("choice_slots"), cl.get("slots"))
+        distill_defaults = app_config.get_distill_config(root=self.root)
+        fs_cache = _prepare_few_shot_cache(dc, root=self.root, max_refs=int(distill_defaults.get("ref_count", 1)))
+
+        t0 = time.perf_counter()
+        out = _run_distill_on_page(
+            pg, img_path, cl, dc,
+            cfg=cfg, root=self.root, few_shot_cache=fs_cache, transport=transport,
+        )
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+        after_pg = {**pg, "boxes": out["boxes"]}
+        after_health = layout_cluster.evaluate_page_health(after_pg, cl.get("choice_slots"), cl.get("slots"))
+        vlm_model = str(cfg.get("model") or "")
+        cfg_hash = layout_cluster.compute_distill_config_hash(
+            dc, cluster_id=cl["cluster_id"], page_id=pid, vlm_model=vlm_model,
+        )
+
+        probe_record = {
+            "status": "passed",
+            "stale": False,
+            "config_hash": cfg_hash,
+            "page_id": pid,
+            "vlm_model": vlm_model,
+            "input_mode": dc.get("input_mode", "with_ref"),
+            "few_shot_used": {st: len(arr) for st, arr in fs_cache.items()},
+            "cost_cny": out["cost_cny"],
+            "ms": out["ms"] or total_ms,
+            "counts": out["counts"],
+            "calls_made": out["calls_made"],
+            "before_health": before_health,
+            "after_health": after_health,
+            "api_boxes": out["api_boxes"],
+            "merged_boxes": out["boxes"],
+            "merged_items": out["items"],
+            "items_changed": out["items_changed"],
+            "cleared_zone_rects": out["cleared_zone_rects"],
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        cl["probe"] = probe_record
+        cl["distill_summary"] = layout_cluster.summarize_cluster_distill(cl)
+        plan["updated_at"] = probe_record["created_at"]
+        save_json(rec_dir / "routing_plan.json", plan)
+
+        b_m3 = before_health["m3"]
+        a_m3 = after_health["m3"]
+        b_m2 = before_health["m2"]
+        a_m2 = after_health["m2"]
+        msg = (
+            f"单图探测完成（{cl['label']} · {pid}）："
+            f"M3 配对 {b_m3['paired']}/{max(b_m3['num_total'], b_m3['big_total'], 1)} → {a_m3['paired']}/{max(a_m3['num_total'], a_m3['big_total'], 1)}"
+            + (f" · M2 配对 {b_m2['paired']} → {a_m2['paired']}" if out["counts"]["m2"] else "")
+            + f" · 实花 ¥{out['cost_cny']:.4f}（应用整批时本页自动复用、不重复计费）"
+        )
+        self.bus.publish({
+            "source": source,
+            "step": "routing_plan",
+            "action": "probe_done",
+            "status": "ready",
+            "batch_id": active["batch_id"],
+            "cluster_id": cl["cluster_id"],
+            "page_id": pid,
+            "plan": plan,
+            "probe": probe_record,
+            "message": msg,
+        })
+        return {
+            "ok": True,
+            "batch_id": active["batch_id"],
+            "cluster_id": cl["cluster_id"],
+            "page_id": pid,
+            "probe": probe_record,
+            "plan": plan,
+            "page": self._build_page_preview_payload(rec_dir, active["batch_id"], pid, plan=plan),
+            "message": msg,
+        }
+
     def routing_auto_plan(
         self,
         body: dict,
@@ -448,13 +1222,13 @@ class WorkbenchRoutingMixin:
         sync: bool = False,
         pace_seconds: float = 0.35,
     ) -> dict:
-        """方法 3：调用视觉大模型逐簇审阅代表页上的本地 YOLO 框，通过同构事件逐步高亮映射到 GUI。"""
+        """一键 AI 体检与分配演播：实时通过 SSE 推送扫光体检 -> 标红配对缺陷 -> 逐节点点亮横向状态树。"""
         active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
         plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
         assert plan is not None
-        clusters = [c for c in (plan.get("clusters") or []) if c.get("slots")]
+        clusters = [c for c in (plan.get("clusters") or []) if c.get("slots") or c.get("choice_slots")]
         if not clusters:
-            return {"ok": False, "error": "当前批次没有非选答题区槽位需要 AI 选区"}
+            return {"ok": False, "error": "当前批次没有可检查的版面区域"}
 
         req_profile = str(body.get("vlm_profile") or "").strip() or None
         if transport is not None:
@@ -481,8 +1255,8 @@ class WorkbenchRoutingMixin:
                 "done": 0,
                 "cost_cny": 0.0,
                 "status": "running",
-                "message": f"AI 正在审阅 {len(clusters)} 个版面簇代表页...",
-                "logs": [f"[{core.now_str()}] 启动 AI 自动选区（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，共 {len(clusters)} 个版面簇）"],
+                "message": f"AI 正在体检并分配 {len(clusters)} 个版面...",
+                "logs": [f"[{core.now_str()}] 启动一键 AI 体检与分配（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，共 {len(clusters)} 个版面）"],
                 "errors": [],
             }
 
@@ -494,7 +1268,6 @@ class WorkbenchRoutingMixin:
             total_cost = 0.0
             api_recommended = 0
 
-            # 打开 Switch 1 面板，确保用户亲眼看到 AI 操作全过程
             self.routing_set_switches({"batch_id": active["batch_id"], "api_prelabel_enabled": True}, source="ai")
 
             for idx, cl in enumerate(clusters):
@@ -509,6 +1282,7 @@ class WorkbenchRoutingMixin:
                 if not img_path.is_file():
                     continue
 
+                # 演播阶段 1：切换视图 + 画布扫光扫描
                 self.routing_set_view({
                     "batch_id": active["batch_id"],
                     "cluster_id": cid,
@@ -516,48 +1290,104 @@ class WorkbenchRoutingMixin:
                     "level": "m3",
                     "highlight_slot": "",
                     "actor": "ai",
-                    "message": f"AI 正在检查 {cl['label']}（{cl['count']} 页）代表页的本地 M3 框...",
+                    "message": f"AI 正在扫描 {cl['label']}（{cl['count']} 页）1:1 配对健康...",
                 }, source="ai")
+                self.bus.publish({
+                    "source": "ai",
+                    "step": "routing_plan",
+                    "action": "scan_start",
+                    "status": "running",
+                    "batch_id": active["batch_id"],
+                    "cluster_id": cid,
+                    "page_id": rep_pid,
+                    "message": f"正在扫描 {cl['label']} 配对完整性...",
+                })
+                if pace_seconds > 0:
+                    time.sleep(min(0.45, pace_seconds))
+
+                # 演播阶段 2：汇报本地 1:1 配对体检结果（标红孤儿框与异常区）
+                cl_health = cl.get("health") or {}
+                m3_def_slots = (cl_health.get("m3") or {}).get("defective_slots") or []
+                m2_def_slots = (cl_health.get("m2") or {}).get("defective_slots") or []
+                self.bus.publish({
+                    "source": "ai",
+                    "step": "routing_plan",
+                    "action": "defects_found",
+                    "status": "running",
+                    "batch_id": active["batch_id"],
+                    "cluster_id": cid,
+                    "page_id": rep_pid,
+                    "defective_m2": m2_def_slots,
+                    "defective_m3": m3_def_slots,
+                    "summary_badge": cl_health.get("summary_badge") or "",
+                    "message": f"{cl['label']} 本地配对体检：{cl_health.get('summary_badge') or '已完成'}",
+                })
+                if pace_seconds > 0:
+                    time.sleep(min(0.35, pace_seconds))
 
                 try:
-                    img_bytes = _render_auto_plan_overlay(img_path, rep_page, cl["slots"])
-                    slot_summary = ", ".join(
-                        f"{s['slot_id']}(本地M3约{s.get('m3_yolo_count_avg', 0)}框)" for s in cl["slots"]
-                    )
-                    user_txt = f"当前为 {cl['label']}（共 {cl['count']} 页），包含非选答题区槽位：{slot_summary}。请判断哪些槽位保留 yolo、哪些需要切 vlm_api，只返回 JSON："
-                    resp = tx(cfg, AUTO_PLAN_SYSTEM_PROMPT, user_txt, img_bytes)
-                    usage = resp.get("usage") or {}
-                    cost = _compute_cost_cny(usage, price)
-                    total_cost = round(total_cost + cost, 6)
-                    parsed, _ = tolerant_json(str(resp.get("content") or ""))
-                    slot_decisions = (parsed.get("slots") if isinstance(parsed, dict) else []) or []
+                    if cl.get("slots"):
+                        img_bytes = _render_auto_plan_overlay(img_path, rep_page, cl["slots"])
+                        slot_summary = ", ".join(
+                            f"{s['slot_id']}({s.get('display_name') or s['slot_id']}: {(s.get('health') or {}).get('reason') or '未知'})"
+                            for s in cl["slots"]
+                        )
+                        user_txt = (
+                            f"当前为 {cl['label']}（共 {cl['count']} 页），各非选区 1:1 配对体检如下：{slot_summary}。"
+                            "请判断哪些区域保留 yolo、哪些需要切 vlm_api 及所需类别，只返回 JSON："
+                        )
+                        resp = tx(cfg, AUTO_PLAN_SYSTEM_PROMPT, user_txt, img_bytes)
+                        usage = resp.get("usage") or {}
+                        cost = _compute_cost_cny(usage, price)
+                        total_cost = round(total_cost + cost, 6)
+                        parsed, _ = tolerant_json(str(resp.get("content") or ""))
+                        slot_decisions = (parsed.get("slots") if isinstance(parsed, dict) else []) or []
 
-                    valid_sids = {s["slot_id"] for s in cl["slots"]}
-                    for dec in slot_decisions:
-                        if not isinstance(dec, dict):
-                            continue
-                        sid = str(dec.get("slot_id") or "").strip()
-                        if sid not in valid_sids:
-                            continue
-                        m3_e = "vlm_api" if str(dec.get("m3_engine") or "").strip().lower() == "vlm_api" else "yolo"
-                        m4_e = "vlm_api" if str(dec.get("m4_engine") or "").strip().lower() == "vlm_api" else "skip"
-                        reason = str(dec.get("reason") or ("建议 API 补标" if m3_e == "vlm_api" else "本地 YOLO 已够用")).strip()[:100]
-                        conf = dec.get("confidence")
-                        if m3_e == "vlm_api":
-                            api_recommended += 1
-                        if pace_seconds > 0:
-                            time.sleep(pace_seconds)
-                        self.routing_select_slot({
-                            "batch_id": active["batch_id"],
-                            "cluster_id": cid,
-                            "slot_id": sid,
-                            "m3_engine": m3_e,
-                            "m4_engine": m4_e,
-                            "ai_reason": reason,
-                            "ai_confidence": conf,
-                            "actor": "ai",
-                            "message": f"AI 选中 {cl['label']}·{sid} → {'M3 API' if m3_e == 'vlm_api' else '保留本地 YOLO'}（{reason}）",
-                        }, source="ai")
+                        valid_sids = {s["slot_id"]: s for s in cl["slots"]}
+                        for dec in slot_decisions:
+                            if not isinstance(dec, dict) or self._routing_cancel.is_set():
+                                continue
+                            sid = str(dec.get("slot_id") or "").strip()
+                            if sid not in valid_sids:
+                                continue
+                            m3_e = "vlm_api" if str(dec.get("m3_engine") or "").strip().lower() == "vlm_api" else "yolo"
+                            m4_e = "vlm_api" if str(dec.get("m4_engine") or "").strip().lower() == "vlm_api" else "skip"
+                            reason = str(dec.get("reason") or ("建议 API 补框" if m3_e == "vlm_api" else "本地 YOLO 配对完整")).strip()[:100]
+                            conf = dec.get("confidence")
+                            m3_cls = dec.get("m3_classes") if isinstance(dec.get("m3_classes"), list) else None
+                            if m3_e == "vlm_api":
+                                api_recommended += 1
+                            if pace_seconds > 0:
+                                time.sleep(pace_seconds)
+                            disp_name = valid_sids[sid].get("display_name") or sid
+                            sel_msg = f"AI 判定 {cl['label']}·{disp_name} → {'M3 API' if m3_e == 'vlm_api' else '保留本地 YOLO'}（{reason}）"
+                            sel_res = self.routing_select_slot({
+                                "batch_id": active["batch_id"],
+                                "cluster_id": cid,
+                                "slot_id": sid,
+                                "m3_engine": m3_e,
+                                "m4_engine": m4_e,
+                                "m3_classes": m3_cls,
+                                "ai_reason": reason,
+                                "ai_confidence": conf,
+                                "actor": "ai",
+                                "message": sel_msg,
+                            }, source="ai")
+                            # 演播阶段 3：同步发射横向状态树高亮步骤事件
+                            self.bus.publish({
+                                "source": "ai",
+                                "step": "routing_plan",
+                                "action": "tree_step",
+                                "status": "running",
+                                "batch_id": active["batch_id"],
+                                "cluster_id": cid,
+                                "stage": "m4" if m4_e == "vlm_api" else "m3",
+                                "slot_id": sid,
+                                "engine": m3_e,
+                                "reason": reason,
+                                "plan": sel_res.get("plan"),
+                                "message": sel_msg,
+                            })
                 except Exception as exc:
                     with self._lock:
                         self.routing_job["errors"].append(f"{cid}: {exc}")
@@ -570,9 +1400,9 @@ class WorkbenchRoutingMixin:
             latest = self._load_or_init_plan(active, rec_dir, auto_cluster=False)
             est = (latest or {}).get("estimate") or {}
             fin_msg = (
-                f"AI 选区完成：推荐 {api_recommended} 个槽位走 M3 API"
-                f"（预计调用 {est.get('m3_api_calls', 0)} 次 · ¥{est.get('est_cost_cny', 0):.4f}），"
-                f"确认无误后点击「仅对选中区域执行 API 标框」。"
+                f"AI 体检分配完成：推荐 {api_recommended} 个异常区走 API 蒸馏"
+                f"（预计 {est.get('total_api_calls', 0)} 次调用 · ¥{est.get('est_cost_cny', 0):.4f}），"
+                "建议先点「① 单图探测当前页」验证效果后再放量。"
             )
             with self._lock:
                 self.routing_job.update({
@@ -607,19 +1437,20 @@ class WorkbenchRoutingMixin:
         transport: Callable | None = None,
         sync: bool = False,
     ) -> dict:
-        """Switch 1 执行器：按 routing_plan.json 仅对选中的槽位做增量 M3/M4 API 标框补丁，不碰未选中区域。"""
+        """批量增量 API 蒸馏执行器：支持全四级细粒度替换、按版面或全批执行，并自动零扣费复用匹配的单图探测结果。"""
         active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
         plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
         assert plan is not None
 
-        # 收集所有选中需要调 API 的 (cluster, slot)
-        selected_targets = []
+        only_cluster_id = str(body.get("cluster_id") or "").strip() if body.get("scope") == "cluster" else ""
+        target_clusters = []
         for cl in plan.get("clusters") or []:
-            for s in cl.get("slots") or []:
-                if s.get("m3_engine") == "vlm_api" or s.get("m4_engine") == "vlm_api":
-                    selected_targets.append((cl, s))
-        if not selected_targets:
-            return {"ok": False, "error": "当前未选中任何需要走 API 标框的区域（全部保持免费本地 YOLO）"}
+            if only_cluster_id and cl.get("cluster_id") != only_cluster_id:
+                continue
+            if layout_cluster.cluster_has_api_tasks(cl):
+                target_clusters.append(cl)
+        if not target_clusters:
+            return {"ok": False, "error": "当前未配置任何需要走 API 蒸馏的节点（全部保持免费本地 YOLO）"}
 
         req_profile = str(body.get("vlm_profile") or "").strip() or None
         if transport is not None:
@@ -633,19 +1464,21 @@ class WorkbenchRoutingMixin:
         if transport is None and not cfg.get("api_key"):
             return {"ok": False, "error": f"档案「{vlm_summary['label']}」尚未配置视觉大模型 API Key，请先在工作台顶栏「API」配置"}
 
+        distill_defaults = app_config.get_distill_config(root=self.root)
         max_cost = max(0.0, float(body.get("max_cost_cny") or 0.0))
         concurrency = max(1, min(12, int(body.get("concurrency") or core.get_infer_settings(self.batches_root).get("api_concurrency") or 4)))
-        m3_mode = str(body.get("m3_mode") or "block_and_num").strip()
-        use_grid_m3 = bool(body.get("use_grid", True))
+        m3_mode_override = str(body.get("m3_mode") or "").strip() or None
 
-        # 构造页级任务列表：(page_id, cluster, active_slots_for_cluster)
-        cluster_tasks: list[tuple[str, dict, list[dict]]] = []
-        for cl in plan.get("clusters") or []:
-            act_slots = [s for s in (cl.get("slots") or []) if s.get("m3_engine") == "vlm_api" or s.get("m4_engine") == "vlm_api"]
-            if not act_slots:
-                continue
+        # 预构建各版面的确定性 Few-Shot 参考图前缀缓存（同版面共享相同前缀字节，命中 Prefix Cache）
+        fs_by_cluster: dict[str, dict[str, list[dict]]] = {}
+        page_tasks: list[tuple[str, dict]] = []
+        for cl in target_clusters:
+            dc = cl.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults)
+            fs_by_cluster[cl["cluster_id"]] = _prepare_few_shot_cache(
+                dc, root=self.root, max_refs=int(distill_defaults.get("ref_count", 1)),
+            )
             for pid in cl.get("page_ids") or []:
-                cluster_tasks.append((pid, cl, act_slots))
+                page_tasks.append((pid, cl))
 
         with self._lock:
             if self.routing_job.get("running"):
@@ -656,18 +1489,21 @@ class WorkbenchRoutingMixin:
                 "kind": "execute",
                 "batch_id": active["batch_id"],
                 "vlm_profile": vlm_summary,
-                "total": len(cluster_tasks),
+                "total": len(page_tasks),
                 "done": 0,
                 "succeeded": 0,
                 "failed": 0,
+                "reused_probe_pages": 0,
+                "m1_boxes_added": 0,
+                "m2_boxes_added": 0,
                 "m3_boxes_added": 0,
                 "m4_boxes_added": 0,
                 "cost_cny": 0.0,
                 "max_cost_cny": max_cost,
                 "stopped_by": "",
                 "status": "running",
-                "message": f"正在对 {len(cluster_tasks)} 页的选中区域执行增量 API 标框...",
-                "logs": [f"[{core.now_str()}] 启动 Switch 1 增量 API 标框（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，{len(cluster_tasks)} 页，并发 {concurrency}）"],
+                "message": f"正在对 {len(page_tasks)} 页执行增量 API 蒸馏...",
+                "logs": [f"[{core.now_str()}] 启动增量 API 蒸馏（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，{len(page_tasks)} 页，并发 {concurrency}）"],
                 "errors": [],
             }
 
@@ -677,8 +1513,9 @@ class WorkbenchRoutingMixin:
             pages_by_id = {str(p.get("id") or ""): p for p in (results.get("pages") or [])}
             res_lock = threading.Lock()
             stop_flag = threading.Event()
+            vlm_model = str(cfg.get("model") or "")
 
-            def _process_page(pid: str, cl: dict, act_slots: list[dict]):
+            def _process_page(pid: str, cl: dict):
                 if stop_flag.is_set() or self._routing_cancel.is_set():
                     return
                 pg = pages_by_id.get(pid)
@@ -692,158 +1529,83 @@ class WorkbenchRoutingMixin:
                         self.routing_job["done"] += 1
                     return
 
-                page_cost = 0.0
-                m3_added = 0
-                m4_added = 0
+                dc = cl.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults)
+                reused_probe = False
                 try:
-                    with Image.open(img_path) as raw_im:
-                        im_rgb = raw_im.convert("RGB")
-                        pw, ph = im_rgb.size
-                        boxes = list(pg.get("boxes") or [])
-                        items = list(pg.get("items") or [])
-                        items_changed = False
-                        p_fills = [b for b in boxes if int(b.get("cls", -1)) == 4 and len(b.get("box") or []) == 4]
-                        matched = layout_cluster.match_page_slots(p_fills, pw, ph, cl["slots"])
+                    # 优先零重复扣费复用匹配的单图探测结果
+                    probe = cl.get("probe")
+                    expected_hash = layout_cluster.compute_distill_config_hash(
+                        dc, cluster_id=cl["cluster_id"], page_id=pid, vlm_model=vlm_model,
+                    )
+                    if (
+                        isinstance(probe, dict)
+                        and probe.get("status") == "passed"
+                        and not probe.get("stale")
+                        and probe.get("page_id") == pid
+                        and probe.get("config_hash") == expected_hash
+                        and isinstance(probe.get("merged_boxes"), list)
+                        and not m3_mode_override
+                    ):
+                        out = {
+                            "boxes": copy.deepcopy(probe["merged_boxes"]),
+                            "items": copy.deepcopy(probe.get("merged_items") or pg.get("items") or []),
+                            "items_changed": bool(probe.get("items_changed", False)),
+                            "cleared_zone_rects": list(probe.get("cleared_zone_rects") or []),
+                            "counts": dict(probe.get("counts") or {"m1": 0, "m2": 0, "m3": 0, "m4": 0}),
+                            "cost_cny": 0.0,
+                        }
+                        reused_probe = True
+                    else:
+                        out = _run_distill_on_page(
+                            pg, img_path, cl, dc,
+                            cfg=cfg,
+                            root=self.root,
+                            few_shot_cache=fs_by_cluster.get(cl["cluster_id"]),
+                            transport=transport,
+                            stop_flag=stop_flag,
+                            cancel_event=self._routing_cancel,
+                            m3_mode_override=m3_mode_override,
+                        )
 
-                        used_item_ids = {str(it.get("id") or "") for it in items if isinstance(it, dict)}
-                        item_seq = len(items)
-
-                        def _alloc_api_item_id() -> str:
-                            nonlocal item_seq
-                            while True:
-                                cand = f"{pid}_v{item_seq:03d}"
-                                item_seq += 1
-                                if cand not in used_item_ids:
-                                    used_item_ids.add(cand)
-                                    return cand
-
-                        for s in act_slots:
-                            if stop_flag.is_set() or self._routing_cancel.is_set():
-                                break
-                            sid = s["slot_id"]
-                            fbox_dict = matched.get(sid)
-                            if not fbox_dict:
-                                continue
-                            fx1, fy1, fx2, fy2 = [float(v) for v in fbox_dict["box"]]
-                            ix1, iy1 = max(0, int(round(fx1))), max(0, int(round(fy1)))
-                            ix2, iy2 = min(pw, int(round(fx2))), min(ph, int(round(fy2)))
-                            if ix2 - ix1 < 24 or iy2 - iy1 < 24:
-                                continue
-                            zone_rect = [float(ix1), float(iy1), float(ix2), float(iy2)]
-
-                            # 1) M3 API 增量替换（仅替换落在此槽位内的 cls=5/6 与对应旧 fill 条目，不动其他槽位！）
-                            if s.get("m3_engine") == "vlm_api":
-                                z_crop = im_rgb.crop((ix1, iy1, ix2, iy2))
-                                m3_res = infer_m3_vlm_on_image(
-                                    z_crop,
-                                    cfg=cfg,
-                                    root=self.root,
-                                    m3_mode=m3_mode,
-                                    use_grid=use_grid_m3,
-                                    offset_x=float(ix1),
-                                    offset_y=float(iy1),
-                                    transport=transport,
-                                )
-                                page_cost += float(m3_res.get("cost_cny") or 0.0)
-                                new_m3 = m3_res.get("pixel_boxes") or []
-                                # 原位删除此槽位旧 M3 框与暂存无题号旧框（保留其它槽位及所有非 M3 框）
-                                boxes = [
-                                    b for b in boxes
-                                    if not (int(b.get("cls", -1)) in (5, 6) and _box_center_in(b["box"], zone_rect))
-                                ]
+                    with res_lock:
+                        pg["boxes"] = out["boxes"]
+                        if out["items_changed"]:
+                            pg["items"] = out["items"]
+                        if out.get("cleared_zone_rects"):
+                            for zrect in out["cleared_zone_rects"]:
                                 if pg.get("_filtered_unmatched_boxes"):
                                     pg["_filtered_unmatched_boxes"] = [
                                         b for b in pg["_filtered_unmatched_boxes"]
-                                        if not (len(b.get("box") or []) == 4 and _box_center_in(b["box"], zone_rect))
+                                        if not (len(b.get("box") or []) == 4 and _box_center_in(b["box"], zrect, pad=8.0))
                                     ]
                                 if pg.get("_filtered_unmatched_items"):
                                     pg["_filtered_unmatched_items"] = [
                                         it for it in pg["_filtered_unmatched_items"]
-                                        if not (len(it.get("box") or []) == 4 and _box_center_in(it["box"], zone_rect))
+                                        if not (len(it.get("box") or []) == 4 and _box_center_in(it["box"], zrect, pad=8.0))
                                     ]
-                                # 同步清理本槽位旧 YOLO fill 条目，并为新 API 单题框补建占位条目，杜绝 8904 幽灵旧框
-                                items = [
-                                    it for it in items
-                                    if not (
-                                        it.get("kind") == "fill"
-                                        and isinstance(it.get("box"), list)
-                                        and len(it["box"]) == 4
-                                        and _box_center_in(it["box"], zone_rect)
-                                    )
-                                ]
-                                for nb in new_m3:
-                                    if int(nb.get("cls", -1)) == 5:
-                                        ident = _alloc_api_item_id()
-                                        nb["item_id"] = ident
-                                        q_val = nb.get("q")
-                                        items.append({
-                                            "id": ident,
-                                            "page_id": pid,
-                                            "kind": "fill",
-                                            "box": list(nb["box"]),
-                                            "number": int(q_val) if isinstance(q_val, int) else None,
-                                            "source_box": "vlm_api",
-                                            "issues": [],
-                                            "status": "待可选识字",
-                                        })
-                                items_changed = True
-                                boxes.extend(new_m3)
-                                m3_added += len(new_m3)
-
-                            # 2) 可选 M4 API 细框增量补标（基于该槽位当前最新 cls=5 单题框）
-                            if s.get("m4_engine") == "vlm_api":
-                                cur_q_blocks = [
-                                    b for b in boxes
-                                    if int(b.get("cls", -1)) == 5 and _box_center_in(b["box"], zone_rect)
-                                ]
-                                cur_q_blocks.sort(key=lambda b: (round(float(b["box"][1]), 1), round(float(b["box"][0]), 1)))
-                                # 清理本槽位内旧 M4 框
-                                boxes = [
-                                    b for b in boxes
-                                    if not (int(b.get("cls", -1)) in (7, 9) and _box_center_in(b["box"], zone_rect))
-                                ]
-                                for qb in cur_q_blocks:
-                                    if stop_flag.is_set() or self._routing_cancel.is_set():
-                                        break
-                                    qx1, qy1, qx2, qy2 = pad_thin_crop_bounds(
-                                        qb["box"], pw, ph, min_h=38, pad_x=4, pad_bottom=4,
-                                        bounds=(ix1, iy1, ix2, iy2),
-                                    )
-                                    if qx2 - qx1 < 36 or qy2 - qy1 < 14:
-                                        continue
-                                    q_crop = im_rgb.crop((qx1, qy1, qx2, qy2))
-                                    m4_res = infer_m4_vlm_on_image(
-                                        q_crop,
-                                        cfg=cfg,
-                                        root=self.root,
-                                        use_grid=False,
-                                        offset_x=float(qx1),
-                                        offset_y=float(qy1),
-                                        transport=transport,
-                                    )
-                                    page_cost += float(m4_res.get("cost_cny") or 0.0)
-                                    new_m4 = m4_res.get("pixel_boxes") or []
-                                    boxes.extend(new_m4)
-                                    m4_added += len(new_m4)
-
-                    with res_lock:
-                        pg["boxes"] = boxes
-                        if items_changed:
-                            pg["items"] = items
                         page_file = rec_dir / "pages" / f"{pid}.json"
                         if page_file.is_file():
                             try:
                                 pf = json.loads(page_file.read_text(encoding="utf-8"))
-                                pf["boxes"] = boxes
-                                if items_changed:
-                                    pf["items"] = items
+                                pf["boxes"] = pg["boxes"]
+                                if out["items_changed"]:
+                                    pf["items"] = pg["items"]
+                                if "_filtered_unmatched_boxes" in pg:
+                                    pf["_filtered_unmatched_boxes"] = pg["_filtered_unmatched_boxes"]
+                                if "_filtered_unmatched_items" in pg:
+                                    pf["_filtered_unmatched_items"] = pg["_filtered_unmatched_items"]
                                 save_json(page_file, pf)
                             except Exception:
                                 pass
+                        cnts = out["counts"]
                         self.routing_job["succeeded"] += 1
-                        self.routing_job["m3_boxes_added"] += m3_added
-                        self.routing_job["m4_boxes_added"] += m4_added
-                        self.routing_job["cost_cny"] = round(self.routing_job["cost_cny"] + page_cost, 6)
+                        if reused_probe:
+                            self.routing_job["reused_probe_pages"] += 1
+                        self.routing_job["m1_boxes_added"] += int(cnts.get("m1", 0))
+                        self.routing_job["m2_boxes_added"] += int(cnts.get("m2", 0))
+                        self.routing_job["m3_boxes_added"] += int(cnts.get("m3", 0))
+                        self.routing_job["m4_boxes_added"] += int(cnts.get("m4", 0))
+                        self.routing_job["cost_cny"] = round(self.routing_job["cost_cny"] + float(out.get("cost_cny") or 0.0), 6)
                         self.routing_job["done"] += 1
                         if max_cost > 0 and self.routing_job["cost_cny"] >= max_cost:
                             self.routing_job["stopped_by"] = "budget"
@@ -863,44 +1625,56 @@ class WorkbenchRoutingMixin:
                     "status": "running",
                     "batch_id": active["batch_id"],
                     "routing_job": snap,
-                    "message": f"增量 API 标框：{snap['done']}/{snap['total']} 页（M3 +{snap['m3_boxes_added']} · M4 +{snap['m4_boxes_added']} · ¥{snap['cost_cny']:.4f}）",
+                    "message": f"增量 API 蒸馏：{snap['done']}/{snap['total']} 页（新增 {snap['m1_boxes_added'] + snap['m2_boxes_added'] + snap['m3_boxes_added'] + snap['m4_boxes_added']} 框 · ¥{snap['cost_cny']:.4f}）",
                 })
 
             with ThreadPoolExecutor(max_workers=concurrency) as pool:
-                futs = [pool.submit(_process_page, pid, cl, act_slots) for pid, cl, act_slots in cluster_tasks]
+                futs = [pool.submit(_process_page, pid, cl) for pid, cl in page_tasks]
                 for fut in as_completed(futs):
                     fut.result()
                     if self._routing_cancel.is_set() and not self.routing_job.get("stopped_by"):
                         self.routing_job["stopped_by"] = "cancelled"
                         stop_flag.set()
 
-            # 统一保存更新后的 results.json（同步重算 fill_items / items_with_transcription）与 routing_plan.json
             stats = results.get("stats")
             if isinstance(stats, dict):
                 all_items = [it for p in (results.get("pages") or []) for it in (p.get("items") or [])]
                 stats["fill_items"] = sum(1 for it in all_items if it.get("kind") == "fill")
                 stats["items_with_transcription"] = sum(1 for it in all_items if "transcription" in it and it.get("transcription"))
             save_json(results_path, results)
+
             exec_summary = {
                 "finished_at": datetime.now().isoformat(timespec="seconds"),
                 "succeeded": self.routing_job["succeeded"],
                 "failed": self.routing_job["failed"],
+                "reused_probe_pages": self.routing_job["reused_probe_pages"],
+                "m1_boxes_added": self.routing_job["m1_boxes_added"],
+                "m2_boxes_added": self.routing_job["m2_boxes_added"],
                 "m3_boxes_added": self.routing_job["m3_boxes_added"],
                 "m4_boxes_added": self.routing_job["m4_boxes_added"],
                 "cost_cny": self.routing_job["cost_cny"],
                 "stopped_by": self.routing_job["stopped_by"],
             }
             latest_plan = self._load_or_init_plan(active, rec_dir, auto_cluster=False) or plan
+            # 批量写入完成后立即刷新各版面 1:1 配对健康状态！
+            for cl in latest_plan.get("clusters") or []:
+                layout_cluster.recompute_cluster_health(cl, pages_by_id)
+                cl["distill_summary"] = layout_cluster.summarize_cluster_distill(cl)
+            latest_plan["estimate"] = layout_cluster.estimate_routing_cost(latest_plan, root=self.root)
             latest_plan["last_execution"] = exec_summary
             latest_plan["status"] = "done"
             latest_plan["updated_at"] = exec_summary["finished_at"]
             save_json(rec_dir / "routing_plan.json", latest_plan)
 
+            parts = []
+            for lbl, key in (("M1", "m1_boxes_added"), ("M2", "m2_boxes_added"), ("M3", "m3_boxes_added"), ("M4", "m4_boxes_added")):
+                if exec_summary[key]:
+                    parts.append(f"{lbl} +{exec_summary[key]}")
+            reuse_note = f"（复用 {exec_summary['reused_probe_pages']} 页单图探测，零重复扣费）" if exec_summary["reused_probe_pages"] else ""
             msg = (
-                f"增量 API 标框完成：已处理 {exec_summary['succeeded']}/{len(cluster_tasks)} 页，"
-                f"新增 M3 伪框 {exec_summary['m3_boxes_added']} 个"
-                + (f"、M4 细框 {exec_summary['m4_boxes_added']} 个" if exec_summary["m4_boxes_added"] else "")
-                + f"，实花 ¥{exec_summary['cost_cny']:.4f}（未选中区域保持免费本地 YOLO）。"
+                f"增量 API 蒸馏完成：已处理 {exec_summary['succeeded']}/{len(page_tasks)} 页"
+                + (f"，新增 {' / '.join(parts)} 框" if parts else "")
+                + f"，实花 ¥{exec_summary['cost_cny']:.4f}{reuse_note}。"
             )
             with self._lock:
                 self.routing_job.update({"running": False, "status": "done", "message": msg})

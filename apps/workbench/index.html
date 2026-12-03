@@ -775,44 +775,126 @@
       </div>
     </div>
 
-    <!-- 模型迭代专属：独立全宽聚焦工作区「聚类与选区蒸馏」（改卷模式 100% 隐藏） -->
-    <section id="routingWorkspace" class="card routing-workspace routing-hub-wrap hidden" aria-label="聚类与选区蒸馏工作区">
+    <!-- 模型迭代专属：独立全宽聚焦工作区「版面体检与 API 蒸馏」（改卷模式 100% 隐藏） -->
+    <section id="routingWorkspace" class="card routing-workspace routing-hub-wrap hidden" aria-label="版面体检与 API 蒸馏工作区">
       <div class="routing-summary-strip rw-header">
         <div class="routing-summary-left">
           <span class="rw-title-wrap">
             <i data-ico="layers" class="ui-ico rw-title-ico"></i>
-            <strong class="rw-title">聚类与选区蒸馏</strong>
+            <strong class="rw-title">版面体检与 API 蒸馏</strong>
           </span>
           <span id="routingModeBadge" class="badge ok">本地 YOLO</span>
-          <span id="routingSummaryText" class="muted">正在加载聚类结果...</span>
+          <span id="routingSummaryText" class="muted">正在加载版面与配对体检...</span>
         </div>
         <div class="row rw-header-actions">
-          <button class="btn xs ghost" id="btnRoutingRecluster" type="button" title="重新执行版面自动聚类"><i data-ico="refresh" class="ui-ico-xs"></i><span>重新聚类</span></button>
-          <button class="btn sm soft hidden" id="btnRoutingAutoPlan" type="button" title="让视觉大模型巡检每个版面簇的代表页，实时高亮标出本地 YOLO 切不好的区域"><i data-ico="sparkles" class="ui-ico-xs"></i><span>AI 自动选区</span></button>
+          <button class="btn xs ghost" id="btnRoutingRecluster" type="button" title="重新分组版面并执行 1:1 配对体检"><i data-ico="refresh" class="ui-ico-xs"></i><span>重新识别版面</span></button>
+          <button class="btn sm soft hidden" id="btnRoutingAutoPlan" type="button" title="一键让视觉大模型结合 1:1 配对体检逐版面分析，实时以动画形式分配状态树"><i data-ico="sparkles" class="ui-ico-xs"></i><span>一键 AI 体检分配</span></button>
+          <div class="rt-preset-wrap">
+            <button class="btn xs ghost hidden" id="btnRtPresetMenu" type="button" aria-expanded="false" title="管理全局默认蒸馏配置、复制到其他版面或套用跨批次模板"><i data-ico="sliders" class="ui-ico-xs"></i><span>配置与模板</span><i data-ico="chevronDown" class="ui-ico-xs"></i></button>
+            <div id="rtPresetPopover" class="rt-preset-popover hidden" role="menu">
+              <div class="rt-pop-sec">
+                <div class="rt-pop-title">当前版面快捷操作</div>
+                <button type="button" class="rt-pop-item" id="btnRtCopyAll"><i data-ico="layers" class="ui-ico-xs"></i><span>复制当前配置到其他版面</span></button>
+                <button type="button" class="rt-pop-item" id="btnRtSaveDefault"><i data-ico="shieldCheck" class="ui-ico-xs"></i><span>设为全局默认（写入 config.json）</span></button>
+                <button type="button" class="rt-pop-item" id="btnRtResetYolo"><i data-ico="undo" class="ui-ico-xs"></i><span>当前版面恢复全本地 YOLO</span></button>
+              </div>
+              <div class="rt-pop-sec">
+                <div class="rt-pop-title">跨批次蒸馏模板</div>
+                <div class="rt-pop-save-row">
+                  <input type="text" id="rtPresetNameInput" class="input rt-pop-input" placeholder="如：物理非选补大题框">
+                  <button type="button" class="btn xs primary" id="btnRtSavePreset">保存</button>
+                </div>
+                <div id="rtPresetList" class="rt-preset-list"><span class="muted">暂无已存模板</span></div>
+              </div>
+            </div>
+          </div>
           <button class="btn sm primary" id="btnToggleRoutingPanel" type="button" aria-expanded="false" aria-controls="routingHubBody"><i data-ico="sparkles" class="ui-ico-xs"></i><span>进入蒸馏工作区</span></button>
         </div>
       </div>
 
       <div id="routingHubBody" class="routing-body hidden">
+        <!-- 左侧精简版面列表 + 当前版面分区 1:1 配对体检 -->
         <div class="routing-sidebar">
           <div class="rt-side-section">
             <div class="rt-sec-title">
-              <span>版面簇（自动聚类）</span>
-              <span class="rt-sec-hint" id="rtClusterCountTag">0 簇</span>
+              <span>试卷版面</span>
+              <span class="rt-sec-hint" id="rtClusterCountTag">0 个版面</span>
             </div>
             <div id="rtClusterList" class="rt-cluster-list"></div>
           </div>
 
           <div class="rt-side-section rt-side-slots">
             <div class="rt-sec-title">
-              <span>非选答题区槽位</span>
-              <span class="rt-sec-hint">点击画布蓝框亦可切换</span>
+              <span>分区 1:1 配对体检</span>
+              <span class="rt-sec-hint">点击联动状态树</span>
             </div>
             <div id="rtSlotList" class="rt-slot-list"></div>
           </div>
         </div>
 
-        <div class="routing-stage">
+        <!-- 右侧主舞台：顶部常驻横向状态树 + 下方大视野 4 色交互画布 -->
+        <div class="routing-stage" id="rtStageWrap">
+          <!-- 顶部常驻横向状态树与输入模式栏 -->
+          <div class="rt-tree-deck" id="rtTreeDeck">
+            <div class="rt-tree-head">
+              <div class="rt-tree-title-row">
+                <span class="rt-tree-title" id="rtTreeClusterTitle">版面 1 · API 蒸馏决策树</span>
+                <span class="rt-tree-health-pill" id="rtTreeHealthSummary">配对检测中</span>
+              </div>
+              <div class="rt-tree-hint" id="rtTreeGuideHint">点击 M1 替换一级框，点击 + 展开配置 M2 / M3 / M4 细粒度子项</div>
+            </div>
+
+            <!-- 横向可动状态树舞台（SVG 动态连线 + 节点生长动画 + 聚焦锁定） -->
+            <div class="rt-tree-stage" id="rtTreeStage">
+              <svg id="rtTreeSvg" class="rt-tree-svg" aria-hidden="true"></svg>
+              <div id="rtTreeNodes" class="rt-tree-nodes"></div>
+            </div>
+
+            <!-- 聚焦锁定态的子项勾选与确认条（未选必填子项时锁定提示） -->
+            <div id="rtFocusDrawer" class="rt-focus-drawer hidden" role="region" aria-label="子项细粒度配置">
+              <div class="rt-focus-drawer-top">
+                <div class="rt-focus-step-msg" id="rtFocusStepMsg">请选择要使用 API 替换的细粒度子项</div>
+                <div class="rt-focus-actions">
+                  <button type="button" class="btn xs ghost" id="btnRtFocusToYolo">切回本地 YOLO</button>
+                  <button type="button" class="btn xs" id="btnRtFocusCancel">取消 (Esc)</button>
+                  <button type="button" class="btn xs primary" id="btnRtFocusApply"><i data-ico="check" class="ui-ico-xs"></i><span>确认应用</span></button>
+                </div>
+              </div>
+              <div id="rtFocusBody" class="rt-focus-body"></div>
+            </div>
+
+            <!-- API 输入模式（纯提示词 / 带参考图）+ 参考图预览 + 单图探测条 -->
+            <div class="rt-input-bar" id="rtInputBar">
+              <div class="rt-input-left">
+                <div class="rt-mode-seg" role="group" aria-label="API 输入模式">
+                  <button type="button" class="rt-mode-btn" data-input-mode="prompt_only">纯提示词</button>
+                  <button type="button" class="rt-mode-btn active" data-input-mode="with_ref">带参考图</button>
+                </div>
+                <div class="rt-ref-chip" id="rtRefChip">
+                  <img id="rtRefMiniImg" class="rt-ref-mini-img hidden" alt="参考图预览">
+                  <span id="rtRefMiniText" class="rt-ref-mini-text">参考图：自动金标准</span>
+                  <button type="button" class="btn xs ghost" id="btnRtOpenRefPicker"><i data-ico="image" class="ui-ico-xs"></i><span>选图 / 上传</span></button>
+                </div>
+                <label class="rt-opt-check" title="在传给 API 的裁图上叠加 0~1000 坐标网格提高定位精度">
+                  <input type="checkbox" id="chkRtUseGrid" checked>
+                  <span>坐标网格</span>
+                </label>
+                <label class="rt-opt-check" id="wrapRtQnoAnchor" title="当 M3 仅补「大题框」时，将本地精准大题号坐标作为锚点提示传给 API">
+                  <input type="checkbox" id="chkRtQnoAnchor" checked>
+                  <span>大题号锚点</span>
+                </label>
+              </div>
+              <div class="rt-input-right">
+                <span id="rtProbeBadge" class="rt-probe-badge hidden"></span>
+                <button type="button" class="btn xs soft rt-probe-btn" id="btnRtProbe" disabled title="先对当前页试跑 1 次 API 验证效果（不改动整批结果，放量时自动复用零重复扣费）">
+                  <i data-ico="flask" class="ui-ico-xs"></i>
+                  <span id="btnRtProbeText">1. 单图探测当前页</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 画布工具条 -->
           <div class="routing-toolbar">
             <div class="rt-level-tabs" role="tablist" aria-label="框显示层级">
               <button type="button" class="rt-level-tab" data-rt-level="m1">M1 版面</button>
@@ -820,6 +902,11 @@
               <button type="button" class="rt-level-tab active" data-rt-level="m3">M3 大题</button>
               <button type="button" class="rt-level-tab" data-rt-level="m4">M4 细框</button>
               <button type="button" class="rt-level-tab" data-rt-level="all">全部</button>
+            </div>
+            <div id="rtCompareTabs" class="rt-compare-tabs hidden" role="group" aria-label="探测对比模式">
+              <button type="button" class="rt-cmp-btn active" data-cmp-mode="compare">对照</button>
+              <button type="button" class="rt-cmp-btn" data-cmp-mode="api_only">仅看 API</button>
+              <button type="button" class="rt-cmp-btn" data-cmp-mode="yolo_only">仅看 YOLO</button>
             </div>
             <div class="row rt-stage-controls">
               <button class="btn xs ghost" id="btnRtFitMode" type="button" title="在「宽屏细节」与「整页全景」之间切换画布缩放"><i data-ico="search" class="ui-ico-xs"></i><span id="rtFitModeText">整页全景</span></button>
@@ -829,42 +916,84 @@
               <button class="btn xs" id="btnRtNextPage" type="button"><span>下一页</span><i data-ico="arrowRight" class="ui-ico-xs"></i></button>
             </div>
           </div>
+
+          <!-- 大视野 4 色交互画布 -->
           <div class="routing-canvas-wrap" id="rtCanvasWrap">
+            <div id="rtFocusCanvasHint" class="rt-focus-canvas-hint hidden"></div>
+            <div id="rtScanBeam" class="rt-scan-beam hidden" aria-hidden="true"></div>
             <div id="rtAiToast" class="rt-ai-toast hidden"></div>
             <canvas id="rtCanvas" width="840" height="1120"></canvas>
           </div>
+
           <div class="routing-foot-legend">
             <div class="row" style="gap:12px;flex-wrap:wrap">
-              <span><i class="rt-lg-dot" style="background:#16a34a"></i>选择(绿浅→深)</span>
-              <span><i class="rt-lg-dot" style="background:#2563eb"></i>填空/大题(蓝浅→深)</span>
-              <span><i class="rt-lg-dot" style="background:#eab308"></i>M4 细框(黄浅→深)</span>
-              <span><i class="rt-lg-dot" style="background:#d97706"></i>已选 API 补标区</span>
+              <span><i class="rt-lg-dot" style="background:#64748b"></i>本地 YOLO 配对完整</span>
+              <span><i class="rt-lg-dot" style="background:#ef4444"></i>配对缺陷 / 孤儿框</span>
+              <span><i class="rt-lg-dot" style="background:#7c3aed"></i>已配置 API 蒸馏</span>
+              <span><i class="rt-lg-dot" style="background:#10b981"></i>API 探测 / 蒸馏结果</span>
             </div>
-            <span>提示：点击蓝框直接切换 YOLO / API · 作图题无蓝框属正常设计</span>
+            <span>点击画布任意区域可联动上方状态树 · 作图题无框属正常设计</span>
           </div>
         </div>
       </div>
 
-      <!-- 独立全宽预算与执行栏（展开蒸馏工作区时展示） -->
+      <!-- 独立全宽预算与放量执行栏（展开蒸馏工作区时展示） -->
       <div id="routingExecBar" class="rw-exec-bar hidden">
         <div class="rw-exec-metrics">
           <div class="rw-cost-pill">
             <span class="rw-cost-lbl">预计调用</span>
-            <strong id="rtEstCalls">M3 0 次</strong>
+            <strong id="rtEstCalls">0 次</strong>
           </div>
           <div class="rw-cost-pill is-price">
             <span class="rw-cost-lbl">预估费用</span>
             <span class="rt-cost-num" id="rtEstCost">¥0.0000</span>
           </div>
-          <div id="rtExecMsg" class="rw-exec-msg">点击画布蓝框或左侧槽位即可选区；作图题不画蓝框属正常。</div>
+          <div id="rtExecMsg" class="rw-exec-msg">在上方状态树点选要走 API 的层级，建议先单图探测再应用整批。</div>
         </div>
         <div class="rw-exec-actions">
+          <select id="rtExecScopeSelect" class="input rt-exec-scope" title="选择本次批量应用的版面范围">
+            <option value="cluster">仅应用当前版面</option>
+            <option value="all">应用到全部已配置版面</option>
+          </select>
           <label class="rw-budget-field" title="0 表示不限费用">
             <span class="muted">预算上限(¥)</span>
             <input id="rtMaxCostInput" type="number" min="0" step="0.5" value="5" class="input rw-budget-input">
           </label>
           <button class="btn danger sm hidden" id="btnRoutingStop" type="button"><i data-ico="stop" class="ui-ico-xs"></i><span>停止</span></button>
-          <button class="btn primary sm rw-exec-cta" id="btnRoutingExecute" type="button" disabled><i data-ico="zap" class="ui-ico-xs"></i><span>仅对选中区域执行 API 标框</span></button>
+          <button class="btn primary sm rw-exec-cta" id="btnRoutingExecute" type="button" disabled><i data-ico="zap" class="ui-ico-xs"></i><span id="btnRoutingExecuteText">2. 应用到当前版面</span></button>
+        </div>
+      </div>
+
+      <!-- 参考图选择与上传弹窗 -->
+      <div id="rtRefModal" class="rt-ref-modal hidden" role="dialog" aria-modal="true" aria-label="选择或上传蒸馏参考图">
+        <div class="rt-ref-modal-backdrop" id="rtRefModalBackdrop"></div>
+        <div class="rt-ref-modal-card">
+          <div class="rt-ref-modal-head">
+            <div class="row" style="gap:8px">
+              <i data-ico="image" class="ui-ico"></i>
+              <strong>API 蒸馏参考图库（Few-Shot）</strong>
+            </div>
+            <button type="button" class="btn xs ghost" id="btnRtCloseRefModal"><i data-ico="x" class="ui-ico-xs"></i></button>
+          </div>
+          <div class="rt-ref-modal-tabs" id="rtRefStageTabs">
+            <button type="button" class="rt-ref-tab" data-ref-stage="m1">M1 版面</button>
+            <button type="button" class="rt-ref-tab" data-ref-stage="m2">M2 选择</button>
+            <button type="button" class="rt-ref-tab active" data-ref-stage="m3">M3 非选大题</button>
+            <button type="button" class="rt-ref-tab" data-ref-stage="m4">M4 细框</button>
+          </div>
+          <div class="rt-ref-modal-actions">
+            <button type="button" class="btn xs soft" id="btnRtRefUseAuto"><i data-ico="sparkles" class="ui-ico-xs"></i><span>使用自动推荐金标准</span></button>
+            <button type="button" class="btn xs" id="btnRtRefFromPage"><i data-ico="camera" class="ui-ico-xs"></i><span>提取当前页为参考图</span></button>
+            <label class="btn xs" style="cursor:pointer">
+              <i data-ico="upload" class="ui-ico-xs"></i><span>上传自定义图片</span>
+              <input type="file" id="inpRtRefUpload" accept="image/*" style="display:none">
+            </label>
+          </div>
+          <div id="rtRefGrid" class="rt-ref-grid"></div>
+          <div class="rt-ref-modal-foot">
+            <span class="muted">同版面批量执行共享同一参考图前缀，自动命中服务端缓存价。</span>
+            <button type="button" class="btn sm primary" id="btnRtRefDone">完成</button>
+          </div>
         </div>
       </div>
     </section>

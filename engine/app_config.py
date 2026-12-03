@@ -142,6 +142,139 @@ def sanitize_profile_id(raw: str, fallback: str = "profile") -> str:
     return s[:48]
 
 
+def default_distill_config() -> dict[str, Any]:
+    """返回全局默认 API 蒸馏配置块（写入 config.json -> distill）。"""
+    return {
+        "default_input_mode": "with_ref",
+        "use_grid": True,
+        "use_yolo_qno_anchor": True,
+        "default_scope": "defective_only",
+        "max_cost_cny": 5.0,
+        "ref_count": 1,
+        "ref_library": {
+            "m1": [],
+            "m2": [],
+            "m3": [],
+            "m4": [],
+        },
+        "presets": {},
+    }
+
+
+def _sanitize_ref_entry(item: Any) -> str | dict[str, Any] | None:
+    """规范化单条参考图索引（严禁将 base64/data URI 写入 config.json）。"""
+    if isinstance(item, str):
+        s = item.strip()
+        if not s or len(s) > 512 or s.lower().startswith("data:image"):
+            return None
+        return s
+    if isinstance(item, dict):
+        rid = str(item.get("id") or item.get("sample_id") or "").strip()[:120]
+        rel = str(item.get("rel_path") or item.get("path") or "").strip()[:300]
+        label = str(item.get("label") or "").strip()[:120]
+        if rel.lower().startswith("data:image") or rid.lower().startswith("data:image"):
+            return None
+        if not rid and not rel:
+            return None
+        out: dict[str, Any] = {}
+        if rid:
+            out["id"] = rid
+        if rel:
+            out["rel_path"] = rel
+        if label:
+            out["label"] = label
+        src = str(item.get("source") or "").strip()[:40]
+        if src:
+            out["source"] = src
+        return out
+    return None
+
+
+def _normalize_distill_preset(raw: dict[str, Any] | None) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    mode = str(raw.get("input_mode") or "with_ref").strip().lower()
+    if mode not in ("with_ref", "prompt_only"):
+        mode = "with_ref"
+    valid_cls = {"m1": (0, 1, 4), "m2": (2, 3), "m3": (5, 6), "m4": (7, 9)}
+    raw_tree = raw.get("tree") if isinstance(raw.get("tree"), dict) else {}
+    tree: dict[str, Any] = {}
+    for stage, allowed in valid_cls.items():
+        node = raw_tree.get(stage) if isinstance(raw_tree.get(stage), dict) else {}
+        default_eng = "skip" if stage == "m4" else "yolo"
+        eng = str(node.get("engine") or default_eng).strip().lower()
+        allowed_engs = ("skip", "yolo", "vlm_api") if stage == "m4" else ("yolo", "vlm_api")
+        if eng not in allowed_engs:
+            eng = default_eng
+        cls_list = []
+        for c in (node.get("classes") or []):
+            try:
+                ci = int(c)
+            except (TypeError, ValueError):
+                continue
+            if ci in allowed and ci not in cls_list:
+                cls_list.append(ci)
+        entry: dict[str, Any] = {"engine": eng, "classes": cls_list}
+        if stage in ("m2", "m3"):
+            sc = str(node.get("scope") or "defective_only").strip().lower()
+            entry["scope"] = sc if sc in ("defective_only", "selected", "all_zones") else "defective_only"
+        tree[stage] = entry
+    return {
+        "label": str(raw.get("label") or "").strip()[:60],
+        "input_mode": mode,
+        "use_grid": bool(raw.get("use_grid", True)),
+        "use_yolo_qno_anchor": bool(raw.get("use_yolo_qno_anchor", True)),
+        "tree": tree,
+    }
+
+
+def normalize_distill_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """收敛并校验全局 distill 配置分块。"""
+    base = default_distill_config()
+    if not isinstance(raw, dict):
+        return base
+    mode = str(raw.get("default_input_mode") or base["default_input_mode"]).strip().lower()
+    base["default_input_mode"] = mode if mode in ("with_ref", "prompt_only") else "with_ref"
+    base["use_grid"] = bool(raw.get("use_grid", True))
+    base["use_yolo_qno_anchor"] = bool(raw.get("use_yolo_qno_anchor", True))
+    scope = str(raw.get("default_scope") or base["default_scope"]).strip().lower()
+    base["default_scope"] = scope if scope in ("defective_only", "all_zones") else "defective_only"
+    try:
+        mc = float(raw.get("max_cost_cny", 5.0))
+        base["max_cost_cny"] = round(max(0.1, min(500.0, mc)), 2)
+    except (TypeError, ValueError):
+        base["max_cost_cny"] = 5.0
+    try:
+        rc = int(raw.get("ref_count", 1))
+        base["ref_count"] = max(1, min(3, rc))
+    except (TypeError, ValueError):
+        base["ref_count"] = 1
+
+    raw_lib = raw.get("ref_library") if isinstance(raw.get("ref_library"), dict) else {}
+    ref_lib: dict[str, list[Any]] = {}
+    for stage in ("m1", "m2", "m3", "m4"):
+        items = raw_lib.get(stage) if isinstance(raw_lib.get(stage), list) else []
+        cleaned = []
+        for it in items[:12]:
+            norm_it = _sanitize_ref_entry(it)
+            if norm_it is not None:
+                cleaned.append(norm_it)
+        ref_lib[stage] = cleaned
+    base["ref_library"] = ref_lib
+
+    raw_presets = raw.get("presets") if isinstance(raw.get("presets"), dict) else {}
+    presets: dict[str, dict[str, Any]] = {}
+    for raw_name, raw_val in list(raw_presets.items())[:24]:
+        pname = str(raw_name or "").strip()[:48]
+        if not pname or not isinstance(raw_val, dict):
+            continue
+        np = _normalize_distill_preset(raw_val)
+        if not np["label"]:
+            np["label"] = pname
+        presets[pname] = np
+    base["presets"] = presets
+    return base
+
+
 def default_config() -> dict[str, Any]:
     preset = VLM_PRESETS["doubao"]
     return {
@@ -184,6 +317,7 @@ def default_config() -> dict[str, Any]:
             "zcode_exe": "",
             "zcode_cli": "",
         },
+        "distill": default_distill_config(),
         "version": {
             "sha": "",
             "short": "",
@@ -323,6 +457,7 @@ def _normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     for sec in ("recognition", "workbench", "ai_helper", "version"):
         if isinstance(raw.get(sec), dict):
             base[sec].update(raw[sec])
+    base["distill"] = normalize_distill_config(raw.get("distill"))
 
     # 兼容额外遗留顶层自定义键（如有）
     if isinstance(raw.get("extra_env"), dict) and raw["extra_env"]:
@@ -380,7 +515,7 @@ def _apply_flat_patch_to_config(cfg: dict[str, Any], patch: dict[str, Any]) -> N
         if key in _FLAT_KEY_MAP:
             sec, field = _FLAT_KEY_MAP[key]
             cfg.setdefault(sec, {})[field] = val
-        elif key not in ("vlm", "recognition", "workbench", "ai_helper", "version", "schema_version", "extra_env"):
+        elif key not in ("vlm", "recognition", "workbench", "ai_helper", "distill", "version", "schema_version", "extra_env"):
             # 保留未列名的兼容自定义工作台键
             cfg.setdefault("workbench", {})[key] = val
 
@@ -504,6 +639,82 @@ def patch_flat_workbench_config(
         _apply_flat_patch_to_config(cfg, patch)
         save_app_config(cfg, base_root, batches_root=batches_root)
     return get_flat_workbench_config(base_root, batches_root=batches_root)
+
+
+def get_distill_config(
+    root: Path | str | None = None,
+    *,
+    batches_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """读取 config.json 中的 distill 全局蒸馏默认配置块。"""
+    base_root = resolve_config_root(root, batches_root)
+    cfg = load_app_config(base_root, batches_root=batches_root)
+    return copy.deepcopy(cfg.get("distill") or default_distill_config())
+
+
+def save_distill_config(
+    patch: dict[str, Any],
+    root: Path | str | None = None,
+    *,
+    batches_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """增量更新 config.json 中的 distill 全局蒸馏默认配置块并原子落盘。"""
+    base_root = resolve_config_root(root, batches_root)
+    with _IO_LOCK:
+        cfg = load_app_config(base_root, batches_root=batches_root)
+        cur = copy.deepcopy(cfg.get("distill") or default_distill_config())
+        if isinstance(patch, dict):
+            for k, v in patch.items():
+                if k == "ref_library" and isinstance(v, dict):
+                    lib = cur.setdefault("ref_library", {"m1": [], "m2": [], "m3": [], "m4": []})
+                    for st in ("m1", "m2", "m3", "m4"):
+                        if st in v and isinstance(v[st], list):
+                            lib[st] = v[st]
+                elif k == "presets" and isinstance(v, dict):
+                    ps = cur.setdefault("presets", {})
+                    ps.update(v)
+                else:
+                    cur[k] = v
+        cfg["distill"] = normalize_distill_config(cur)
+        saved = save_app_config(cfg, base_root, batches_root=batches_root)
+    return copy.deepcopy(saved.get("distill") or default_distill_config())
+
+
+def save_distill_preset(
+    name: str,
+    preset: dict[str, Any],
+    root: Path | str | None = None,
+    *,
+    batches_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """保存一个命名蒸馏模板到 config.json -> distill.presets。"""
+    pname = str(name or "").strip()[:48]
+    if not pname:
+        raise ValueError("模板名称不能为空")
+    norm_p = _normalize_distill_preset(preset)
+    if not norm_p["label"]:
+        norm_p["label"] = pname
+    return save_distill_config({"presets": {pname: norm_p}}, root=root, batches_root=batches_root)
+
+
+def delete_distill_preset(
+    name: str,
+    root: Path | str | None = None,
+    *,
+    batches_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """从 config.json -> distill.presets 删除指定蒸馏模板。"""
+    pname = str(name or "").strip()[:48]
+    base_root = resolve_config_root(root, batches_root)
+    with _IO_LOCK:
+        cfg = load_app_config(base_root, batches_root=batches_root)
+        cur = copy.deepcopy(cfg.get("distill") or default_distill_config())
+        presets = cur.get("presets") if isinstance(cur.get("presets"), dict) else {}
+        presets.pop(pname, None)
+        cur["presets"] = presets
+        cfg["distill"] = normalize_distill_config(cur)
+        saved = save_app_config(cfg, base_root, batches_root=batches_root)
+    return copy.deepcopy(saved.get("distill") or default_distill_config())
 
 
 def get_version_meta(root: Path | str | None = None) -> dict[str, Any]:
@@ -930,6 +1141,7 @@ def export_config_bundle(
         "workbench": flat_wb,
         "recognition": copy.deepcopy(cfg.get("recognition") or {}),
         "ai_helper": copy.deepcopy(cfg.get("ai_helper") or {}),
+        "distill": copy.deepcopy(cfg.get("distill") or default_distill_config()),
         "vlm": vlm_export,
     }
 
@@ -954,6 +1166,11 @@ def import_config_bundle(
         if isinstance(payload.get("ai_helper"), dict):
             cfg["ai_helper"].update(payload["ai_helper"])
             applied.append("AI 帮手配置")
+        if isinstance(payload.get("distill"), dict):
+            merged_distill = copy.deepcopy(cfg.get("distill") or default_distill_config())
+            merged_distill.update(payload["distill"])
+            cfg["distill"] = normalize_distill_config(merged_distill)
+            applied.append("API 蒸馏配置")
 
         # 2) 兼容扁平 workbench 字典
         wb_part = payload.get("workbench") if isinstance(payload.get("workbench"), dict) else {}

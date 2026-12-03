@@ -45,6 +45,21 @@
     "zcode_exe": "",
     "zcode_cli": ""
   },
+  "distill": {
+    "default_input_mode": "with_ref",
+    "use_grid": true,
+    "use_yolo_qno_anchor": true,
+    "default_scope": "defective_only",
+    "max_cost_cny": 5.0,
+    "ref_count": 1,
+    "ref_library": {
+      "m1": [],
+      "m2": [],
+      "m3": [],
+      "m4": []
+    },
+    "presets": {}
+  },
   "version": {
     "sha": "",
     "short": "",

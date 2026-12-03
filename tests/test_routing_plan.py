@@ -286,6 +286,119 @@ class TestRoutingPlanAndDistillation(unittest.TestCase):
             self.assertEqual(len(z2_m3), 1)
             self.assertEqual(z2_m3[0]["source"], "vlm_api")
 
+    def test_tree_probe_non_destructive_cache_reuse_and_selective_cls5_anchor(self):
+        from training import ref_examples, vlm_box_infer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batches = root / "batches"
+            rec_dir = _seed_batch(batches, "20261203_tree")
+            # 给每页的 z2 加入本地精准大题号 cls=6（tag=keep_local_qno），制造未配对大题号缺陷
+            res_path = rec_dir / "results.json"
+            res = json.loads(res_path.read_text(encoding="utf-8"))
+            for pg in res["pages"]:
+                pg["boxes"].append({"cls": 6, "box": [118, 865, 152, 900], "stage": "m3", "source": "yolo", "verified": False, "tag": "keep_local_qno"})
+                pg["boxes"].append({"cls": 6, "box": [118, 1080, 152, 1115], "stage": "m3", "source": "yolo", "verified": False, "tag": "keep_local_qno"})
+                (rec_dir / "pages" / f"{pg['id']}.json").write_text(json.dumps(pg, ensure_ascii=False), encoding="utf-8")
+            res_path.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+
+            # 保存 1 张 M3 自定义参考图验证 Few-Shot 多图通道
+            ref_im = Image.new("RGB", (600, 400), (250, 250, 250))
+            import io
+            buf = io.BytesIO()
+            ref_im.save(buf, format="JPEG")
+            saved_ref = ref_examples.save_custom_ref_image(
+                "m3", buf.getvalue(), label="物理参考图", boxes=[[5, 0.5, 0.3, 0.8, 0.4], [6, 0.12, 0.16, 0.06, 0.08]], root=root,
+            )
+            self.assertTrue(saved_ref["ok"])
+
+            state = wb_serve.WorkbenchState(root=root, batches_root=batches, port=0)
+            state.routing_get_plan(auto_cluster=True)
+
+            # 1) 配置横向状态树：仅 M3 勾选 5(大题框)，scope=selected(z2)，带参考图 + 大题号锚点
+            tr_res = state.routing_update_tree({
+                "cluster_id": "c1",
+                "action": "update",
+                "input_mode": "with_ref",
+                "use_grid": True,
+                "use_yolo_qno_anchor": True,
+                "ref_images": {"m3": [saved_ref["id"]]},
+                "tree": {
+                    "m3": {"engine": "vlm_api", "classes": [5], "scope": "selected", "slot_ids": ["z2"]},
+                },
+            })
+            self.assertTrue(tr_res["ok"])
+            self.assertIn("大题框", tr_res["plan"]["clusters"][0]["distill_summary"])
+
+            # 2) 单图探测 p000：验证收到 Few-Shot 参考图 + 注入本地大题号锚点，且绝不污染 results.json！
+            seen_prompts = []
+            seen_few_shots = []
+            call_count = [0]
+
+            def fake_tx(cfg, sp, up, raw, few_shot_examples=None):
+                call_count[0] += 1
+                seen_prompts.append(up)
+                seen_few_shots.append(len(few_shot_examples or []))
+                return {
+                    "ms": 25.0,
+                    "usage": {"prompt_tokens": 1100, "completion_tokens": 90},
+                    "content": json.dumps({
+                        "blocks": [
+                            {"q": "20", "box": [20, 80, 960, 480]},
+                            {"q": "21", "box": [20, 520, 960, 940]},
+                        ]
+                    }),
+                }
+
+            orig_results_txt = res_path.read_text(encoding="utf-8")
+            pr = state.routing_probe({"cluster_id": "c1", "page_id": "p000"}, transport=fake_tx)
+            self.assertTrue(pr["ok"], pr)
+            self.assertEqual(call_count[0], 1)
+            self.assertEqual(seen_few_shots[0], 1)
+            self.assertIn("本地高置信大题号锚点", seen_prompts[0])
+            # 单图探测绝不覆盖 results.json！
+            self.assertEqual(res_path.read_text(encoding="utf-8"), orig_results_txt)
+            # 探测后 p000 的 M3 配对从 1 提升到 2！
+            self.assertEqual(pr["probe"]["after_health"]["fill_slot_health"]["z2"]["paired"], 2)
+
+            # 3) 批量应用到版面（3 页）：p000 命中探测缓存零重复扣费，仅实际调用 p001 / p002 共 2 次！
+            ex = state.routing_execute({"cluster_id": "c1", "scope": "cluster", "concurrency": 1}, transport=fake_tx, sync=True)
+            self.assertTrue(ex["ok"], ex)
+            self.assertEqual(ex["execution"]["reused_probe_pages"], 1)
+            self.assertEqual(call_count[0], 3)  # 1 (probe) + 2 (p001, p002) = 3，绝不重复扣 p000！
+
+            # 4) 验证细粒度原位替换：仅 cls=5 被替换为 vlm_api，原有本地精准 cls=6 (keep_local_qno) 100% 完好保留！
+            updated = json.loads(res_path.read_text(encoding="utf-8"))
+            p0_boxes = updated["pages"][0]["boxes"]
+            kept_qnos = [b for b in p0_boxes if b.get("tag") == "keep_local_qno"]
+            self.assertEqual(len(kept_qnos), 2)
+            self.assertTrue(all(b["source"] == "yolo" for b in kept_qnos))
+            z2_api_bigs = [b for b in p0_boxes if b["cls"] == 5 and b.get("source") == "vlm_api" and b["box"][1] >= 800]
+            self.assertEqual(len(z2_api_bigs), 2)
+
+            # 5) 验证 M1 / M2 细粒度 VLM 原语与 Few-Shot 消息组装
+            im_test = Image.new("RGB", (800, 600), (255, 255, 255))
+            r_m1 = vlm_box_infer.infer_m1_vlm_on_image(
+                im_test, target_classes=[4],
+                transport=lambda c, s, u, r: {"ms": 5, "usage": {}, "content": json.dumps({"identity": [[10, 10, 100, 100]], "fill_zone": [[100, 200, 900, 900]]})},
+            )
+            self.assertEqual([b["cls"] for b in r_m1["pixel_boxes"]], [4])
+            r_m2 = vlm_box_infer.infer_m2_vlm_on_image(
+                im_test, target_classes=[3],
+                transport=lambda c, s, u, r: {"ms": 5, "usage": {}, "content": json.dumps({"q_num": [[10, 20, 80, 90]], "option": [[100, 20, 450, 90]]})},
+            )
+            self.assertEqual([b["cls"] for b in r_m2["pixel_boxes"]], [3])
+            msgs = vlm_box_infer.build_vlm_messages("sys", "usr", b"img", few_shot_examples=[{"image_bytes": b"ref", "assistant_json": "{}"}])
+            self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "user"])
+
+            # 6) 存为全局默认写回隔离根目录 config.json
+            sd = state.routing_update_tree({"cluster_id": "c1", "action": "save_default", "max_cost_cny": 6.5})
+            self.assertTrue(sd["ok"])
+            self.assertTrue((root / "config.json").is_file())
+            disk_cfg = json.loads((root / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(disk_cfg["distill"]["default_input_mode"], "with_ref")
+            self.assertAlmostEqual(disk_cfg["distill"]["max_cost_cny"], 6.5)
+
 
 if __name__ == "__main__":
     unittest.main()

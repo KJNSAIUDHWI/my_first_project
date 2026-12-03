@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""工作台 Step 3 分层路由与蒸馏（GET/POST /api/routing/*）HTTP 路由模块。"""
+"""工作台 Step 3 状态树路由、参考图、单图探测与蒸馏（GET/POST /api/routing/*）HTTP 路由模块。"""
 from __future__ import annotations
 
 import urllib.parse
@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from apps.workbench import core
+from training import ref_examples
 
 
 def handle_get_routing(self, state, path: str, parsed) -> bool:
@@ -20,6 +21,40 @@ def handle_get_routing(self, state, path: str, parsed) -> bool:
         auto_c = str((qs.get("auto_cluster") or ["1"])[0] or "1") not in ("0", "false", "no")
         res = state.routing_get_plan(batch_id=bid, auto_cluster=auto_c)
         self._send_json(200 if res.get("ok") else 400, res)
+        return True
+
+    if path == "/api/routing/refs":
+        if not self._require_host():
+            return True
+        qs = urllib.parse.parse_qs(parsed.query)
+        stage = str((qs.get("stage") or [""])[0] or "").strip().lower() or None
+        try:
+            res = state.routing_list_refs(stage=stage)
+            self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/routing/ref-thumb":
+        if not self._require_host():
+            return True
+        qs = urllib.parse.parse_qs(parsed.query)
+        stage = str((qs.get("stage") or [""])[0] or "").strip().lower()
+        rid = str((qs.get("id") or ["auto"])[0] or "auto").strip()
+        max_w = max(160, min(960, int((qs.get("w") or ["380"])[0] or 380)))
+        try:
+            raw = ref_examples.render_ref_thumbnail(stage, rid, max_w=max_w, root=state.root)
+            if not raw:
+                self._send_json(404, {"ok": False, "error": "参考图不存在"})
+                return True
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "private, max-age=120")
+            self.end_headers()
+            self.wfile.write(raw)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
         return True
 
     if path == "/api/routing/page-image":
@@ -98,6 +133,30 @@ def handle_post_routing(self, state, path: str, body: dict) -> bool:
         try:
             res = state.routing_select_slot(body, source=src)
             self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/routing/tree":
+        try:
+            res = state.routing_update_tree(body, source=src)
+            self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/routing/refs":
+        try:
+            res = state.routing_save_ref(body, source=src)
+            self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/routing/probe":
+        try:
+            res = state.routing_probe(body, source=src)
+            self._send_json(200 if res.get("ok") else 400, res)
         except Exception as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
         return True

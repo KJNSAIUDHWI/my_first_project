@@ -101,6 +101,50 @@ def cmd_routing(args, t0: float) -> int:
         ok, code, res = _hub_request(hub, "POST", "/api/routing/select", payload=payload, timeout=timeout)
         return _out(args, "routing.select", bool(ok and code == 200 and res.get("ok")), res, t0)
 
+    if act == "tree":
+        if not alive:
+            return _out(args, "routing.tree", False, {"error": "更新蒸馏状态树需要 8888 工作台运行中以同步映射到 GUI"}, t0)
+        payload = {
+            "batch_id": batch_id,
+            "cluster_id": getattr(args, "cluster", "") or "",
+            "action": getattr(args, "tree_action", "update") or "update",
+            "source": "cli",
+        }
+        imode = getattr(args, "input_mode", "") or ""
+        if imode:
+            payload["input_mode"] = imode
+        st = getattr(args, "stage", "") or ""
+        if st:
+            node = {}
+            eng = getattr(args, "engine", "") or ""
+            if eng:
+                node["engine"] = eng
+            cls_raw = getattr(args, "classes", "") or ""
+            if cls_raw:
+                node["classes"] = [int(x.strip()) for x in cls_raw.split(",") if x.strip().isdigit()]
+            sc = getattr(args, "scope", "") or ""
+            if sc:
+                node["scope"] = sc
+            sl = getattr(args, "slot", "") or ""
+            if sl:
+                node["slot_ids"] = [x.strip() for x in sl.split(",") if x.strip()]
+            payload["tree"] = {st: node}
+        ok, code, res = _hub_request(hub, "POST", "/api/routing/tree", payload=payload, timeout=timeout)
+        return _out(args, "routing.tree", bool(ok and code == 200 and res.get("ok")), res, t0)
+
+    if act == "probe":
+        if not alive:
+            return _out(args, "routing.probe", False, {"error": "单图探测需要 8888 工作台运行中"}, t0)
+        payload = {
+            "batch_id": batch_id,
+            "cluster_id": getattr(args, "cluster", "") or "",
+            "page_id": getattr(args, "page", "") or "",
+            "vlm_profile": getattr(args, "vlm_profile", None),
+            "source": "cli",
+        }
+        ok, code, res = _hub_request(hub, "POST", "/api/routing/probe", payload=payload, timeout=max(timeout, 90.0))
+        return _out(args, "routing.probe", bool(ok and code == 200 and res.get("ok")), res, t0)
+
     if act == "auto-plan":
         if not alive:
             return _out(args, "routing.auto-plan", False, {"error": "AI 自动选区需要 8888 工作台运行中以实时高亮映射到 GUI"}, t0)

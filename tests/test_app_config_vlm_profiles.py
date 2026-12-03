@@ -312,6 +312,56 @@ class TestAppConfigAndMultiVlm(unittest.TestCase):
         self.assertIn("/api/vlm/profile/delete", js)
         self.assertIn("syncVlmSwitchers", js)
 
+    def test_distill_config_defaults_presets_and_no_base64_guard(self):
+        iso = self.work / "distill_cfg_repo"
+        iso.mkdir(parents=True)
+
+        # 默认配置须为带参考图 + 仅异常区 + 开启网格与大题号锚点
+        d0 = app_config.get_distill_config(root=iso)
+        self.assertEqual(d0["default_input_mode"], "with_ref")
+        self.assertTrue(d0["use_grid"])
+        self.assertTrue(d0["use_yolo_qno_anchor"])
+        self.assertEqual(d0["default_scope"], "defective_only")
+
+        # 尝试塞入 data:image base64 到 ref_library 时必须被自动拦截过滤
+        saved = app_config.save_distill_config({
+            "default_input_mode": "prompt_only",
+            "max_cost_cny": 8.5,
+            "ref_library": {
+                "m3": [
+                    {"id": "custom:demo_1", "rel_path": "_distill_refs/m3/demo_1.jpg", "label": "物理示例"},
+                    "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==",
+                ]
+            },
+        }, root=iso)
+        self.assertEqual(saved["default_input_mode"], "prompt_only")
+        self.assertAlmostEqual(saved["max_cost_cny"], 8.5)
+        self.assertEqual(len(saved["ref_library"]["m3"]), 1)
+        self.assertEqual(saved["ref_library"]["m3"][0]["id"], "custom:demo_1")
+
+        # 模板保存、导出/导入与删除
+        app_config.save_distill_preset("物理补大题框", {
+            "input_mode": "with_ref",
+            "use_grid": True,
+            "tree": {"m3": {"engine": "vlm_api", "classes": [5], "scope": "defective_only"}},
+        }, root=iso)
+        d1 = app_config.get_distill_config(root=iso)
+        self.assertIn("物理补大题框", d1["presets"])
+        self.assertEqual(d1["presets"]["物理补大题框"]["tree"]["m3"]["classes"], [5])
+
+        bundle = app_config.export_config_bundle(root=iso)
+        self.assertIn("distill", bundle)
+        iso2 = self.work / "distill_cfg_import"
+        iso2.mkdir(parents=True)
+        imp = app_config.import_config_bundle(bundle, root=iso2)
+        self.assertTrue(imp["ok"])
+        d2 = app_config.get_distill_config(root=iso2)
+        self.assertEqual(d2["default_input_mode"], "prompt_only")
+        self.assertIn("物理补大题框", d2["presets"])
+
+        app_config.delete_distill_preset("物理补大题框", root=iso)
+        self.assertNotIn("物理补大题框", app_config.get_distill_config(root=iso)["presets"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,22 +1,30 @@
 # -*- coding: utf-8 -*-
-"""试卷批次前置过滤、自动版面聚类（两级特征）、Medoid 代表选页与跨页匈牙利槽位映射。
+"""试卷批次前置过滤、自动版面分组、1:1 配对体检引擎与 Schema v2 蒸馏路由计划。
 
 职责：
 1. 识别并隔离异常页（`outlier:error`）与空白/无答题区背面（`outlier:empty`）。
 2. 基于离散版面拓扑（M1 区域数量）+ 归一化几何分布 + 16×16 视觉结构缩略图余弦相似度，
-   自动将同批试卷聚成若干版面簇（无需用户手动输入 K），为每个簇选出 Medoid 代表页。
-3. 将代表页上选中的 M1 非选答题区槽位（`z1`, `z2`, ...）通过匈牙利最优指派精确映射到簇内所有页，
-   确保即使多栏坐标抖动或 YOLO 输出顺序颠倒，也绝不把 `a` 区和 `b` 区张冠李戴。
-4. 构建并持久化 `recognized/routing_plan.json`（默认全部走免费本地 YOLO，0 API 调用）。
+   自动将同批试卷分组为「版面 1 / 版面 2 …」，为每个版面选出 Medoid 代表页。
+3. 将代表页上的选择区（`c_z1`, `c_z2`, …）与非选区（`z1`, `z2`, …）通过匈牙利最优指派精确映射到同版面所有页。
+4. 零成本本地 1:1 配对体检：
+   - M3 非选区：`大题号(6)` ↔ `大题框(5)` 精确 1:1 配对（复用 recognizer_core.pair_fill 几何规则），定位孤儿大题号与孤儿大题框；
+   - M2 选择区：`题号(2)` ↔ `选项/涂黑(3)` 精确 1:1 配对（复用 engine/choice_matcher.py），定位孤儿题号与孤儿选项；
+   - M1 版面与 M4 细框覆盖率统计，以及同版面少数页配对题数偏离众数的次要弱提示。
+5. 构建并持久化 Schema v2 `recognized/routing_plan.json`（默认全部走免费本地 YOLO，0 API 调用，向后兼容 v1）。
 """
 from __future__ import annotations
 
+from collections import Counter
+import copy
+import hashlib
 import json
 import math
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 from PIL import Image, ImageFilter
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -24,6 +32,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from engine.api_pricing import lookup_model_price  # noqa: E402
+from engine.app_config import get_distill_config  # noqa: E402
+from engine.choice_matcher import match_nums_to_options  # noqa: E402
 from engine.paths import ROOT  # noqa: E402
 from engine.vlm_client import load_vlm_config, save_json  # noqa: E402
 
@@ -32,8 +42,21 @@ try:
 except Exception:  # pragma: no cover
     _scipy_lsa = None
 
-DEFAULT_M3_TOKENS = (1100, 140)  # (prompt_tokens, completion_tokens) per M3 zone call
-DEFAULT_M4_TOKENS = (750, 110)   # per M4 question call
+ROUTING_SCHEMA_VERSION = 2
+
+STAGE_CLASSES: dict[str, tuple[int, ...]] = {
+    "m1": (0, 1, 4),
+    "m2": (2, 3),
+    "m3": (5, 6),
+    "m4": (7, 9),
+}
+
+DEFAULT_M1_TOKENS = (1400, 180)   # per full-page M1 call
+DEFAULT_M2_TOKENS = (1000, 220)   # per M2 choice-zone call
+DEFAULT_M3_TOKENS = (1100, 160)   # per M3 fill-zone call
+DEFAULT_M4_TOKENS = (750, 110)    # per M4 question-block call
+DEFAULT_REF_TOKENS_PER_IMG = 950  # Few-Shot reference image + JSON tokens per image
+PREFIX_CACHE_RATE = 0.20          # Prefix Cache discount on repeated calls in same layout
 FP_SIZE = 16
 
 
@@ -44,7 +67,6 @@ def compute_structure_fingerprint(im: Image.Image) -> list[float]:
     edges = gray.filter(ImageFilter.FIND_EDGES).resize((FP_SIZE, FP_SIZE), Image.Resampling.BILINEAR)
     g_vals = [float(v) / 255.0 for v in small.tobytes()]
     e_vals = [float(v) / 255.0 for v in edges.tobytes()]
-    # 混合 0.65 灰度结构 + 0.35 边缘结构，零均值单位化
     vec = [0.65 * (1.0 - g) + 0.35 * e for g, e in zip(g_vals, e_vals)]
     mean = sum(vec) / max(1, len(vec))
     centered = [v - mean for v in vec]
@@ -93,8 +115,17 @@ def _box_center_dist(a: list[float], b: list[float]) -> float:
     return math.hypot(acx - bcx, acy - bcy)
 
 
+def _center_in_zone(box: list[float], zone_box: list[float], pad: float = 6.0) -> bool:
+    cx = (float(box[0]) + float(box[2])) * 0.5
+    cy = (float(box[1]) + float(box[3])) * 0.5
+    return (
+        float(zone_box[0]) - pad <= cx <= float(zone_box[2]) + pad
+        and float(zone_box[1]) - pad <= cy <= float(zone_box[3]) + pad
+    )
+
+
 def _is_two_column_zones(norm_boxes: list[list[float]], aspect: float = 0.0) -> bool:
-    """判断页面非选答题区是否呈左右双栏排布（如横版 A3/8K 双栏试卷，阅读顺序应先左栏后右栏）。"""
+    """判断页面答题区是否呈左右双栏排布（先左栏从上到下，再右栏从上到下）。"""
     if len(norm_boxes) < 2:
         return False
     left_n = sum(1 for b in norm_boxes if b[2] <= 0.56 and (b[2] - b[0]) < 0.55)
@@ -108,7 +139,6 @@ def _is_two_column_zones(norm_boxes: list[list[float]], aspect: float = 0.0) -> 
 
 
 def _zone_sort_key(nbox: list[float], *, two_column: bool = False) -> tuple[int, float, float]:
-    # 左右双栏版面按阅读顺序：先左栏从上到下，再右栏从上到下；常规单栏按 y 从上到下、同行从左到右
     if two_column:
         cx = (nbox[0] + nbox[2]) * 0.5
         col = 0 if cx < 0.50 else 1
@@ -116,8 +146,263 @@ def _zone_sort_key(nbox: list[float], *, two_column: bool = False) -> tuple[int,
     return (0, round(nbox[1] / 0.06) * 0.06, nbox[0])
 
 
+# ---------------------------------------------------------------------------
+# 零成本 1:1 配对体检引擎（纯几何，不加载 PyTorch / PaddleOCR / OpenCV）
+# ---------------------------------------------------------------------------
+
+def pair_m3_boxes(boxes: list[dict]) -> dict[str, Any]:
+    """对非选区内的 M3 框执行大题号(6) ↔ 大题框(5) 1:1 几何配对（与 recognizer_core.pair_fill 同源）。"""
+    big = [(i, [float(v) for v in b["box"]]) for i, b in enumerate(boxes) if int(b.get("cls", -1)) == 5 and len(b.get("box") or []) == 4]
+    nums = [(i, [float(v) for v in b["box"]]) for i, b in enumerate(boxes) if int(b.get("cls", -1)) == 6 and len(b.get("box") or []) == 4]
+    paired_pairs: list[tuple[int, int]] = []
+
+    if big and nums:
+        cost = np.full((len(big), len(nums) + len(big)), 1e6, dtype=np.float64)
+        cost[:, len(nums):] = 100.0
+        for i, (_, a) in enumerate(big):
+            for j, (_, b) in enumerate(nums):
+                nw, nh = b[2] - b[0], b[3] - b[1]
+                cx, cy = (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5
+                inter = max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+                if nw * nh <= 0 or inter / (nw * nh) < 0.5:
+                    continue
+                if a[0] - nw * 0.5 <= cx <= a[2] + nw * 0.5 and a[1] - nh * 0.5 <= cy <= a[3] + nh * 0.5:
+                    cost[i, j] = abs(cx - a[0]) / nw + abs(cy - a[1]) / nh
+        if _scipy_lsa is not None:
+            rows, cols = _scipy_lsa(cost)
+            for i, j in zip(rows, cols):
+                if j < len(nums) and cost[i, j] < 100.0:
+                    paired_pairs.append((big[int(i)][0], nums[int(j)][0]))
+        else:
+            for r, c in _solve_assignment(cost.tolist()):
+                if c < len(nums) and cost[r, c] < 100.0:
+                    paired_pairs.append((big[r][0], nums[c][0]))
+
+    paired_big_idx = {bi for bi, _ in paired_pairs}
+    paired_num_idx = {ni for _, ni in paired_pairs}
+    unmatched_big_boxes = [box for idx, box in big if idx not in paired_big_idx]
+    unmatched_num_boxes = [box for idx, box in nums if idx not in paired_num_idx]
+    return {
+        "big_cnt": len(big),
+        "num_cnt": len(nums),
+        "paired": len(paired_pairs),
+        "unmatched_num": len(unmatched_num_boxes),
+        "unmatched_big": len(unmatched_big_boxes),
+        "unmatched_num_boxes": unmatched_num_boxes,
+        "unmatched_big_boxes": unmatched_big_boxes,
+        "paired_pairs": paired_pairs,
+    }
+
+
+def pair_m2_boxes(boxes: list[dict]) -> dict[str, Any]:
+    """对选择区内的 M2 框执行题号(2) ↔ 选项/涂黑(3) 1:1 几何配对（复用 choice_matcher）。"""
+    nums = [(i, [float(v) for v in b["box"]]) for i, b in enumerate(boxes) if int(b.get("cls", -1)) == 2 and len(b.get("box") or []) == 4]
+    opts = [(i, [float(v) for v in b["box"]]) for i, b in enumerate(boxes) if int(b.get("cls", -1)) == 3 and len(b.get("box") or []) == 4]
+    paired_pairs: list[tuple[int, int]] = []
+
+    if nums and opts:
+        nums_px = [((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, b[2] - b[0], b[3] - b[1]) for _, b in nums]
+        opts_px = [((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, b[2] - b[0], b[3] - b[1]) for _, b in opts]
+        for ni, oi, _ in match_nums_to_options(nums_px, opts_px):
+            paired_pairs.append((nums[ni][0], opts[oi][0]))
+
+    paired_num_idx = {ni for ni, _ in paired_pairs}
+    paired_opt_idx = {oi for _, oi in paired_pairs}
+    unmatched_num_boxes = [box for idx, box in nums if idx not in paired_num_idx]
+    unmatched_opt_boxes = [box for idx, box in opts if idx not in paired_opt_idx]
+    return {
+        "num_cnt": len(nums),
+        "opt_cnt": len(opts),
+        "paired": len(paired_pairs),
+        "unmatched_num": len(unmatched_num_boxes),
+        "unmatched_opt": len(unmatched_opt_boxes),
+        "unmatched_num_boxes": unmatched_num_boxes,
+        "unmatched_opt_boxes": unmatched_opt_boxes,
+        "paired_pairs": paired_pairs,
+    }
+
+
+def _format_m3_zone_reason(num_cnt: int, big_cnt: int, paired: int, unm_num: int, unm_big: int) -> str:
+    if num_cnt == 0 and big_cnt == 0:
+        return "0 检出（无大题号与大题框）"
+    parts = []
+    if unm_num > 0:
+        parts.append(f"{unm_num} 大题号未配大题框")
+    if unm_big > 0:
+        parts.append(f"{unm_big} 大题框无对应大题号")
+    if parts:
+        denom = max(num_cnt, big_cnt, paired)
+        return f"配对 {paired}/{denom} · " + "，".join(parts)
+    return f"配对完整 {paired}/{paired}"
+
+
+def _format_m2_zone_reason(num_cnt: int, opt_cnt: int, paired: int, unm_num: int, unm_opt: int) -> str:
+    if num_cnt == 0 and opt_cnt == 0:
+        return "0 检出（无题号与选项）"
+    parts = []
+    if unm_num > 0:
+        parts.append(f"{unm_num} 题号未配选项")
+    if unm_opt > 0:
+        parts.append(f"{unm_opt} 选项未配题号")
+    if parts:
+        denom = max(num_cnt, opt_cnt, paired)
+        return f"配对 {paired}/{denom} · " + "，".join(parts)
+    return f"配对完整 {paired}/{paired}"
+
+
+def evaluate_page_health(
+    page: dict,
+    choice_slots: list[dict] | None = None,
+    fill_slots: list[dict] | None = None,
+) -> dict[str, Any]:
+    """对单页计算 M1/M2/M3/M4 1:1 配对健康体检及孤儿框坐标列表（零成本）。"""
+    pw = float(page.get("width") or 0)
+    ph = float(page.get("height") or 0)
+    err = str(page.get("error") or "").strip()
+    boxes = [b for b in (page.get("boxes") or []) if isinstance(b, dict) and len(b.get("box") or []) == 4]
+
+    p_choices = [b for b in boxes if int(b.get("cls", -1)) == 1]
+    p_fills = [b for b in boxes if int(b.get("cls", -1)) == 4]
+    p_m2 = [b for b in boxes if int(b.get("cls", -1)) in (2, 3)]
+    p_m3 = [b for b in boxes if int(b.get("cls", -1)) in (5, 6)]
+    p_m4 = [b for b in boxes if int(b.get("cls", -1)) in (7, 9)]
+
+    m1_defect = bool(err or pw < 100 or ph < 100 or (len(p_choices) == 0 and len(p_fills) == 0))
+    m1_reason = err or ("未检出任何选择区或非选区" if m1_defect else f"选择区×{len(p_choices)} · 非选区×{len(p_fills)}")
+
+    orphan_boxes: list[dict[str, Any]] = []
+
+    # 1) M2 选择区配对
+    choice_slot_health: dict[str, dict[str, Any]] = {}
+    eff_c_slots = choice_slots
+    if eff_c_slots is None and p_choices and pw > 0 and ph > 0:
+        eff_c_slots = [
+            {"slot_id": f"c_z{i}", "display_name": f"选择区 {i}", "norm_box": _norm_box(b["box"], pw, ph)}
+            for i, b in enumerate(p_choices, 1)
+        ]
+    c_mapping = match_page_slots(p_choices, pw, ph, eff_c_slots or []) if (eff_c_slots and pw > 0 and ph > 0) else {}
+    m2_num_tot = m2_opt_tot = m2_paired_tot = m2_unm_num = m2_unm_opt = 0
+    m2_def_slots: list[str] = []
+    for slot in (eff_c_slots or []):
+        sid = slot["slot_id"]
+        zbox = c_mapping.get(sid)
+        if not zbox:
+            continue
+        zb = [float(v) for v in zbox["box"]]
+        local_m2 = [b for b in p_m2 if _center_in_zone(b["box"], zb, pad=6.0)]
+        pr = pair_m2_boxes(local_m2)
+        is_def = bool(pr["unmatched_num"] > 0 or pr["unmatched_opt"] > 0 or (pr["num_cnt"] == 0 and pr["opt_cnt"] == 0))
+        reason = _format_m2_zone_reason(pr["num_cnt"], pr["opt_cnt"], pr["paired"], pr["unmatched_num"], pr["unmatched_opt"])
+        choice_slot_health[sid] = {
+            "status": "defect" if is_def else "ok",
+            "num_cnt": pr["num_cnt"],
+            "opt_cnt": pr["opt_cnt"],
+            "paired": pr["paired"],
+            "unmatched_num": pr["unmatched_num"],
+            "unmatched_opt": pr["unmatched_opt"],
+            "reason": reason,
+        }
+        m2_num_tot += pr["num_cnt"]
+        m2_opt_tot += pr["opt_cnt"]
+        m2_paired_tot += pr["paired"]
+        m2_unm_num += pr["unmatched_num"]
+        m2_unm_opt += pr["unmatched_opt"]
+        if is_def:
+            m2_def_slots.append(sid)
+        for bx in pr["unmatched_num_boxes"]:
+            orphan_boxes.append({"cls": 2, "stage": "m2", "slot_id": sid, "box": bx, "kind": "unmatched_num", "reason": "未配对题号"})
+        for bx in pr["unmatched_opt_boxes"]:
+            orphan_boxes.append({"cls": 3, "stage": "m2", "slot_id": sid, "box": bx, "kind": "unmatched_opt", "reason": "未配对选项"})
+
+    # 2) M3 非选区配对
+    fill_slot_health: dict[str, dict[str, Any]] = {}
+    eff_f_slots = fill_slots
+    if eff_f_slots is None and p_fills and pw > 0 and ph > 0:
+        eff_f_slots = [
+            {"slot_id": f"z{i}", "display_name": f"非选区 {i}", "norm_box": _norm_box(b["box"], pw, ph)}
+            for i, b in enumerate(p_fills, 1)
+        ]
+    f_mapping = match_page_slots(p_fills, pw, ph, eff_f_slots or []) if (eff_f_slots and pw > 0 and ph > 0) else {}
+    m3_num_tot = m3_big_tot = m3_paired_tot = m3_unm_num = m3_unm_big = 0
+    m3_def_slots: list[str] = []
+    for slot in (eff_f_slots or []):
+        sid = slot["slot_id"]
+        zbox = f_mapping.get(sid)
+        if not zbox:
+            continue
+        zb = [float(v) for v in zbox["box"]]
+        local_m3 = [b for b in p_m3 if _center_in_zone(b["box"], zb, pad=8.0)]
+        pr = pair_m3_boxes(local_m3)
+        is_def = bool(pr["unmatched_num"] > 0 or pr["unmatched_big"] > 0 or (pr["num_cnt"] == 0 and pr["big_cnt"] == 0))
+        reason = _format_m3_zone_reason(pr["num_cnt"], pr["big_cnt"], pr["paired"], pr["unmatched_num"], pr["unmatched_big"])
+        fill_slot_health[sid] = {
+            "status": "defect" if is_def else "ok",
+            "num_cnt": pr["num_cnt"],
+            "big_cnt": pr["big_cnt"],
+            "paired": pr["paired"],
+            "unmatched_num": pr["unmatched_num"],
+            "unmatched_big": pr["unmatched_big"],
+            "reason": reason,
+        }
+        m3_num_tot += pr["num_cnt"]
+        m3_big_tot += pr["big_cnt"]
+        m3_paired_tot += pr["paired"]
+        m3_unm_num += pr["unmatched_num"]
+        m3_unm_big += pr["unmatched_big"]
+        if is_def:
+            m3_def_slots.append(sid)
+        for bx in pr["unmatched_num_boxes"]:
+            orphan_boxes.append({"cls": 6, "stage": "m3", "slot_id": sid, "box": bx, "kind": "unmatched_num", "reason": "未配对大题号"})
+        for bx in pr["unmatched_big_boxes"]:
+            orphan_boxes.append({"cls": 5, "stage": "m3", "slot_id": sid, "box": bx, "kind": "unmatched_big", "reason": "未配对大题框"})
+
+    # 3) M4 覆盖统计（信息项，不误判 M3 健康）
+    big_boxes = [b for b in p_m3 if int(b.get("cls", -1)) == 5]
+    m4_covered = 0
+    for bb in big_boxes:
+        if any(_center_in_zone(m4b["box"], bb["box"], pad=4.0) for m4b in p_m4):
+            m4_covered += 1
+
+    overall = "defect" if (m1_defect or m2_def_slots or m3_def_slots) else "ok"
+    return {
+        "status": overall,
+        "m1": {"status": "defect" if m1_defect else "ok", "choice_zones": len(p_choices), "fill_zones": len(p_fills), "reason": m1_reason},
+        "m2": {
+            "status": "defect" if m2_def_slots else "ok",
+            "num_total": m2_num_tot,
+            "opt_total": m2_opt_tot,
+            "paired": m2_paired_tot,
+            "unmatched_num": m2_unm_num,
+            "unmatched_opt": m2_unm_opt,
+            "defective_slots": m2_def_slots,
+        },
+        "m3": {
+            "status": "defect" if m3_def_slots else "ok",
+            "num_total": m3_num_tot,
+            "big_total": m3_big_tot,
+            "paired": m3_paired_tot,
+            "unmatched_num": m3_unm_num,
+            "unmatched_big": m3_unm_big,
+            "defective_slots": m3_def_slots,
+        },
+        "m4": {
+            "status": "ok" if p_m4 else "empty",
+            "box_count": len(p_m4),
+            "covered_big": m4_covered,
+            "total_big": len(big_boxes),
+        },
+        "choice_slot_health": choice_slot_health,
+        "fill_slot_health": fill_slot_health,
+        "orphan_boxes": orphan_boxes,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 特征提取、版面分组与匈牙利槽位映射
+# ---------------------------------------------------------------------------
+
 def build_prefilter_entry(page: dict, img_path: Path | None = None, compute_fp: bool = True) -> dict:
-    """从单页识别结果提取前置过滤与版面聚类所需紧凑特征。"""
+    """从单页识别结果提取前置过滤与版面分组所需紧凑特征。"""
     pid = str(page.get("id") or "")
     name = str(page.get("name") or pid)
     w = int(page.get("width") or 0)
@@ -190,7 +475,6 @@ def _page_distance(a: dict, b: dict) -> float:
 
     fpa, fpb = a.get("fingerprint") or [], b.get("fingerprint") or []
     vis_dist = (1.0 - _cosine_similarity(fpa, fpb)) * 0.5 if (fpa and fpb) else 0.0
-    # 几何位置主导（0.65），视觉纹理辅助（0.25），宽高比兜底（0.10）
     return 0.65 * geom_diff + 0.25 * vis_dist + 0.10 * min(1.0, aspect_diff)
 
 
@@ -203,7 +487,6 @@ def _solve_assignment(cost_matrix: list[list[float]]) -> list[tuple[int, int]]:
     if _scipy_lsa is not None:
         r_ind, c_ind = _scipy_lsa(cost_matrix)
         return [(int(r), int(c)) for r, c in zip(r_ind, c_ind)]
-    # 纯 Python 回溯最优指派（每页 M1 非选区通常 <= 6 个，微秒完成）
     best_cost = [float("inf")]
     best_pairs: list[tuple[int, int]] = []
     n_match = min(rows, cols)
@@ -216,7 +499,6 @@ def _solve_assignment(cost_matrix: list[list[float]]) -> list[tuple[int, int]]:
             return
         if r >= rows or cur_cost >= best_cost[0]:
             return
-        # 若行数多于列数，允许跳过当前行
         if rows - r > n_match - len(cur_pairs):
             _dfs(r + 1, used_c, cur_cost, cur_pairs)
         for c in range(cols):
@@ -233,15 +515,15 @@ def _solve_assignment(cost_matrix: list[list[float]]) -> list[tuple[int, int]]:
 
 
 def match_page_slots(
-    page_m1_fill_boxes: list[dict],
+    page_m1_zone_boxes: list[dict],
     page_w: float,
     page_h: float,
     cluster_slots: list[dict],
 ) -> dict[str, dict]:
-    """用匈牙利算法把一页的 M1 非选答题区框 (cls=4) 精确对齐到簇槽位 `slot_id`。"""
-    if not page_m1_fill_boxes or not cluster_slots or page_w <= 0 or page_h <= 0:
+    """用匈牙利算法把一页的 M1 区域框（cls=4 非选区或 cls=1 选择区）精确对齐到版面槽位 `slot_id`。"""
+    if not page_m1_zone_boxes or not cluster_slots or page_w <= 0 or page_h <= 0:
         return {}
-    page_norms = [_norm_box(b["box"], page_w, page_h) for b in page_m1_fill_boxes]
+    page_norms = [_norm_box(b["box"], page_w, page_h) for b in page_m1_zone_boxes]
     slot_norms = [s["norm_box"] for s in cluster_slots]
 
     cost_matrix: list[list[float]] = []
@@ -260,7 +542,7 @@ def match_page_slots(
         iou = _box_iou(sn, pn)
         cd = _box_center_dist(sn, pn)
         if iou >= 0.35 or cd <= 0.16:
-            matched[cluster_slots[s_idx]["slot_id"]] = page_m1_fill_boxes[p_idx]
+            matched[cluster_slots[s_idx]["slot_id"]] = page_m1_zone_boxes[p_idx]
     return matched
 
 
@@ -280,8 +562,52 @@ def _select_medoid(entries: list[dict]) -> dict:
     return best
 
 
+def _build_choice_slots(entries: list[dict], medoid: dict, pages_by_id: dict[str, dict]) -> list[dict]:
+    """基于代表页建立版面内有序选择区槽位（cls=1，展示名「选择区 1/2…」）。"""
+    med_choices = [z for z in medoid.get("m1_zones") or [] if z["cls"] == 1]
+    two_col = _is_two_column_zones([z["norm_box"] for z in med_choices], float(medoid.get("aspect") or 0.0))
+    med_choices.sort(key=lambda z: _zone_sort_key(z["norm_box"], two_column=two_col))
+    slots: list[dict] = []
+    for idx, z in enumerate(med_choices, 1):
+        slots.append({
+            "slot_id": f"c_z{idx}",
+            "cls": 1,
+            "display_name": f"选择区 {idx}",
+            "label": f"选择区 {idx}",
+            "norm_box": list(z["norm_box"]),
+            "medoid_box": list(z["box"]),
+            "matched_pages": 0,
+            "health": {},
+        })
+    if not slots:
+        return slots
+
+    match_cnt = {s["slot_id"]: 0 for s in slots}
+    norm_sums = {s["slot_id"]: [0.0, 0.0, 0.0, 0.0] for s in slots}
+    for ent in entries:
+        pg = pages_by_id.get(ent["page_id"])
+        if not pg:
+            continue
+        pw, ph = float(pg.get("width") or 1), float(pg.get("height") or 1)
+        p_choices = [b for b in (pg.get("boxes") or []) if int(b.get("cls", -1)) == 1 and len(b.get("box") or []) == 4]
+        mapping = match_page_slots(p_choices, pw, ph, slots)
+        for sid, cbox in mapping.items():
+            match_cnt[sid] += 1
+            nb = _norm_box(cbox["box"], pw, ph)
+            for k in range(4):
+                norm_sums[sid][k] += nb[k]
+
+    for s in slots:
+        sid = s["slot_id"]
+        n = match_cnt[sid]
+        s["matched_pages"] = n
+        if n > 0:
+            s["norm_box"] = [round(norm_sums[sid][k] / n, 4) for k in range(4)]
+    return slots
+
+
 def _build_cluster_slots(entries: list[dict], medoid: dict, pages_by_id: dict[str, dict]) -> list[dict]:
-    """基于 Medoid 代表页建立簇内有序 `cls=4` 槽位，并统计每个槽位的本地 M3 YOLO 平均框数。"""
+    """基于代表页建立版面内有序非选区槽位（cls=4，展示名「非选区 1/2…」），统计本地 M3 均值。"""
     med_fills = [z for z in medoid.get("m1_zones") or [] if z["cls"] == 4]
     two_col = _is_two_column_zones([z["norm_box"] for z in med_fills], float(medoid.get("aspect") or 0.0))
     med_fills.sort(key=lambda z: _zone_sort_key(z["norm_box"], two_column=two_col))
@@ -290,7 +616,8 @@ def _build_cluster_slots(entries: list[dict], medoid: dict, pages_by_id: dict[st
         slots.append({
             "slot_id": f"z{idx}",
             "cls": 4,
-            "label": f"非选答题区 {idx}",
+            "display_name": f"非选区 {idx}",
+            "label": f"非选区 {idx}",
             "norm_box": list(z["norm_box"]),
             "medoid_box": list(z["box"]),
             "m3_engine": "yolo",
@@ -299,11 +626,11 @@ def _build_cluster_slots(entries: list[dict], medoid: dict, pages_by_id: dict[st
             "matched_pages": 0,
             "ai_reason": "",
             "ai_confidence": None,
+            "health": {},
         })
     if not slots:
         return slots
 
-    # 统计整个簇内每个槽位匹配到的页数与本地 M3 YOLO 框均值
     m3_totals = {s["slot_id"]: 0 for s in slots}
     match_cnt = {s["slot_id"]: 0 for s in slots}
     norm_sums = {s["slot_id"]: [0.0, 0.0, 0.0, 0.0] for s in slots}
@@ -339,13 +666,474 @@ def _build_cluster_slots(entries: list[dict], medoid: dict, pages_by_id: dict[st
     return slots
 
 
+def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dict[str, Any]:
+    """基于版面内全部页的 1:1 配对情况，刷新 choice_slots[*].health、slots[*].health 与 cluster.health。"""
+    c_slots = cluster.get("choice_slots") or []
+    f_slots = cluster.get("slots") or []
+    pids = list(cluster.get("page_ids") or [])
+    rep_pid = str(cluster.get("representative_page_id") or (pids[0] if pids else ""))
+
+    c_stats: dict[str, dict[str, Any]] = {
+        s["slot_id"]: {
+            "paired_counts": [],
+            "unm_num_tot": 0,
+            "unm_opt_tot": 0,
+            "num_tot": 0,
+            "opt_tot": 0,
+            "paired_tot": 0,
+            "defect_pages": 0,
+            "rep": None,
+        }
+        for s in c_slots
+    }
+    f_stats: dict[str, dict[str, Any]] = {
+        s["slot_id"]: {
+            "paired_counts": [],
+            "unm_num_tot": 0,
+            "unm_big_tot": 0,
+            "num_tot": 0,
+            "big_tot": 0,
+            "paired_tot": 0,
+            "defect_pages": 0,
+            "rep": None,
+        }
+        for s in f_slots
+    }
+
+    m1_def_pages = 0
+    m2_def_pages = 0
+    m3_def_pages = 0
+    m4_box_tot = 0
+    rep_eval: dict[str, Any] | None = None
+
+    for pid in pids:
+        pg = pages_by_id.get(pid)
+        if not pg:
+            continue
+        ev = evaluate_page_health(pg, c_slots, f_slots)
+        if pid == rep_pid or rep_eval is None:
+            rep_eval = ev
+        if ev["m1"]["status"] == "defect":
+            m1_def_pages += 1
+        if ev["m2"]["status"] == "defect":
+            m2_def_pages += 1
+        if ev["m3"]["status"] == "defect":
+            m3_def_pages += 1
+        m4_box_tot += int(ev["m4"]["box_count"] or 0)
+
+        for sid, sh in (ev.get("choice_slot_health") or {}).items():
+            st = c_stats.get(sid)
+            if not st:
+                continue
+            st["paired_counts"].append(int(sh["paired"]))
+            st["num_tot"] += int(sh["num_cnt"])
+            st["opt_tot"] += int(sh["opt_cnt"])
+            st["paired_tot"] += int(sh["paired"])
+            st["unm_num_tot"] += int(sh["unmatched_num"])
+            st["unm_opt_tot"] += int(sh["unmatched_opt"])
+            if sh["status"] == "defect":
+                st["defect_pages"] += 1
+            if pid == rep_pid or st["rep"] is None:
+                st["rep"] = sh
+
+        for sid, sh in (ev.get("fill_slot_health") or {}).items():
+            st = f_stats.get(sid)
+            if not st:
+                continue
+            st["paired_counts"].append(int(sh["paired"]))
+            st["num_tot"] += int(sh["num_cnt"])
+            st["big_tot"] += int(sh["big_cnt"])
+            st["paired_tot"] += int(sh["paired"])
+            st["unm_num_tot"] += int(sh["unmatched_num"])
+            st["unm_big_tot"] += int(sh["unmatched_big"])
+            if sh["status"] == "defect":
+                st["defect_pages"] += 1
+            if pid == rep_pid or st["rep"] is None:
+                st["rep"] = sh
+
+    any_variance_warn = False
+
+    # 汇总选择区槽位体检
+    m2_def_slots: list[str] = []
+    for s in c_slots:
+        sid = s["slot_id"]
+        st = c_stats[sid]
+        rep = st["rep"] or {"num_cnt": 0, "opt_cnt": 0, "paired": 0, "unmatched_num": 0, "unmatched_opt": 0, "status": "ok", "reason": ""}
+        mode_p = Counter(st["paired_counts"]).most_common(1)[0][0] if st["paired_counts"] else 0
+        var_pages = sum(1 for v in st["paired_counts"] if v != mode_p) if len(st["paired_counts"]) >= 3 else 0
+        var_warn = var_pages > 0
+        if var_warn:
+            any_variance_warn = True
+        status = "defect" if st["defect_pages"] > 0 else ("warn" if var_warn else "ok")
+        if status == "defect":
+            m2_def_slots.append(sid)
+        s["health"] = {
+            "status": status,
+            "paired": int(rep["paired"]),
+            "num_cnt": int(rep["num_cnt"]),
+            "opt_cnt": int(rep["opt_cnt"]),
+            "unmatched_num": int(rep["unmatched_num"]),
+            "unmatched_opt": int(rep["unmatched_opt"]),
+            "unmatched_num_total": st["unm_num_tot"],
+            "unmatched_opt_total": st["unm_opt_tot"],
+            "defect_pages": st["defect_pages"],
+            "matched_pages": len(st["paired_counts"]),
+            "mode_paired": mode_p,
+            "variance_warn": var_warn,
+            "variance_pages": var_pages,
+            "reason": rep.get("reason") or ("配对完整" if status == "ok" else "存在配对异常"),
+        }
+
+    # 汇总非选区槽位体检
+    m3_def_slots: list[str] = []
+    for s in f_slots:
+        sid = s["slot_id"]
+        st = f_stats[sid]
+        rep = st["rep"] or {"num_cnt": 0, "big_cnt": 0, "paired": 0, "unmatched_num": 0, "unmatched_big": 0, "status": "ok", "reason": ""}
+        mode_p = Counter(st["paired_counts"]).most_common(1)[0][0] if st["paired_counts"] else 0
+        var_pages = sum(1 for v in st["paired_counts"] if v != mode_p) if len(st["paired_counts"]) >= 3 else 0
+        var_warn = var_pages > 0
+        if var_warn:
+            any_variance_warn = True
+        status = "defect" if st["defect_pages"] > 0 else ("warn" if var_warn else "ok")
+        if status == "defect":
+            m3_def_slots.append(sid)
+        # 顺带更新非选区 M3 均值（避免过滤/重切后过时）
+        if st["paired_counts"]:
+            s["m3_yolo_count_avg"] = round(st["big_tot"] / max(1, len(st["paired_counts"])), 2)
+        s["health"] = {
+            "status": status,
+            "paired": int(rep["paired"]),
+            "num_cnt": int(rep["num_cnt"]),
+            "big_cnt": int(rep["big_cnt"]),
+            "unmatched_num": int(rep["unmatched_num"]),
+            "unmatched_big": int(rep["unmatched_big"]),
+            "unmatched_num_total": st["unm_num_tot"],
+            "unmatched_big_total": st["unm_big_tot"],
+            "defect_pages": st["defect_pages"],
+            "matched_pages": len(st["paired_counts"]),
+            "mode_paired": mode_p,
+            "variance_warn": var_warn,
+            "variance_pages": var_pages,
+            "reason": rep.get("reason") or ("配对完整" if status == "ok" else "存在配对异常"),
+        }
+
+    rep_m2 = (rep_eval or {}).get("m2") or {}
+    rep_m3 = (rep_eval or {}).get("m3") or {}
+    m2_status = "defect" if m2_def_slots else ("warn" if any(s.get("health", {}).get("variance_warn") for s in c_slots) else "ok")
+    m3_status = "defect" if m3_def_slots else ("warn" if any(s.get("health", {}).get("variance_warn") for s in f_slots) else "ok")
+    m1_status = "defect" if m1_def_pages > 0 else "ok"
+
+    overall = "defect" if (m1_status == "defect" or m2_status == "defect" or m3_status == "defect") else (
+        "warn" if any_variance_warn else "ok"
+    )
+    rep_unm_total = (
+        int(rep_m2.get("unmatched_num", 0))
+        + int(rep_m2.get("unmatched_opt", 0))
+        + int(rep_m3.get("unmatched_num", 0))
+        + int(rep_m3.get("unmatched_big", 0))
+    )
+    if overall == "defect":
+        if rep_unm_total > 0:
+            summary_badge = f"缺 {rep_unm_total} 处配对"
+        else:
+            def_z = len(m2_def_slots) + len(m3_def_slots)
+            summary_badge = f"{max(1, def_z)} 处区域异常"
+    elif overall == "warn":
+        summary_badge = "少数页题数偏离"
+    else:
+        summary_badge = "配对完整"
+
+    health = {
+        "status": overall,
+        "summary_badge": summary_badge,
+        "page_variance_warn": any_variance_warn,
+        "m1": {
+            "status": m1_status,
+            "defect_pages": m1_def_pages,
+            "choice_zones": len(c_slots),
+            "fill_zones": len(f_slots),
+        },
+        "m2": {
+            "status": m2_status,
+            "num_total": sum(st["num_tot"] for st in c_stats.values()),
+            "opt_total": sum(st["opt_tot"] for st in c_stats.values()),
+            "paired": sum(st["paired_tot"] for st in c_stats.values()),
+            "unmatched_num": sum(st["unm_num_tot"] for st in c_stats.values()),
+            "unmatched_opt": sum(st["unm_opt_tot"] for st in c_stats.values()),
+            "rep_num": int(rep_m2.get("num_total", 0)),
+            "rep_opt": int(rep_m2.get("opt_total", 0)),
+            "rep_paired": int(rep_m2.get("paired", 0)),
+            "rep_unmatched_num": int(rep_m2.get("unmatched_num", 0)),
+            "rep_unmatched_opt": int(rep_m2.get("unmatched_opt", 0)),
+            "defective_slots": m2_def_slots,
+            "defect_pages": m2_def_pages,
+        },
+        "m3": {
+            "status": m3_status,
+            "num_total": sum(st["num_tot"] for st in f_stats.values()),
+            "big_total": sum(st["big_tot"] for st in f_stats.values()),
+            "paired": sum(st["paired_tot"] for st in f_stats.values()),
+            "unmatched_num": sum(st["unm_num_tot"] for st in f_stats.values()),
+            "unmatched_big": sum(st["unm_big_tot"] for st in f_stats.values()),
+            "rep_num": int(rep_m3.get("num_total", 0)),
+            "rep_big": int(rep_m3.get("big_total", 0)),
+            "rep_paired": int(rep_m3.get("paired", 0)),
+            "rep_unmatched_num": int(rep_m3.get("unmatched_num", 0)),
+            "rep_unmatched_big": int(rep_m3.get("unmatched_big", 0)),
+            "defective_slots": m3_def_slots,
+            "defect_pages": m3_def_pages,
+        },
+        "m4": {
+            "status": "ok" if m4_box_tot > 0 else "empty",
+            "box_count": m4_box_tot,
+        },
+    }
+    cluster["health"] = health
+    return health
+
+
+# ---------------------------------------------------------------------------
+# 决策树 distill_config 规范化、与旧版 slots 双向同步、Probe 配置签名
+# ---------------------------------------------------------------------------
+
+def default_cluster_distill_config(distill_defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    dd = distill_defaults if isinstance(distill_defaults, dict) else {}
+    input_mode = str(dd.get("default_input_mode") or "with_ref").strip().lower()
+    if input_mode not in ("with_ref", "prompt_only"):
+        input_mode = "with_ref"
+    def_scope = str(dd.get("default_scope") or "defective_only").strip().lower()
+    if def_scope not in ("defective_only", "all_zones"):
+        def_scope = "defective_only"
+    ref_lib = dd.get("ref_library") if isinstance(dd.get("ref_library"), dict) else {}
+    ref_images: dict[str, list[str]] = {}
+    for st in ("m1", "m2", "m3", "m4"):
+        saved = ref_lib.get(st) if isinstance(ref_lib.get(st), list) else []
+        ids = []
+        for it in saved[:2]:
+            if isinstance(it, str) and it.strip():
+                ids.append(it.strip())
+            elif isinstance(it, dict) and (it.get("id") or it.get("rel_path")):
+                ids.append(str(it.get("id") or it.get("rel_path")))
+        ref_images[st] = ids if ids else ["auto"]
+
+    return {
+        "input_mode": input_mode,
+        "use_grid": bool(dd.get("use_grid", True)),
+        "use_yolo_qno_anchor": bool(dd.get("use_yolo_qno_anchor", True)),
+        "vlm_profile": "",
+        "ref_images": ref_images,
+        "tree": {
+            "m1": {"engine": "yolo", "classes": []},
+            "m2": {"engine": "yolo", "classes": [], "scope": def_scope, "slot_ids": []},
+            "m3": {"engine": "yolo", "classes": [], "scope": def_scope, "slot_ids": []},
+            "m4": {"engine": "skip", "classes": []},
+        },
+    }
+
+
+def normalize_cluster_distill_config(
+    raw: dict[str, Any] | None,
+    *,
+    distill_defaults: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    base = default_cluster_distill_config(distill_defaults)
+    if not isinstance(raw, dict):
+        return base
+    mode = str(raw.get("input_mode") or base["input_mode"]).strip().lower()
+    base["input_mode"] = mode if mode in ("with_ref", "prompt_only") else "with_ref"
+    base["use_grid"] = bool(raw.get("use_grid", base["use_grid"]))
+    base["use_yolo_qno_anchor"] = bool(raw.get("use_yolo_qno_anchor", base["use_yolo_qno_anchor"]))
+    base["vlm_profile"] = str(raw.get("vlm_profile") or "").strip()[:48]
+
+    raw_refs = raw.get("ref_images") if isinstance(raw.get("ref_images"), dict) else {}
+    for st in ("m1", "m2", "m3", "m4"):
+        arr = raw_refs.get(st)
+        if isinstance(arr, list):
+            clean = [str(x).strip()[:240] for x in arr if str(x or "").strip() and not str(x).strip().lower().startswith("data:image")][:3]
+            base["ref_images"][st] = clean or ["auto"]
+
+    raw_tree = raw.get("tree") if isinstance(raw.get("tree"), dict) else {}
+    for st, allowed_cls in STAGE_CLASSES.items():
+        node = raw_tree.get(st) if isinstance(raw_tree.get(st), dict) else {}
+        def_eng = "skip" if st == "m4" else "yolo"
+        allowed_eng = ("skip", "yolo", "vlm_api") if st == "m4" else ("yolo", "vlm_api")
+        eng = str(node.get("engine") or def_eng).strip().lower()
+        if eng not in allowed_eng:
+            eng = def_eng
+        cls_list: list[int] = []
+        for c in (node.get("classes") or []):
+            try:
+                ci = int(c)
+            except (TypeError, ValueError):
+                continue
+            if ci in allowed_cls and ci not in cls_list:
+                cls_list.append(ci)
+        if eng == "vlm_api" and not cls_list:
+            cls_list = list(allowed_cls)
+        if eng != "vlm_api":
+            cls_list = []
+        out_node: dict[str, Any] = {"engine": eng, "classes": cls_list}
+        if st in ("m2", "m3"):
+            sc = str(node.get("scope") or base["tree"][st]["scope"]).strip().lower()
+            out_node["scope"] = sc if sc in ("defective_only", "selected", "all_zones") else "defective_only"
+            sids = [str(x).strip() for x in (node.get("slot_ids") or []) if str(x or "").strip()]
+            out_node["slot_ids"] = list(dict.fromkeys(sids))
+        base["tree"][st] = out_node
+    return base
+
+
+def resolve_stage_target_slots(cluster: dict, stage: str) -> list[str]:
+    """根据 scope (`defective_only` / `selected` / `all_zones`) 计算该版面 M2/M3 的目标槽位 ID 列表。"""
+    dc = cluster.get("distill_config") or {}
+    node = (dc.get("tree") or {}).get(stage) or {}
+    if node.get("engine") != "vlm_api":
+        return []
+    slots = (cluster.get("choice_slots") if stage == "m2" else cluster.get("slots")) or []
+    all_ids = [s["slot_id"] for s in slots]
+    if not all_ids:
+        return []
+    valid_set = set(all_ids)
+    scope = str(node.get("scope") or "defective_only")
+    explicit = [sid for sid in (node.get("slot_ids") or []) if sid in valid_set]
+    defective = [sid for sid in ((cluster.get("health") or {}).get(stage) or {}).get("defective_slots") or [] if sid in valid_set]
+
+    if scope == "all_zones":
+        return all_ids
+    if scope == "selected":
+        return explicit if explicit else (defective if defective else all_ids)
+    # defective_only: 优先配对异常区；若全部区均配对健康但用户仍主动选了 API，退回显式 slot_ids 或全部区
+    if defective:
+        return defective
+    return explicit if explicit else all_ids
+
+
+def sync_cluster_tree_and_slots(cluster: dict, *, source: str = "tree") -> None:
+    """保持新版 `distill_config.tree` 与旧版 `slots[*].m3_engine / m4_engine` 双向一致。"""
+    dc = normalize_cluster_distill_config(cluster.get("distill_config"))
+    cluster["distill_config"] = dc
+    tree = dc["tree"]
+    slots = cluster.get("slots") or []
+
+    if source == "slots":
+        m3_ids = [s["slot_id"] for s in slots if s.get("m3_engine") == "vlm_api"]
+        m4_ids = [s["slot_id"] for s in slots if s.get("m4_engine") == "vlm_api"]
+        if m3_ids:
+            prev_cls = tree["m3"].get("classes") or [5, 6]
+            tree["m3"] = {
+                "engine": "vlm_api",
+                "classes": [c for c in prev_cls if c in (5, 6)] or [5, 6],
+                "scope": "all_zones" if len(m3_ids) == len(slots) else "selected",
+                "slot_ids": m3_ids,
+            }
+        else:
+            tree["m3"]["engine"] = "yolo"
+            tree["m3"]["classes"] = []
+            tree["m3"]["slot_ids"] = []
+
+        if m4_ids:
+            prev_m4 = tree["m4"].get("classes") or [7, 9]
+            tree["m4"] = {
+                "engine": "vlm_api",
+                "classes": [c for c in prev_m4 if c in (7, 9)] or [7, 9],
+            }
+            if not m3_ids:
+                # 仅开 M4 时也记录作用域槽位，方便执行器定位
+                tree["m3"]["slot_ids"] = m4_ids
+        else:
+            tree["m4"] = {"engine": "skip", "classes": []}
+    else:
+        m3_targets = set(resolve_stage_target_slots(cluster, "m3")) if tree["m3"]["engine"] == "vlm_api" else set()
+        m4_on = tree["m4"]["engine"] == "vlm_api"
+        # M4 依附在 M3 作用域上：若 M3 已选定目标槽位则同步给 M4；否则作用于全部非选区（或显式 slot_ids）
+        if m4_on:
+            if m3_targets:
+                m4_targets = set(m3_targets)
+            else:
+                explicit = set(tree["m3"].get("slot_ids") or []) & {s["slot_id"] for s in slots}
+                m4_targets = explicit if explicit else {s["slot_id"] for s in slots}
+        else:
+            m4_targets = set()
+
+        for s in slots:
+            sid = s["slot_id"]
+            s["m3_engine"] = "vlm_api" if sid in m3_targets else "yolo"
+            s["m4_engine"] = "vlm_api" if sid in m4_targets else "skip"
+        if tree["m3"]["engine"] == "vlm_api":
+            tree["m3"]["slot_ids"] = [s["slot_id"] for s in slots if s["slot_id"] in m3_targets]
+        if tree["m2"]["engine"] == "vlm_api":
+            tree["m2"]["slot_ids"] = resolve_stage_target_slots(cluster, "m2")
+
+
+def compute_distill_config_hash(
+    distill_config: dict[str, Any],
+    *,
+    cluster_id: str = "",
+    page_id: str = "",
+    vlm_model: str = "",
+) -> str:
+    """计算蒸馏配置确定性指纹，用于校验单图探测结果是否可在批量执行中零重复扣费复用。"""
+    payload = {
+        "cluster_id": str(cluster_id or ""),
+        "page_id": str(page_id or ""),
+        "vlm_model": str(vlm_model or ""),
+        "config": normalize_cluster_distill_config(distill_config),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def cluster_has_api_tasks(cluster: dict) -> bool:
+    dc = cluster.get("distill_config") or {}
+    tree = dc.get("tree") or {}
+    if any((tree.get(st) or {}).get("engine") == "vlm_api" for st in ("m1", "m2", "m3", "m4")):
+        return True
+    return any(s.get("m3_engine") == "vlm_api" or s.get("m4_engine") == "vlm_api" for s in (cluster.get("slots") or []))
+
+
+def summarize_cluster_distill(cluster: dict) -> str:
+    """生成版面列表卡片上简短直观的配置摘要（如「M3[大题框] · 参考图」或「全本地 YOLO」）。"""
+    cls_short = {
+        0: "姓名", 1: "选择区", 4: "非选区",
+        2: "题号", 3: "选项",
+        5: "大题框", 6: "大题号",
+        7: "小题号", 9: "填空行",
+    }
+    dc = cluster.get("distill_config") or {}
+    tree = dc.get("tree") or {}
+    parts: list[str] = []
+    for st, title in (("m1", "M1"), ("m2", "M2"), ("m3", "M3"), ("m4", "M4")):
+        node = tree.get(st) or {}
+        if node.get("engine") == "vlm_api":
+            cls_names = [cls_short.get(int(c), str(c)) for c in (node.get("classes") or [])]
+            parts.append(f"{title}[{'+'.join(cls_names)}]" if cls_names else title)
+    if not parts:
+        # 兜底兼容旧版仅改 slot
+        m3_n = sum(1 for s in (cluster.get("slots") or []) if s.get("m3_engine") == "vlm_api")
+        m4_n = sum(1 for s in (cluster.get("slots") or []) if s.get("m4_engine") == "vlm_api")
+        if m3_n:
+            parts.append(f"M3({m3_n}区)")
+        if m4_n:
+            parts.append("M4")
+    if not parts:
+        return "全本地 YOLO"
+    mode_tag = "参考图" if dc.get("input_mode", "with_ref") == "with_ref" else "纯提示词"
+    probe = cluster.get("probe") or {}
+    probe_tag = " · 已探测" if probe.get("status") == "passed" else ""
+    return f"{' + '.join(parts)} · {mode_tag}{probe_tag}"
+
+
+# ---------------------------------------------------------------------------
+# 批次版面自动分组与费用估算
+# ---------------------------------------------------------------------------
+
 def cluster_batch_pages(
     rec_dir: Path,
     *,
     prefilter_data: dict | None = None,
     distance_threshold: float = 0.145,
 ) -> dict:
-    """对批次 recognized/results.json 执行两级版面自动聚类与异常/空白页隔离。"""
+    """对批次 recognized/results.json 执行两级版面自动分组、异常/空白页隔离与 1:1 配对体检。"""
     rec_dir = Path(rec_dir)
     results_path = rec_dir / "results.json"
     if not results_path.is_file():
@@ -387,14 +1175,12 @@ def cluster_batch_pages(
         else:
             entries.append(ent)
 
-    # 一级分桶：按离散答题区拓扑 (n_cls1_choice, n_cls4_fill) 分组
     topo_buckets: dict[tuple[int, int], list[dict]] = {}
     for ent in entries:
         mc = ent.get("m1_counts") or {}
         key = (int(mc.get("1", 0)), int(mc.get("4", 0)))
         topo_buckets.setdefault(key, []).append(ent)
 
-    # 二级细分：在每个拓扑桶内做自适应阈值聚合（贪心最近中心 + 复评合并）
     raw_groups: list[list[dict]] = []
     for key in sorted(topo_buckets.keys(), key=lambda k: -len(topo_buckets[k])):
         bucket = topo_buckets[key]
@@ -427,26 +1213,33 @@ def cluster_batch_pages(
             continue
         cid = f"c{len(clusters) + 1}"
         medoid = _select_medoid(grp)
+        choice_slots = _build_choice_slots(grp, medoid, pages_by_id)
         slots = _build_cluster_slots(grp, medoid, pages_by_id)
         mc = medoid.get("m1_counts") or {}
         n_c1, n_c4 = int(mc.get("1", 0)), int(mc.get("4", 0))
-        summary = f"选择区×{n_c1} · 非选区×{n_c4}" if (n_c1 or n_c4) else "版面簇"
-        clusters.append({
+        summary = f"选择区×{n_c1} · 非选区×{n_c4}" if (n_c1 or n_c4) else "常规版面"
+        c_obj = {
             "cluster_id": cid,
-            "label": f"版面簇 {len(clusters) + 1}",
+            "label": f"版面 {len(clusters) + 1}",
             "summary": summary,
             "page_ids": [e["page_id"] for e in grp],
             "count": len(grp),
             "representative_page_id": medoid["page_id"],
             "m1_signature": {"choice": n_c1, "fill": n_c4},
+            "choice_slots": choice_slots,
             "slots": slots,
-        })
+            "health": {},
+            "distill_config": default_cluster_distill_config(),
+            "probe": None,
+        }
+        recompute_cluster_health(c_obj, pages_by_id)
+        clusters.append(c_obj)
 
     outliers: list[dict] = []
     for kind, label, arr in (
         ("outlier:empty", "空白 / 无答题区", outliers_empty),
         ("outlier:error", "异常 / 读图失败", outliers_error),
-        ("outlier:layout", "孤立版面", outliers_layout),
+        ("outlier:layout", "少量特殊版面", outliers_layout),
     ):
         if arr:
             outliers.append({
@@ -465,40 +1258,187 @@ def cluster_batch_pages(
     }
 
 
-def estimate_routing_cost(plan: dict, root: Path = ROOT) -> dict:
-    """估算当前路由计划下 Switch 1（M3/M4 API 标框）调用次数与预估费用（CNY）。"""
-    m3_calls = 0
-    m4_calls_est = 0
-    selected_slots = 0
-    for c in plan.get("clusters") or []:
-        n_pages = int(c.get("count") or len(c.get("page_ids") or []))
-        for s in c.get("slots") or []:
-            m3_eng = str(s.get("m3_engine") or "yolo")
-            m4_eng = str(s.get("m4_engine") or "skip")
-            if m3_eng == "vlm_api":
-                m3_calls += n_pages
-                selected_slots += 1
-            if m4_eng == "vlm_api":
-                avg_q = max(1.0, float(s.get("m3_yolo_count_avg") or 2.0))
-                m4_calls_est += int(round(n_pages * avg_q))
-                if m3_eng != "vlm_api":
-                    selected_slots += 1
+def _estimate_cluster_calls_and_cost(
+    c: dict,
+    *,
+    in_r: float,
+    out_r: float,
+    single_page_only: bool = False,
+) -> dict[str, Any]:
+    """计算单个版面在批量或单图探测下的 API 调用次数与费用（含参考图 Prefix Cache 估算）。"""
+    n_pages = 1 if single_page_only else max(0, int(c.get("count") or len(c.get("page_ids") or [])))
+    dc = c.get("distill_config") or {}
+    tree = dc.get("tree") or {}
+    with_ref = str(dc.get("input_mode") or "with_ref") == "with_ref"
+    ref_images = dc.get("ref_images") or {}
 
+    m1_calls = 0
+    m2_calls = 0
+    m3_calls = 0
+    m4_calls = 0
+    selected_units = 0
+
+    def _ref_cost(stage: str, calls: int) -> float:
+        if not with_ref or calls <= 0:
+            return 0.0
+        refs = ref_images.get(stage) or ["auto"]
+        n_ref = max(1, min(3, len(refs)))
+        first_toks = n_ref * DEFAULT_REF_TOKENS_PER_IMG
+        cached_toks = max(0, calls - 1) * n_ref * DEFAULT_REF_TOKENS_PER_IMG * PREFIX_CACHE_RATE
+        return (first_toks + cached_toks) * in_r / 1_000_000.0
+
+    # M1
+    if (tree.get("m1") or {}).get("engine") == "vlm_api":
+        m1_calls = n_pages
+        selected_units += 1
+
+    # M2
+    if (tree.get("m2") or {}).get("engine") == "vlm_api":
+        m2_targets = resolve_stage_target_slots(c, "m2")
+        m2_calls = n_pages * len(m2_targets)
+        selected_units += len(m2_targets)
+
+    # M3 & M4：兼容直接改 slots[*].m3_engine/m4_engine 与新版 tree
+    slots = c.get("slots") or []
+    tree_m3_on = (tree.get("m3") or {}).get("engine") == "vlm_api"
+    tree_m4_on = (tree.get("m4") or {}).get("engine") == "vlm_api"
+    m3_target_ids = set(resolve_stage_target_slots(c, "m3")) if tree_m3_on else set()
+    for s in slots:
+        if s.get("m3_engine") == "vlm_api":
+            m3_target_ids.add(s["slot_id"])
+    m4_target_ids: set[str] = set()
+    if tree_m4_on:
+        m4_target_ids = set(m3_target_ids) if m3_target_ids else {s["slot_id"] for s in slots}
+    for s in slots:
+        if s.get("m4_engine") == "vlm_api":
+            m4_target_ids.add(s["slot_id"])
+
+    for s in slots:
+        sid = s["slot_id"]
+        if sid in m3_target_ids:
+            m3_calls += n_pages
+            selected_units += 1
+        if sid in m4_target_ids:
+            avg_q = max(1.0, float(s.get("m3_yolo_count_avg") or (s.get("health") or {}).get("paired") or 2.0))
+            m4_calls += int(round(n_pages * avg_q))
+            if sid not in m3_target_ids:
+                selected_units += 1
+
+    cost = (
+        m1_calls * (DEFAULT_M1_TOKENS[0] * in_r + DEFAULT_M1_TOKENS[1] * out_r) / 1_000_000.0
+        + m2_calls * (DEFAULT_M2_TOKENS[0] * in_r + DEFAULT_M2_TOKENS[1] * out_r) / 1_000_000.0
+        + m3_calls * (DEFAULT_M3_TOKENS[0] * in_r + DEFAULT_M3_TOKENS[1] * out_r) / 1_000_000.0
+        + m4_calls * (DEFAULT_M4_TOKENS[0] * in_r + DEFAULT_M4_TOKENS[1] * out_r) / 1_000_000.0
+        + _ref_cost("m1", m1_calls)
+        + _ref_cost("m2", m2_calls)
+        + _ref_cost("m3", m3_calls)
+        + _ref_cost("m4", m4_calls)
+    )
+    return {
+        "selected_slots": selected_units,
+        "m1_api_calls": m1_calls,
+        "m2_api_calls": m2_calls,
+        "m3_api_calls": m3_calls,
+        "m4_api_calls_est": m4_calls,
+        "total_api_calls": m1_calls + m2_calls + m3_calls + m4_calls,
+        "est_cost_cny": round(cost, 4),
+    }
+
+
+def estimate_routing_cost(plan: dict, root: Path = ROOT) -> dict:
+    """估算当前路由计划下 M1/M2/M3/M4 API 标框调用次数、预估费用及各版面单图探测费用（CNY）。"""
     cfg = load_vlm_config(root)
     price = lookup_model_price(cfg.get("model") or "", provider=cfg.get("provider") or "", root=root)
     if not price:
         price = {"input_per_m": 0.8, "output_per_m": 2.7}
     in_r = float(price.get("input_per_m") or 0.8)
     out_r = float(price.get("output_per_m") or 2.7)
-    m3_cost = m3_calls * (DEFAULT_M3_TOKENS[0] * in_r + DEFAULT_M3_TOKENS[1] * out_r) / 1_000_000.0
-    m4_cost = m4_calls_est * (DEFAULT_M4_TOKENS[0] * in_r + DEFAULT_M4_TOKENS[1] * out_r) / 1_000_000.0
+
+    tot_sel = tot_m1 = tot_m2 = tot_m3 = tot_m4 = 0
+    tot_cost = 0.0
+    by_cluster: dict[str, dict[str, Any]] = {}
+    probe_by_cluster: dict[str, dict[str, Any]] = {}
+
+    for c in plan.get("clusters") or []:
+        cid = str(c.get("cluster_id") or "")
+        batch_est = _estimate_cluster_calls_and_cost(c, in_r=in_r, out_r=out_r, single_page_only=False)
+        probe_est = _estimate_cluster_calls_and_cost(c, in_r=in_r, out_r=out_r, single_page_only=True)
+        tot_sel += batch_est["selected_slots"]
+        tot_m1 += batch_est["m1_api_calls"]
+        tot_m2 += batch_est["m2_api_calls"]
+        tot_m3 += batch_est["m3_api_calls"]
+        tot_m4 += batch_est["m4_api_calls_est"]
+        tot_cost += batch_est["est_cost_cny"]
+        if cid:
+            by_cluster[cid] = batch_est
+            probe_by_cluster[cid] = probe_est
+
     return {
-        "selected_slots": selected_slots,
-        "m3_api_calls": m3_calls,
-        "m4_api_calls_est": m4_calls_est,
-        "est_cost_cny": round(m3_cost + m4_cost, 4),
+        "selected_slots": tot_sel,
+        "m1_api_calls": tot_m1,
+        "m2_api_calls": tot_m2,
+        "m3_api_calls": tot_m3,
+        "m4_api_calls_est": tot_m4,
+        "total_api_calls": tot_m1 + tot_m2 + tot_m3 + tot_m4,
+        "est_cost_cny": round(tot_cost, 4),
+        "by_cluster": by_cluster,
+        "probe_by_cluster": probe_by_cluster,
         "model": cfg.get("model") or "",
     }
+
+
+def ensure_plan_v2(plan: dict, rec_dir: Path, *, root: Path = ROOT) -> dict:
+    """将磁盘旧版 v1 `routing_plan.json` 平滑升级为 Schema v2（补齐健康体检、选择区槽位、决策树与去术语文案）。"""
+    if not isinstance(plan, dict):
+        return plan
+    rec_dir = Path(rec_dir)
+    distill_defaults = get_distill_config(root=root)
+    pages_by_id: dict[str, dict] = {}
+    res_path = rec_dir / "results.json"
+    if res_path.is_file():
+        try:
+            res_doc = json.loads(res_path.read_text(encoding="utf-8"))
+            pages_by_id = {str(p.get("id") or ""): p for p in (res_doc.get("pages") or [])}
+        except Exception:
+            pages_by_id = {}
+
+    for idx, c in enumerate(plan.get("clusters") or [], 1):
+        # 去术语化：「版面簇 N」 -> 「版面 N」
+        lbl = str(c.get("label") or "")
+        if not lbl or lbl.startswith("版面簇"):
+            c["label"] = f"版面 {idx}"
+        # 补齐 choice_slots
+        if "choice_slots" not in c or not isinstance(c.get("choice_slots"), list):
+            rep_pg = pages_by_id.get(str(c.get("representative_page_id") or ""))
+            if rep_pg:
+                med_ent = build_prefilter_entry(rep_pg, compute_fp=False)
+                ents = [{"page_id": pid} for pid in (c.get("page_ids") or [])]
+                c["choice_slots"] = _build_choice_slots(ents, med_ent, pages_by_id)
+            else:
+                c["choice_slots"] = []
+        for s_idx, s in enumerate(c.get("choice_slots") or [], 1):
+            s["display_name"] = f"选择区 {s_idx}"
+            s["label"] = f"选择区 {s_idx}"
+        for s_idx, s in enumerate(c.get("slots") or [], 1):
+            s["display_name"] = f"非选区 {s_idx}"
+            s["label"] = f"非选区 {s_idx}"
+
+        # 补齐并同步 distill_config
+        had_dc = isinstance(c.get("distill_config"), dict)
+        c["distill_config"] = normalize_cluster_distill_config(c.get("distill_config"), distill_defaults=distill_defaults)
+        if not had_dc:
+            sync_cluster_tree_and_slots(c, source="slots")
+        if "probe" not in c:
+            c["probe"] = None
+
+        # 补齐 1:1 配对体检
+        if pages_by_id and (not c.get("health") or "m3" not in (c.get("health") or {})):
+            recompute_cluster_health(c, pages_by_id)
+        c["distill_summary"] = summarize_cluster_distill(c)
+
+    plan["schema_version"] = ROUTING_SCHEMA_VERSION
+    plan["estimate"] = estimate_routing_cost(plan, root=root)
+    return plan
 
 
 def build_initial_routing_plan(
@@ -508,7 +1448,7 @@ def build_initial_routing_plan(
     root: Path = ROOT,
     preserve_existing: bool = False,
 ) -> dict:
-    """运行聚类并生成/保存 recognized/routing_plan.json（默认 100% 本地 YOLO，0 API 调用）。"""
+    """运行版面分组 + 1:1 配对体检并生成/保存 Schema v2 `recognized/routing_plan.json`（默认 100% 本地 YOLO）。"""
     rec_dir = Path(rec_dir)
     plan_path = rec_dir / "routing_plan.json"
     old_plan = None
@@ -518,24 +1458,39 @@ def build_initial_routing_plan(
         except Exception:
             old_plan = None
 
+    distill_defaults = get_distill_config(root=root)
     clustered = cluster_batch_pages(rec_dir)
     clusters = clustered["clusters"]
 
-    # 若要求保留已有路由选择，按 cluster_id + slot_id 迁移 m3_engine / m4_engine / ai_reason
-    if isinstance(old_plan, dict):
-        old_map = {
-            (c.get("cluster_id"), s.get("slot_id")): s
-            for c in (old_plan.get("clusters") or [])
-            for s in (c.get("slots") or [])
-        }
-        for c in clusters:
-            for s in c.get("slots") or []:
-                prev = old_map.get((c["cluster_id"], s["slot_id"]))
-                if prev:
-                    s["m3_engine"] = prev.get("m3_engine") or "yolo"
-                    s["m4_engine"] = prev.get("m4_engine") or "skip"
-                    s["ai_reason"] = prev.get("ai_reason") or ""
-                    s["ai_confidence"] = prev.get("ai_confidence")
+    old_clusters_by_id = {
+        str(c.get("cluster_id") or ""): c
+        for c in ((old_plan or {}).get("clusters") or [])
+        if isinstance(c, dict)
+    }
+    old_slot_map = {
+        (c.get("cluster_id"), s.get("slot_id")): s
+        for c in ((old_plan or {}).get("clusters") or [])
+        for s in (c.get("slots") or [])
+    }
+
+    for c in clusters:
+        c["distill_config"] = default_cluster_distill_config(distill_defaults)
+        prev_c = old_clusters_by_id.get(c["cluster_id"])
+        if isinstance(old_plan, dict):
+            if isinstance(prev_c, dict) and isinstance(prev_c.get("distill_config"), dict):
+                c["distill_config"] = normalize_cluster_distill_config(prev_c["distill_config"], distill_defaults=distill_defaults)
+                c["probe"] = copy.deepcopy(prev_c.get("probe"))
+                sync_cluster_tree_and_slots(c, source="tree")
+            else:
+                for s in c.get("slots") or []:
+                    prev = old_slot_map.get((c["cluster_id"], s["slot_id"]))
+                    if prev:
+                        s["m3_engine"] = prev.get("m3_engine") or "yolo"
+                        s["m4_engine"] = prev.get("m4_engine") or "skip"
+                        s["ai_reason"] = prev.get("ai_reason") or ""
+                        s["ai_confidence"] = prev.get("ai_confidence")
+                sync_cluster_tree_and_slots(c, source="slots")
+        c["distill_summary"] = summarize_cluster_distill(c)
 
     first_cid = clusters[0]["cluster_id"] if clusters else (
         clustered["outliers"][0]["outlier_id"] if clustered["outliers"] else ""
@@ -559,6 +1514,7 @@ def build_initial_routing_plan(
         )
     )
     plan = {
+        "schema_version": ROUTING_SCHEMA_VERSION,
         "batch_id": batch_id,
         "status": "ready",
         "updated_at": datetime.now().isoformat(timespec="seconds"),

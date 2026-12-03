@@ -293,6 +293,58 @@ class TestLayoutClusterAndPrimitives(unittest.TestCase):
             self.assertEqual(len(called_tile_ids), 0)
             self.assertEqual(res2["stats"]["items_with_transcription"], 2)
 
+    def test_one_to_one_pairing_health_and_dejargonized_schema_v2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_dir = Path(tmp) / "recognized"
+            (rec_dir / "pages").mkdir(parents=True)
+            img = rec_dir / "pages" / "p000.jpg"
+            _make_exam_img(img, "A")
+            # 选择区 1：2 个题号 + 2 个选项（100% 配对完整）
+            # 非选区 1 (z1)：2 个大题号 + 1 个大题框（1 个大题号未配大题框 -> 红色配对缺陷！）
+            # 非选区 2 (z2)：1 个大题号 + 1 个大题框（100% 配对完整）
+            boxes = [
+                {"cls": 1, "box": [100, 100, 900, 380]},
+                {"cls": 2, "box": [130, 140, 165, 175]},
+                {"cls": 3, "box": [175, 140, 340, 175]},
+                {"cls": 2, "box": [130, 210, 165, 245]},
+                {"cls": 3, "box": [175, 210, 340, 245]},
+                {"cls": 4, "box": [100, 420, 900, 830]},
+                {"cls": 6, "box": [125, 455, 160, 490]},
+                {"cls": 5, "box": [120, 450, 860, 610]},
+                {"cls": 6, "box": [125, 650, 160, 685]},  # 孤儿大题号！
+                {"cls": 4, "box": [100, 870, 900, 1310]},
+                {"cls": 6, "box": [125, 905, 160, 940]},
+                {"cls": 5, "box": [120, 900, 860, 1260]},
+            ]
+            page = {
+                "id": "p000", "name": "pair_demo", "image": "pages/p000.jpg",
+                "width": 1000, "height": 1400, "boxes": boxes, "items": [],
+            }
+            (rec_dir / "results.json").write_text(json.dumps({"pages": [page]}, ensure_ascii=False), encoding="utf-8")
+
+            plan = layout_cluster.build_initial_routing_plan("batch_pair", rec_dir, root=Path(tmp))
+            self.assertEqual(plan["schema_version"], 2)
+            cl = plan["clusters"][0]
+            self.assertEqual(cl["label"], "版面 1")
+            self.assertEqual(cl["choice_slots"][0]["display_name"], "选择区 1")
+            self.assertEqual(cl["slots"][0]["display_name"], "非选区 1")
+            self.assertEqual(cl["slots"][1]["display_name"], "非选区 2")
+            self.assertEqual(cl["distill_config"]["input_mode"], "with_ref")
+
+            # M2 100% 配对正常；M3 仅 z1 存在 1 个未配对大题号缺陷，z2 正常
+            self.assertEqual(cl["health"]["m2"]["status"], "ok")
+            self.assertEqual(cl["health"]["m2"]["rep_paired"], 2)
+            self.assertEqual(cl["health"]["m3"]["status"], "defect")
+            self.assertEqual(cl["health"]["m3"]["defective_slots"], ["z1"])
+            self.assertEqual(cl["slots"][0]["health"]["unmatched_num"], 1)
+            self.assertEqual(cl["slots"][1]["health"]["status"], "ok")
+
+            # evaluate_page_health 返回精确孤儿框坐标供画布标红
+            ev = layout_cluster.evaluate_page_health(page, cl["choice_slots"], cl["slots"])
+            self.assertEqual(len(ev["orphan_boxes"]), 1)
+            self.assertEqual(ev["orphan_boxes"][0]["cls"], 6)
+            self.assertEqual(ev["orphan_boxes"][0]["slot_id"], "z1")
+
 
 if __name__ == "__main__":
     unittest.main()

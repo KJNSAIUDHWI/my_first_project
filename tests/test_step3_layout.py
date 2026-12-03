@@ -258,6 +258,24 @@ class TestStep3LayoutContracts(unittest.TestCase):
         missing = sorted({nm for nm in (used_html_icons + used_js_icons) if nm not in defined_icons})
         self.assertEqual(missing, [], f"引用了 icons.js 未定义的 SVG 图标：{missing}")
 
+    def test_plan_c_horizontal_tree_probe_and_dejargonized_contracts(self):
+        ws = self.view_overview.find_by_id("routingWorkspace")
+        self.assertIsNotNone(ws)
+        for req_id in (
+            "rtTreeDeck", "rtTreeStage", "rtTreeSvg", "rtTreeNodes",
+            "rtFocusDrawer", "btnRtFocusApply", "btnRtFocusCancel",
+            "rtInputBar", "btnRtOpenRefPicker", "btnRtProbe",
+            "rtCompareTabs", "rtScanBeam", "rtRefModal", "btnRtPresetMenu",
+        ):
+            self.assertIsNotNone(ws.find_by_id(req_id), f"方案 C 工作区缺少 #{req_id}")
+
+        # 确认工作区 HTML 片段彻底去除「版面簇」与「Z1」术语
+        ws_slice = self.html_text.split('<section id="routingWorkspace"', 1)[1].split('</section>', 1)[0]
+        self.assertNotIn("版面簇", ws_slice)
+        self.assertNotIn("Z1", ws_slice)
+        self.assertIn("带参考图", ws_slice)
+        self.assertIn("纯提示词", ws_slice)
+
 
 if __name__ == "__main__":
     unittest.main()
