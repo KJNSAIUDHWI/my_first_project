@@ -207,7 +207,7 @@
   .topbar::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--topbar-accent);opacity:.92}
   .topbar-left{display:flex;align-items:center;gap:10px;min-width:0;justify-self:start;max-width:100%}
   .topbar-center{display:inline-grid;grid-template-columns:28px auto 28px;align-items:center;gap:6px;justify-self:center;flex:none}
-  .topbar-actions{display:flex;align-items:center;gap:5px;justify-self:end;justify-content:flex-end;flex-wrap:nowrap;min-width:0;max-width:100%}
+  .topbar-actions{display:flex;align-items:center;gap:5px;justify-self:end;justify-content:flex-end;flex-wrap:wrap;min-width:0;max-width:100%}
   .topbar-actions > .btn, .topbar-actions > .user-btn{flex-shrink:0;white-space:nowrap}
   .topbar-actions .btn.sm{padding:5px 8px;font-size:12px;gap:4px}
   .topbar-actions .user-btn{padding:5px 10px;font-size:12px}
@@ -351,7 +351,8 @@
     transition:flex-grow .44s cubic-bezier(.22,1,.36,1),max-width .44s cubic-bezier(.22,1,.36,1),opacity .26s ease,padding .44s cubic-bezier(.22,1,.36,1),margin .44s cubic-bezier(.22,1,.36,1),transform .34s cubic-bezier(.22,1,.36,1),border-color .2s ease,background-color .22s ease,box-shadow .22s ease;
   }
   .step-tab + .step-tab{margin-left:12px}
-  .step-tab-inner{display:flex;align-items:center;gap:11px;min-width:0;white-space:nowrap}
+  .step-tab-inner{display:flex;align-items:center;gap:11px;min-width:0;max-width:100%;white-space:nowrap}
+  .step-tab-inner > div{min-width:0;overflow:hidden}
   .step-tab.step-wing{max-width:480px;opacity:1;transform:translateX(0);will-change:transform,opacity}
   .stepper.mode-grading .step-tab.step-wing{
     flex:0 0 0;max-width:0;opacity:0;padding-left:0;padding-right:0;border-width:0;margin-left:0;
@@ -1525,10 +1526,13 @@
     .vlm-quick-select{max-width:96px}
     .brand h1{font-size:15.5px}
   }
-  @media(max-width:1100px){
+  @media(max-width:1240px){
     .topbar{grid-template-columns:minmax(0,1fr) auto;row-gap:10px}
     .topbar-center{grid-column:1 / -1;order:3;justify-self:center}
     .topbar-actions{flex-wrap:wrap}
+  }
+  @media(max-width:1100px){
+    .wrap{max-width:97vw;padding:12px 14px 56px}
   }
   @media(max-width:1040px){
     .env-dag,.pipe-dag{grid-template-columns:1fr;grid-template-rows:auto;row-gap:10px}

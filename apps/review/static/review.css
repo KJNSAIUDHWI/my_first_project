@@ -1399,3 +1399,49 @@
     font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 99px; white-space: nowrap;
     display: inline-flex; align-items: center; gap: 4px;
   }
+
+  /* 8904 热加载成功蒸馏动效（严格复用工作台导入文件几何礼花粒子 confettiFly，零裸 emoji） */
+  .rev-celebrate-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 36;
+  }
+  .rev-celebrate-bit {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    user-select: none;
+    animation: revConfettiFly .88s cubic-bezier(.16, .84, .44, 1) forwards;
+  }
+  @keyframes revConfettiFly {
+    0%   { opacity: 0; transform: translate(0, 0) scale(.42) rotate(0deg); }
+    18%  { opacity: 1; transform: translate(var(--tx1), var(--ty1)) scale(1.18) rotate(var(--rot1)); }
+    100% { opacity: 0; transform: translate(var(--tx2), var(--ty2)) scale(.75) rotate(var(--rot2)); }
+  }
+  .page-distill-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #059669;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 999px;
+    padding: 0 5px;
+    line-height: 1.45;
+  }
+  .page-distill-dot i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #10b981;
+    display: inline-block;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rev-celebrate-bit { animation: none !important; opacity: 0; }
+  }

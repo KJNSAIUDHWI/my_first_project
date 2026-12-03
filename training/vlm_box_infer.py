@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -417,6 +417,151 @@ def build_vlm_messages(
         ],
     })
     return messages
+
+
+def _estimate_stream_tokens(text: str) -> int:
+    """流式输出在服务端返回最终 usage 前的轻量 token 估算。"""
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - cjk
+    return max(1, int(round(cjk * 1.15 + other / 3.2)))
+
+
+def _stream_vlm_transport(
+    cfg: dict,
+    system_prompt: str,
+    user_text: str,
+    image_bytes: bytes,
+    timeout: float = 90.0,
+    *,
+    few_shot_examples: list[dict] | None = None,
+    on_delta: Callable[[dict], None] | None = None,
+    stream_iter: Callable[[dict], Any] | None = None,
+) -> dict:
+    """流式 VLM 传输（stream=True + include_usage），实时回调 tokens / tok_per_sec。"""
+    messages = build_vlm_messages(system_prompt, user_text, image_bytes, few_shot_examples=few_shot_examples)
+    payload: dict = {
+        "model": cfg["model"],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "temperature": 0.0,
+        "max_tokens": 1024,
+        "messages": messages,
+    }
+    if cfg.get("provider") == "doubao" or "volces.com" in cfg.get("endpoint", ""):
+        payload["thinking"] = {"type": "disabled"}
+
+    def _emit(ev: dict):
+        if on_delta:
+            try:
+                on_delta(ev)
+            except Exception:
+                pass
+
+    def _iter_objs():
+        if stream_iter is not None:
+            yield from stream_iter(payload)
+            return
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            cfg["endpoint"],
+            body,
+            {
+                "Authorization": "Bearer " + cfg["api_key"],
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "User-Agent": "AutoGradePrelabel/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/event-stream" not in ctype and "application/json" in ctype:
+                yield json.loads(resp.read().decode("utf-8", errors="replace"))
+                return
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":"):
+                    continue
+                if line.startswith("data:"):
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        yield json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+
+    t_req = time.monotonic()
+    t_first: float | None = None
+    last_emit = 0.0
+    chunks: list[str] = []
+    usage_out: dict = {}
+    exact_completion: int | None = None
+
+    _emit({"stage": "connecting", "tokens": 0, "tok_per_sec": 0.0, "elapsed_s": 0.0})
+
+    for obj in _iter_objs():
+        if not isinstance(obj, dict):
+            continue
+        u = obj.get("usage")
+        if isinstance(u, dict) and u:
+            usage_out = u
+            if u.get("completion_tokens") is not None:
+                try:
+                    exact_completion = int(u["completion_tokens"])
+                except (TypeError, ValueError):
+                    pass
+        choices = obj.get("choices") or []
+        delta_txt = ""
+        if choices and isinstance(choices[0], dict):
+            c0 = choices[0]
+            delta = c0.get("delta")
+            if isinstance(delta, dict) and delta.get("content"):
+                delta_txt = str(delta["content"])
+            elif isinstance(c0.get("message"), dict) and c0["message"].get("content"):
+                delta_txt = str(c0["message"]["content"])
+        if not delta_txt:
+            continue
+        now_m = time.monotonic()
+        if t_first is None:
+            t_first = now_m
+        chunks.append(delta_txt)
+        acc = "".join(chunks)
+        est_tok = exact_completion if exact_completion is not None else _estimate_stream_tokens(acc)
+        gen_dt = max(0.06, now_m - t_first)
+        tps = round(est_tok / gen_dt, 1)
+        if (now_m - last_emit) >= 0.08 or len(chunks) <= 3:
+            last_emit = now_m
+            _emit({
+                "stage": "streaming",
+                "delta": delta_txt,
+                "tokens": est_tok,
+                "tok_per_sec": tps,
+                "elapsed_s": round(now_m - t_req, 2),
+                "chars": len(acc),
+            })
+
+    now_end = time.monotonic()
+    content = "".join(chunks)
+    total_tok = exact_completion if exact_completion is not None else _estimate_stream_tokens(content)
+    gen_elapsed = max(0.06, now_end - (t_first or t_req))
+    final_tps = round(total_tok / gen_elapsed, 1)
+    ms = round((now_end - t_req) * 1000.0, 1)
+    _emit({
+        "stage": "done",
+        "tokens": total_tok,
+        "tok_per_sec": final_tps,
+        "elapsed_s": round(now_end - t_req, 2),
+        "chars": len(content),
+    })
+    return {
+        "ms": ms,
+        "content": content,
+        "usage": usage_out,
+        "tokens": total_tok,
+        "tok_per_sec": final_tps,
+    }
 
 
 def _default_vlm_transport(

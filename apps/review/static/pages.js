@@ -754,6 +754,13 @@ function renderLeftList() {
       edEl.title = "本页包含人工订正记录";
       subEl.appendChild(edEl);
     }
+    if (state.distilledPageIds && state.distilledPageIds.has(p.id)) {
+      const dEl = document.createElement("span");
+      dEl.className = "page-distill-dot";
+      dEl.innerHTML = "<i></i>已蒸馏";
+      dEl.title = "本页已由 API 蒸馏实时更新";
+      subEl.appendChild(dEl);
+    }
     if (state.showConf && !done && lowCnt > 0) {
       const pill = document.createElement("span");
       pill.className = "lowconf-pill-btn";

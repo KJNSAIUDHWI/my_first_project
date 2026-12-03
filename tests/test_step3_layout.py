@@ -187,18 +187,28 @@ class TestStep3LayoutContracts(unittest.TestCase):
         self.assertIn("routing-workspace", ws.classes)
         self.assertIn("card", ws.classes)
 
-        # 必备子结构：簇列表、槽位列表、交互画布、层级切换、自适应缩放、独立全宽预算执行栏
+        # 必备子结构：极简顶栏(版面胶囊 + 统一模型统计栏)、大视野缩放平移画布、右侧可折叠窄配置栏、底部按钮接力执行栏
         for req_id in (
             "routingSummaryText", "btnRoutingRecluster", "btnRoutingAutoPlan", "btnToggleRoutingPanel",
-            "routingHubBody", "rtClusterList", "rtSlotList",
-            "rtCanvasWrap", "rtCanvas", "btnRtFitMode", "btnRtPrevPage", "btnRtNextPage", "rtPageLabel",
+            "routingPreRecGuide", "routingHubBody",
+            "rtUnifiedBar", "rtLayoutPills", "rtModelBar", "btnRtJumpDefect", "btnRtToggleDrawer",
+            "rtStageShell", "rtCanvasWrap", "rtCanvas", "rtCanvasFloatBar",
+            "btnRtZoomIn", "btnRtZoomOut", "rtZoomLabel", "btnRtFitMode", "btnRtPrevPage", "btnRtNextPage", "rtPageLabel",
+            "rtConfigDrawer", "rtDrawerCore", "btnRtProbe", "rtAdvDetails", "btnRtOpenRefPicker",
             "routingExecBar", "rtEstCalls", "rtEstCost", "rtMaxCostInput", "btnRoutingStop", "btnRoutingExecute", "rtExecMsg",
+            "rtStreamProgWrap", "rtStreamBar",
         ):
             self.assertIsNotNone(ws.find_by_id(req_id), f"#routingWorkspace 缺少 #{req_id}")
 
-        # 预算执行栏独立在 #routingExecBar（不挤在左侧栏里）
+        # 确认移除旧版常驻 244px 左侧栏与常驻臃肿横向状态树
+        for removed_id in ("rtClusterList", "rtSlotList", "rtTreeDeck", "rtTreeStage", "rtFocusDrawer"):
+            self.assertIsNone(ws.find_by_id(removed_id), f"旧版冗余容器 #{removed_id} 应已移除")
+
+        # 预算执行栏独立在 #routingExecBar，且统一使用「开始蒸馏」「AI 自动配置」文案
         exec_bar = ws.find_by_id("routingExecBar")
         self.assertIs(exec_bar.parent, ws)
+        self.assertIsNotNone(exec_bar.find_by_id("btnRoutingAutoPlan"))
+        self.assertIsNotNone(exec_bar.find_by_id("btnRoutingExecute"))
 
     def test_solo_collapsed_collab_capsule_and_expandable_panel(self):
         main_area = self.view_overview.find_by_id("overviewMainArea")
@@ -258,23 +268,38 @@ class TestStep3LayoutContracts(unittest.TestCase):
         missing = sorted({nm for nm in (used_html_icons + used_js_icons) if nm not in defined_icons})
         self.assertEqual(missing, [], f"引用了 icons.js 未定义的 SVG 图标：{missing}")
 
-    def test_plan_c_horizontal_tree_probe_and_dejargonized_contracts(self):
+    def test_canvas_first_step3_and_8904_live_hotreload_contracts(self):
         ws = self.view_overview.find_by_id("routingWorkspace")
         self.assertIsNotNone(ws)
         for req_id in (
-            "rtTreeDeck", "rtTreeStage", "rtTreeSvg", "rtTreeNodes",
-            "rtFocusDrawer", "btnRtFocusApply", "btnRtFocusCancel",
-            "rtInputBar", "btnRtOpenRefPicker", "btnRtProbe",
-            "rtCompareTabs", "rtScanBeam", "rtRefModal", "btnRtPresetMenu",
+            "rtUnifiedBar", "rtModelBar", "rtConfigDrawer", "rtAdvDetails",
+            "btnRtOpenRefPicker", "btnRtProbe", "rtCompareTabs", "rtScanBeam",
+            "rtRefModal", "btnRtPresetMenu", "btnRoutingAutoPlan", "btnRoutingExecute",
         ):
-            self.assertIsNotNone(ws.find_by_id(req_id), f"方案 C 工作区缺少 #{req_id}")
+            self.assertIsNotNone(ws.find_by_id(req_id), f"新版极简工作区缺少 #{req_id}")
 
-        # 确认工作区 HTML 片段彻底去除「版面簇」与「Z1」术语
+        # 确认工作区 HTML 片段彻底去除「版面簇」「Z1」「应用到」等困惑术语
         ws_slice = self.html_text.split('<section id="routingWorkspace"', 1)[1].split('</section>', 1)[0]
         self.assertNotIn("版面簇", ws_slice)
         self.assertNotIn("Z1", ws_slice)
+        self.assertNotIn("应用到当前版面", ws_slice)
+        self.assertIn("开始蒸馏", ws_slice)
+        self.assertIn("AI 自动配置", ws_slice)
+        self.assertIn("试跑当前页", ws_slice)
         self.assertIn("带参考图", ws_slice)
         self.assertIn("纯提示词", ws_slice)
+
+        # 验证 8904 审核页接入 routing_plan SSE 热加载 + 几何礼花动效且零裸 emoji
+        rev_dir = ROOT / "apps" / "review"
+        rev_ai = (rev_dir / "static" / "ai_drawer.js").read_text(encoding="utf-8")
+        rev_css = (rev_dir / "static" / "review.css").read_text(encoding="utf-8")
+        rev_html = (rev_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn('ev.step === "routing_plan"', rev_ai)
+        self.assertIn("spawnReviewDistillCelebrateFX", rev_ai)
+        self.assertIn("revCelebrateLayer", rev_html)
+        self.assertIn("@keyframes revConfettiFly", rev_css)
+        for lbl, src in (("review/ai_drawer.js", rev_ai), ("review/review.css", rev_css)):
+            self.assertEqual(EMOJI_RE.findall(src), [], f"{lbl} 包含禁止的裸 emoji")
 
 
 if __name__ == "__main__":

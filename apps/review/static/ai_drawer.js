@@ -321,10 +321,62 @@ function renderRevAiSession(s) {
   body.innerHTML = html.join("");
   body.scrollTop = body.scrollHeight;
 }
+let _revDistillSilentTimer = null;
+let _revDistillCelebrated = new Set();
+
+function spawnReviewDistillCelebrateFX() {
+  const hostEl = $("revCelebrateLayer");
+  if (!hostEl) return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  hostEl.innerHTML = "";
+  const isIter = state.workMode === "iteration";
+  const c1 = isIter ? "#2b6cb0" : "#b8531b";
+  const c2 = isIter ? "#1e7a76" : "#d97706";
+  const c3 = isIter ? "#10b981" : "#4a7852";
+  const c4 = isIter ? "#7c3aed" : "#e07a24";
+  const pieces = [
+    { ico: "sparkles", x1: -18, y1: -16, x2: -68, y2: -58, r1: "-18deg", r2: "-48deg", color: c1 },
+    { ico: "sparkles", x1: 16,  y1: -20, x2: 52,  y2: -62, r1: "15deg",  r2: "52deg",  color: c2 },
+    { ico: "check",    x1: -34, y1: -6,  x2: -94, y2: -28, r1: "-25deg", r2: "-62deg", color: c3 },
+    { ico: "check",    x1: -2,  y1: -24, x2: -12, y2: -68, r1: "0deg",   r2: "14deg",  color: c3 },
+    { ico: "sparkles", x1: 26,  y1: -8,  x2: 74,  y2: -26, r1: "20deg",  r2: "58deg",  color: c4 },
+    { ico: "zap",      x1: -24, y1: 10,  x2: -72, y2: 24,  r1: "-10deg", r2: "-38deg", color: c2 },
+    { ico: "sparkles", x1: 28,  y1: 8,   x2: 76,  y2: 20,  r1: "12deg",  r2: "44deg",  color: c1 },
+  ];
+  pieces.forEach((p, idx) => {
+    const sp = document.createElement("span");
+    sp.className = "rev-celebrate-bit";
+    sp.innerHTML = uiIcon(p.ico, "ui-ico");
+    sp.style.left = "50%";
+    sp.style.top = "64px";
+    sp.style.color = p.color;
+    sp.style.setProperty("--tx1", p.x1 + "px");
+    sp.style.setProperty("--ty1", p.y1 + "px");
+    sp.style.setProperty("--tx2", p.x2 + "px");
+    sp.style.setProperty("--ty2", p.y2 + "px");
+    sp.style.setProperty("--rot1", p.r1);
+    sp.style.setProperty("--rot2", p.r2);
+    sp.style.animationDelay = (idx * 22) + "ms";
+    hostEl.appendChild(sp);
+  });
+  clearTimeout(hostEl._ct);
+  hostEl._ct = setTimeout(() => { hostEl.innerHTML = ""; }, 1040);
+}
+
+function _scheduleSilentDistillRefresh() {
+  if (_revDistillSilentTimer) return;
+  _revDistillSilentTimer = setTimeout(async () => {
+    _revDistillSilentTimer = null;
+    try {
+      await hotReloadResults(false);
+    } catch {}
+  }, 1100);
+}
+
 function connectReviewHubSSE() {
   if (!window.EventSource) return;
   const es = new EventSource("/api/hub/events");
-  es.onmessage = (e) => {
+  es.onmessage = async (e) => {
     try {
       const ev = JSON.parse(e.data);
       if (ev.step === "ai" && ev.ai_snapshot && ev.ai_snapshot.chat_id) {
@@ -332,6 +384,57 @@ function connectReviewHubSSE() {
         if (!REV_ACTIVE_CHAT) REV_ACTIVE_CHAT = ev.ai_snapshot.chat_id;
         renderRevAiTabs();
         if (ev.ai_snapshot.chat_id === REV_ACTIVE_CHAT) renderRevAiSession(ev.ai_snapshot);
+        return;
+      }
+      if (ev.step === "routing_plan") {
+        if (ev.action === "execute_progress") {
+          state.distillLiveJob = ev.routing_job || state.distillLiveJob;
+          if (ev.page_ok && ev.page_id) {
+            state.distilledPageIds.add(ev.page_id);
+          }
+          if (ev.routing_job && Array.isArray(ev.routing_job.completed_pages)) {
+            for (const pid of ev.routing_job.completed_pages) state.distilledPageIds.add(pid);
+          }
+          updateLiveRunBanner();
+          const cur = currentPage();
+          if (ev.page_ok && ev.page_id && cur && cur.id === ev.page_id) {
+            if (!state.boxesModified && !state.itemsModified) {
+              await hotReloadResults(false);
+              if (!_revDistillCelebrated.has(ev.page_id)) {
+                _revDistillCelebrated.add(ev.page_id);
+                spawnReviewDistillCelebrateFX();
+              }
+              const cnts = ev.page_counts || {};
+              const added = (cnts.m1 || 0) + (cnts.m2 || 0) + (cnts.m3 || 0) + (cnts.m4 || 0);
+              toast(`当前页已实时热加载蒸馏结果${added > 0 ? `（+${added} 框）` : ""}`, 2800);
+            } else {
+              renderLeftList();
+              toast("后台已完成本页蒸馏，当前有未保存修改暂不覆盖", 3200);
+            }
+          } else {
+            // 非当前页：静默标绿点并轻节流同步页面列表缓存，绝不打断当前审阅
+            renderLeftList();
+            if (ev.page_ok) _scheduleSilentDistillRefresh();
+          }
+        } else if (ev.action === "execute_done") {
+          state.distillLiveJob = null;
+          const cur = currentPage();
+          const alreadyCelebrated = Boolean(cur && _revDistillCelebrated.has(cur.id));
+          _revDistillCelebrated.clear();
+          if (ev.routing_job && Array.isArray(ev.routing_job.completed_pages)) {
+            for (const pid of ev.routing_job.completed_pages) state.distilledPageIds.add(pid);
+          }
+          updateLiveRunBanner();
+          if (!state.boxesModified && !state.itemsModified) {
+            await hotReloadResults(false);
+            if (cur && !alreadyCelebrated && state.distilledPageIds.has(cur.id)) {
+              spawnReviewDistillCelebrateFX();
+            }
+          } else {
+            renderLeftList();
+          }
+          toast(ev.message || "后台 API 蒸馏已全部完成", 3200);
+        }
       }
     } catch {}
   };

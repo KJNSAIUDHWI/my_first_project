@@ -239,6 +239,8 @@ def _format_m3_zone_reason(num_cnt: int, big_cnt: int, paired: int, unm_num: int
 def _format_m2_zone_reason(num_cnt: int, opt_cnt: int, paired: int, unm_num: int, unm_opt: int) -> str:
     if num_cnt == 0 and opt_cnt == 0:
         return "0 检出（无题号与选项）"
+    if unm_num == 0 and num_cnt > 0 and unm_opt > 0:
+        return f"题号 {paired}/{num_cnt} 全配对 · 多 {unm_opt} 杂框"
     parts = []
     if unm_num > 0:
         parts.append(f"{unm_num} 题号未配选项")
@@ -272,7 +274,7 @@ def evaluate_page_health(
 
     orphan_boxes: list[dict[str, Any]] = []
 
-    # 1) M2 选择区配对
+    # 1) M2 选择区配对：全部题号均已配对成功、仅多出未配对选项杂框时降级为温和警告(warn)，不误报红灯
     choice_slot_health: dict[str, dict[str, Any]] = {}
     eff_c_slots = choice_slots
     if eff_c_slots is None and p_choices and pw > 0 and ph > 0:
@@ -283,6 +285,7 @@ def evaluate_page_health(
     c_mapping = match_page_slots(p_choices, pw, ph, eff_c_slots or []) if (eff_c_slots and pw > 0 and ph > 0) else {}
     m2_num_tot = m2_opt_tot = m2_paired_tot = m2_unm_num = m2_unm_opt = 0
     m2_def_slots: list[str] = []
+    m2_warn_slots: list[str] = []
     for slot in (eff_c_slots or []):
         sid = slot["slot_id"]
         zbox = c_mapping.get(sid)
@@ -291,10 +294,12 @@ def evaluate_page_health(
         zb = [float(v) for v in zbox["box"]]
         local_m2 = [b for b in p_m2 if _center_in_zone(b["box"], zb, pad=6.0)]
         pr = pair_m2_boxes(local_m2)
-        is_def = bool(pr["unmatched_num"] > 0 or pr["unmatched_opt"] > 0 or (pr["num_cnt"] == 0 and pr["opt_cnt"] == 0))
+        is_hard_def = bool(pr["unmatched_num"] > 0 or (pr["num_cnt"] == 0 and pr["opt_cnt"] == 0) or (pr["num_cnt"] == 0 and pr["opt_cnt"] > 0))
+        is_extra_opt_only = bool(not is_hard_def and pr["unmatched_opt"] > 0)
+        slot_status = "defect" if is_hard_def else ("warn" if is_extra_opt_only else "ok")
         reason = _format_m2_zone_reason(pr["num_cnt"], pr["opt_cnt"], pr["paired"], pr["unmatched_num"], pr["unmatched_opt"])
         choice_slot_health[sid] = {
-            "status": "defect" if is_def else "ok",
+            "status": slot_status,
             "num_cnt": pr["num_cnt"],
             "opt_cnt": pr["opt_cnt"],
             "paired": pr["paired"],
@@ -307,12 +312,19 @@ def evaluate_page_health(
         m2_paired_tot += pr["paired"]
         m2_unm_num += pr["unmatched_num"]
         m2_unm_opt += pr["unmatched_opt"]
-        if is_def:
+        if is_hard_def:
             m2_def_slots.append(sid)
+        elif is_extra_opt_only:
+            m2_warn_slots.append(sid)
         for bx in pr["unmatched_num_boxes"]:
-            orphan_boxes.append({"cls": 2, "stage": "m2", "slot_id": sid, "box": bx, "kind": "unmatched_num", "reason": "未配对题号"})
+            orphan_boxes.append({"cls": 2, "stage": "m2", "slot_id": sid, "box": bx, "kind": "unmatched_num", "severity": "defect", "reason": "未配对题号"})
         for bx in pr["unmatched_opt_boxes"]:
-            orphan_boxes.append({"cls": 3, "stage": "m2", "slot_id": sid, "box": bx, "kind": "unmatched_opt", "reason": "未配对选项"})
+            orphan_boxes.append({
+                "cls": 3, "stage": "m2", "slot_id": sid, "box": bx,
+                "kind": "extra_opt" if is_extra_opt_only else "unmatched_opt",
+                "severity": "warn" if is_extra_opt_only else "defect",
+                "reason": "多余选项杂框" if is_extra_opt_only else "未配对选项",
+            })
 
     # 2) M3 非选区配对
     fill_slot_health: dict[str, dict[str, Any]] = {}
@@ -352,9 +364,9 @@ def evaluate_page_health(
         if is_def:
             m3_def_slots.append(sid)
         for bx in pr["unmatched_num_boxes"]:
-            orphan_boxes.append({"cls": 6, "stage": "m3", "slot_id": sid, "box": bx, "kind": "unmatched_num", "reason": "未配对大题号"})
+            orphan_boxes.append({"cls": 6, "stage": "m3", "slot_id": sid, "box": bx, "kind": "unmatched_num", "severity": "defect", "reason": "未配对大题号"})
         for bx in pr["unmatched_big_boxes"]:
-            orphan_boxes.append({"cls": 5, "stage": "m3", "slot_id": sid, "box": bx, "kind": "unmatched_big", "reason": "未配对大题框"})
+            orphan_boxes.append({"cls": 5, "stage": "m3", "slot_id": sid, "box": bx, "kind": "unmatched_big", "severity": "defect", "reason": "未配对大题框"})
 
     # 3) M4 覆盖统计（信息项，不误判 M3 健康）
     big_boxes = [b for b in p_m3 if int(b.get("cls", -1)) == 5]
@@ -363,18 +375,20 @@ def evaluate_page_health(
         if any(_center_in_zone(m4b["box"], bb["box"], pad=4.0) for m4b in p_m4):
             m4_covered += 1
 
-    overall = "defect" if (m1_defect or m2_def_slots or m3_def_slots) else "ok"
+    m2_status = "defect" if m2_def_slots else ("warn" if m2_warn_slots else "ok")
+    overall = "defect" if (m1_defect or m2_def_slots or m3_def_slots) else ("warn" if m2_warn_slots else "ok")
     return {
         "status": overall,
         "m1": {"status": "defect" if m1_defect else "ok", "choice_zones": len(p_choices), "fill_zones": len(p_fills), "reason": m1_reason},
         "m2": {
-            "status": "defect" if m2_def_slots else "ok",
+            "status": m2_status,
             "num_total": m2_num_tot,
             "opt_total": m2_opt_tot,
             "paired": m2_paired_tot,
             "unmatched_num": m2_unm_num,
             "unmatched_opt": m2_unm_opt,
             "defective_slots": m2_def_slots,
+            "warn_slots": m2_warn_slots,
         },
         "m3": {
             "status": "defect" if m3_def_slots else "ok",
@@ -667,7 +681,7 @@ def _build_cluster_slots(entries: list[dict], medoid: dict, pages_by_id: dict[st
 
 
 def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dict[str, Any]:
-    """基于版面内全部页的 1:1 配对情况，刷新 choice_slots[*].health、slots[*].health 与 cluster.health。"""
+    """基于版面内全部页的 1:1 配对与一致性统计，刷新 choice_slots[*].health、slots[*].health 与 cluster.health。"""
     c_slots = cluster.get("choice_slots") or []
     f_slots = cluster.get("slots") or []
     pids = list(cluster.get("page_ids") or [])
@@ -676,12 +690,17 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
     c_stats: dict[str, dict[str, Any]] = {
         s["slot_id"]: {
             "paired_counts": [],
+            "num_counts": [],
+            "opt_counts": [],
             "unm_num_tot": 0,
             "unm_opt_tot": 0,
             "num_tot": 0,
             "opt_tot": 0,
             "paired_tot": 0,
             "defect_pages": 0,
+            "warn_pages": 0,
+            "defect_page_ids": [],
+            "warn_page_ids": [],
             "rep": None,
         }
         for s in c_slots
@@ -689,43 +708,81 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
     f_stats: dict[str, dict[str, Any]] = {
         s["slot_id"]: {
             "paired_counts": [],
+            "num_counts": [],
+            "big_counts": [],
             "unm_num_tot": 0,
             "unm_big_tot": 0,
             "num_tot": 0,
             "big_tot": 0,
             "paired_tot": 0,
             "defect_pages": 0,
+            "missing_big_pages": 0,
+            "zero_big_pages": 0,
+            "defect_page_ids": [],
             "rep": None,
         }
         for s in f_slots
     }
 
+    total_pages = 0
     m1_def_pages = 0
+    m1_def_pids: list[str] = []
     m2_def_pages = 0
+    m2_warn_pages = 0
+    m2_def_pids: list[str] = []
+    m2_warn_pids: list[str] = []
     m3_def_pages = 0
+    m3_def_pids: list[str] = []
+    m3_page_num_totals: list[int] = []
+    m3_page_big_totals: list[int] = []
+    m2_page_num_totals: list[int] = []
     m4_box_tot = 0
+    m4_pages_with_boxes = 0
+    m4_covered_big_tot = 0
+    m4_total_big_tot = 0
     rep_eval: dict[str, Any] | None = None
 
     for pid in pids:
         pg = pages_by_id.get(pid)
         if not pg:
             continue
+        total_pages += 1
         ev = evaluate_page_health(pg, c_slots, f_slots)
         if pid == rep_pid or rep_eval is None:
             rep_eval = ev
         if ev["m1"]["status"] == "defect":
             m1_def_pages += 1
+            if len(m1_def_pids) < 20:
+                m1_def_pids.append(pid)
         if ev["m2"]["status"] == "defect":
             m2_def_pages += 1
+            if len(m2_def_pids) < 20:
+                m2_def_pids.append(pid)
+        elif ev["m2"]["status"] == "warn":
+            m2_warn_pages += 1
+            if len(m2_warn_pids) < 20:
+                m2_warn_pids.append(pid)
         if ev["m3"]["status"] == "defect":
             m3_def_pages += 1
-        m4_box_tot += int(ev["m4"]["box_count"] or 0)
+            if len(m3_def_pids) < 20:
+                m3_def_pids.append(pid)
+        m2_page_num_totals.append(int(ev["m2"]["num_total"] or 0))
+        m3_page_num_totals.append(int(ev["m3"]["num_total"] or 0))
+        m3_page_big_totals.append(int(ev["m3"]["big_total"] or 0))
+        m4_cnt = int(ev["m4"]["box_count"] or 0)
+        m4_box_tot += m4_cnt
+        if m4_cnt > 0:
+            m4_pages_with_boxes += 1
+        m4_covered_big_tot += int(ev["m4"]["covered_big"] or 0)
+        m4_total_big_tot += int(ev["m4"]["total_big"] or 0)
 
         for sid, sh in (ev.get("choice_slot_health") or {}).items():
             st = c_stats.get(sid)
             if not st:
                 continue
             st["paired_counts"].append(int(sh["paired"]))
+            st["num_counts"].append(int(sh["num_cnt"]))
+            st["opt_counts"].append(int(sh["opt_cnt"]))
             st["num_tot"] += int(sh["num_cnt"])
             st["opt_tot"] += int(sh["opt_cnt"])
             st["paired_tot"] += int(sh["paired"])
@@ -733,6 +790,12 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             st["unm_opt_tot"] += int(sh["unmatched_opt"])
             if sh["status"] == "defect":
                 st["defect_pages"] += 1
+                if len(st["defect_page_ids"]) < 20:
+                    st["defect_page_ids"].append(pid)
+            elif sh["status"] == "warn":
+                st["warn_pages"] += 1
+                if len(st["warn_page_ids"]) < 20:
+                    st["warn_page_ids"].append(pid)
             if pid == rep_pid or st["rep"] is None:
                 st["rep"] = sh
 
@@ -741,32 +804,64 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             if not st:
                 continue
             st["paired_counts"].append(int(sh["paired"]))
+            st["num_counts"].append(int(sh["num_cnt"]))
+            st["big_counts"].append(int(sh["big_cnt"]))
             st["num_tot"] += int(sh["num_cnt"])
             st["big_tot"] += int(sh["big_cnt"])
             st["paired_tot"] += int(sh["paired"])
             st["unm_num_tot"] += int(sh["unmatched_num"])
             st["unm_big_tot"] += int(sh["unmatched_big"])
+            if int(sh["unmatched_num"]) > 0:
+                st["missing_big_pages"] += 1
+            if int(sh["big_cnt"]) == 0:
+                st["zero_big_pages"] += 1
             if sh["status"] == "defect":
                 st["defect_pages"] += 1
+                if len(st["defect_page_ids"]) < 20:
+                    st["defect_page_ids"].append(pid)
             if pid == rep_pid or st["rep"] is None:
                 st["rep"] = sh
 
     any_variance_warn = False
 
-    # 汇总选择区槽位体检
+    # 汇总选择区槽位体检（严格区分当前页 vs 整批，消除“配对异常 + 配对完整 12/12”自相矛盾）
     m2_def_slots: list[str] = []
+    m2_warn_slots: list[str] = []
     for s in c_slots:
         sid = s["slot_id"]
         st = c_stats[sid]
         rep = st["rep"] or {"num_cnt": 0, "opt_cnt": 0, "paired": 0, "unmatched_num": 0, "unmatched_opt": 0, "status": "ok", "reason": ""}
+        n_matched = len(st["paired_counts"])
         mode_p = Counter(st["paired_counts"]).most_common(1)[0][0] if st["paired_counts"] else 0
-        var_pages = sum(1 for v in st["paired_counts"] if v != mode_p) if len(st["paired_counts"]) >= 3 else 0
+        mode_num = Counter(st["num_counts"]).most_common(1)[0][0] if st["num_counts"] else 0
+        num_consistent = sum(1 for v in st["num_counts"] if v == mode_num) if st["num_counts"] else 0
+        var_pages = sum(1 for v in st["paired_counts"] if v != mode_p) if n_matched >= 3 else 0
         var_warn = var_pages > 0
         if var_warn:
             any_variance_warn = True
-        status = "defect" if st["defect_pages"] > 0 else ("warn" if var_warn else "ok")
-        if status == "defect":
+        if st["defect_pages"] > 0:
+            status = "defect"
             m2_def_slots.append(sid)
+            if rep.get("status") == "defect":
+                reason = f"{rep.get('reason') or '存在配对异常'}" + (f"（整批 {st['defect_pages']}/{n_matched} 页）" if n_matched > 1 else "")
+            else:
+                reason = f"当前页 {rep['paired']}/{max(rep['num_cnt'], 1)} · 整批 {st['defect_pages']}/{n_matched} 页配对异常"
+        elif st["warn_pages"] > 0:
+            status = "warn"
+            m2_warn_slots.append(sid)
+            avg_extra = max(1, int(round(st["unm_opt_tot"] / max(1, st["warn_pages"]))))
+            if n_matched > 1:
+                reason = f"{mode_num}/{mode_num} 全配对 · {st['warn_pages']}/{n_matched} 页多 {avg_extra} 杂框"
+            else:
+                reason = rep.get("reason") or f"{rep['paired']}/{max(rep['num_cnt'], 1)} 全配对 · 多 {avg_extra} 杂框"
+        elif var_warn:
+            status = "warn"
+            m2_warn_slots.append(sid)
+            reason = f"当前页 {rep['paired']}/{rep['paired']} · {var_pages}/{n_matched} 页题数偏离"
+        else:
+            status = "ok"
+            reason = f"全批 {n_matched}/{n_matched} 页配对完整 ({mode_p} 题)" if n_matched > 1 else (rep.get("reason") or f"配对完整 {rep['paired']}/{rep['paired']}")
+
         s["health"] = {
             "status": status,
             "paired": int(rep["paired"]),
@@ -777,11 +872,17 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             "unmatched_num_total": st["unm_num_tot"],
             "unmatched_opt_total": st["unm_opt_tot"],
             "defect_pages": st["defect_pages"],
-            "matched_pages": len(st["paired_counts"]),
+            "warn_pages": st["warn_pages"],
+            "defect_page_ids": list(st["defect_page_ids"]),
+            "warn_page_ids": list(st["warn_page_ids"]),
+            "matched_pages": n_matched,
             "mode_paired": mode_p,
+            "mode_num": mode_num,
+            "num_consistent_pages": num_consistent,
             "variance_warn": var_warn,
             "variance_pages": var_pages,
-            "reason": rep.get("reason") or ("配对完整" if status == "ok" else "存在配对异常"),
+            "rep_reason": rep.get("reason") or "",
+            "reason": reason,
         }
 
     # 汇总非选区槽位体检
@@ -790,8 +891,12 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
         sid = s["slot_id"]
         st = f_stats[sid]
         rep = st["rep"] or {"num_cnt": 0, "big_cnt": 0, "paired": 0, "unmatched_num": 0, "unmatched_big": 0, "status": "ok", "reason": ""}
+        n_matched = len(st["paired_counts"])
         mode_p = Counter(st["paired_counts"]).most_common(1)[0][0] if st["paired_counts"] else 0
-        var_pages = sum(1 for v in st["paired_counts"] if v != mode_p) if len(st["paired_counts"]) >= 3 else 0
+        mode_num = Counter(st["num_counts"]).most_common(1)[0][0] if st["num_counts"] else 0
+        mode_big = Counter(st["big_counts"]).most_common(1)[0][0] if st["big_counts"] else 0
+        num_consistent = sum(1 for v in st["num_counts"] if v == mode_num) if st["num_counts"] else 0
+        var_pages = sum(1 for v in st["paired_counts"] if v != mode_p) if n_matched >= 3 else 0
         var_warn = var_pages > 0
         if var_warn:
             any_variance_warn = True
@@ -800,7 +905,23 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             m3_def_slots.append(sid)
         # 顺带更新非选区 M3 均值（避免过滤/重切后过时）
         if st["paired_counts"]:
-            s["m3_yolo_count_avg"] = round(st["big_tot"] / max(1, len(st["paired_counts"])), 2)
+            s["m3_yolo_count_avg"] = round(st["big_tot"] / max(1, n_matched), 2)
+
+        if status == "defect":
+            if n_matched > 1:
+                if st["zero_big_pages"] == n_matched:
+                    reason = f"大题号 {num_consistent}/{n_matched} 页稳定({mode_num}题) · 全批 0 大题框"
+                elif st["missing_big_pages"] > 0:
+                    reason = f"大题号 {num_consistent}/{n_matched} 页稳定({mode_num}题) · {st['defect_pages']}/{n_matched} 页漏切大题框"
+                else:
+                    reason = f"整批 {st['defect_pages']}/{n_matched} 页配对异常（当前页 {rep.get('reason') or '异常'}）"
+            else:
+                reason = rep.get("reason") or "存在配对异常"
+        elif var_warn:
+            reason = f"当前页 {rep['paired']}/{rep['paired']} · {var_pages}/{n_matched} 页题数偏离"
+        else:
+            reason = f"全批 {n_matched}/{n_matched} 页配对完整 ({mode_p} 题)" if n_matched > 1 else (rep.get("reason") or f"配对完整 {rep['paired']}/{rep['paired']}")
+
         s["health"] = {
             "status": status,
             "paired": int(rep["paired"]),
@@ -811,51 +932,97 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             "unmatched_num_total": st["unm_num_tot"],
             "unmatched_big_total": st["unm_big_tot"],
             "defect_pages": st["defect_pages"],
-            "matched_pages": len(st["paired_counts"]),
+            "missing_big_pages": st["missing_big_pages"],
+            "zero_big_pages": st["zero_big_pages"],
+            "defect_page_ids": list(st["defect_page_ids"]),
+            "matched_pages": n_matched,
             "mode_paired": mode_p,
+            "mode_num": mode_num,
+            "mode_big": mode_big,
+            "num_consistent_pages": num_consistent,
             "variance_warn": var_warn,
             "variance_pages": var_pages,
-            "reason": rep.get("reason") or ("配对完整" if status == "ok" else "存在配对异常"),
+            "rep_reason": rep.get("reason") or "",
+            "reason": reason,
         }
 
     rep_m2 = (rep_eval or {}).get("m2") or {}
     rep_m3 = (rep_eval or {}).get("m3") or {}
-    m2_status = "defect" if m2_def_slots else ("warn" if any(s.get("health", {}).get("variance_warn") for s in c_slots) else "ok")
+    m2_status = "defect" if m2_def_slots else ("warn" if (m2_warn_slots or any(s.get("health", {}).get("variance_warn") for s in c_slots)) else "ok")
     m3_status = "defect" if m3_def_slots else ("warn" if any(s.get("health", {}).get("variance_warn") for s in f_slots) else "ok")
     m1_status = "defect" if m1_def_pages > 0 else "ok"
 
+    has_any_warn = bool(any_variance_warn or m2_status == "warn" or m3_status == "warn")
     overall = "defect" if (m1_status == "defect" or m2_status == "defect" or m3_status == "defect") else (
-        "warn" if any_variance_warn else "ok"
+        "warn" if has_any_warn else "ok"
     )
     rep_unm_total = (
         int(rep_m2.get("unmatched_num", 0))
-        + int(rep_m2.get("unmatched_opt", 0))
         + int(rep_m3.get("unmatched_num", 0))
         + int(rep_m3.get("unmatched_big", 0))
     )
     if overall == "defect":
-        if rep_unm_total > 0:
+        if m3_def_pages > 0 and total_pages > 1:
+            summary_badge = f"M3 {m3_def_pages}/{total_pages} 页缺框"
+        elif rep_unm_total > 0:
             summary_badge = f"缺 {rep_unm_total} 处配对"
         else:
             def_z = len(m2_def_slots) + len(m3_def_slots)
             summary_badge = f"{max(1, def_z)} 处区域异常"
     elif overall == "warn":
-        summary_badge = "少数页题数偏离"
+        if m2_warn_pages > 0:
+            summary_badge = f"选择全配对 · {m2_warn_pages}/{max(1, total_pages)} 页多杂框"
+        else:
+            summary_badge = "少数页题数偏离"
     else:
         summary_badge = "配对完整"
+
+    m2_num_mode = Counter(m2_page_num_totals).most_common(1)[0][0] if m2_page_num_totals else 0
+    m2_qno_ok = sum(1 for v in m2_page_num_totals if v == m2_num_mode) if m2_page_num_totals else 0
+    m3_num_mode = Counter(m3_page_num_totals).most_common(1)[0][0] if m3_page_num_totals else 0
+    m3_qno_ok = sum(1 for v in m3_page_num_totals if v == m3_num_mode) if m3_page_num_totals else 0
+
+    m1_short = f"{total_pages - m1_def_pages}/{total_pages} 稳定" if total_pages else "无页"
+    if not c_slots:
+        m2_short = "无选择区"
+    elif m2_def_pages > 0:
+        m2_short = f"{m2_def_pages}/{total_pages} 页漏配"
+    elif m2_warn_pages > 0:
+        m2_short = f"全配对 · {m2_warn_pages}页杂框"
+    else:
+        m2_short = f"{total_pages}/{total_pages} 完整"
+
+    if not f_slots:
+        m3_short = "无非选区"
+    elif m3_def_pages > 0:
+        m3_short = (
+            f"号{m3_qno_ok}/{total_pages}稳 · {m3_def_pages}页缺框"
+            if m3_num_mode > 0
+            else f"{m3_def_pages}/{total_pages} 页异常"
+        )
+    else:
+        m3_short = f"{total_pages}/{total_pages} 完整"
+
+    m4_short = f"{m4_pages_with_boxes}/{total_pages} 页有细框" if m4_box_tot > 0 else "按需"
 
     health = {
         "status": overall,
         "summary_badge": summary_badge,
         "page_variance_warn": any_variance_warn,
+        "total_pages": total_pages,
         "m1": {
             "status": m1_status,
+            "total_pages": total_pages,
+            "consistent_pages": max(0, total_pages - m1_def_pages),
             "defect_pages": m1_def_pages,
+            "defect_page_ids": m1_def_pids,
             "choice_zones": len(c_slots),
             "fill_zones": len(f_slots),
+            "short_stat": m1_short,
         },
         "m2": {
             "status": m2_status,
+            "total_pages": total_pages,
             "num_total": sum(st["num_tot"] for st in c_stats.values()),
             "opt_total": sum(st["opt_tot"] for st in c_stats.values()),
             "paired": sum(st["paired_tot"] for st in c_stats.values()),
@@ -867,10 +1034,18 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             "rep_unmatched_num": int(rep_m2.get("unmatched_num", 0)),
             "rep_unmatched_opt": int(rep_m2.get("unmatched_opt", 0)),
             "defective_slots": m2_def_slots,
+            "warn_slots": m2_warn_slots,
             "defect_pages": m2_def_pages,
+            "warn_pages": m2_warn_pages,
+            "defect_page_ids": m2_def_pids,
+            "warn_page_ids": m2_warn_pids,
+            "qno_mode": m2_num_mode,
+            "qno_consistent_pages": m2_qno_ok,
+            "short_stat": m2_short,
         },
         "m3": {
             "status": m3_status,
+            "total_pages": total_pages,
             "num_total": sum(st["num_tot"] for st in f_stats.values()),
             "big_total": sum(st["big_tot"] for st in f_stats.values()),
             "paired": sum(st["paired_tot"] for st in f_stats.values()),
@@ -883,10 +1058,19 @@ def recompute_cluster_health(cluster: dict, pages_by_id: dict[str, dict]) -> dic
             "rep_unmatched_big": int(rep_m3.get("unmatched_big", 0)),
             "defective_slots": m3_def_slots,
             "defect_pages": m3_def_pages,
+            "defect_page_ids": m3_def_pids,
+            "qno_mode": m3_num_mode,
+            "qno_consistent_pages": m3_qno_ok,
+            "short_stat": m3_short,
         },
         "m4": {
             "status": "ok" if m4_box_tot > 0 else "empty",
+            "total_pages": total_pages,
             "box_count": m4_box_tot,
+            "pages_with_boxes": m4_pages_with_boxes,
+            "covered_big_total": m4_covered_big_tot,
+            "total_big_total": m4_total_big_tot,
+            "short_stat": m4_short,
         },
     }
     cluster["health"] = health
@@ -1431,8 +1615,9 @@ def ensure_plan_v2(plan: dict, rec_dir: Path, *, root: Path = ROOT) -> dict:
         if "probe" not in c:
             c["probe"] = None
 
-        # 补齐 1:1 配对体检
-        if pages_by_id and (not c.get("health") or "m3" not in (c.get("health") or {})):
+        # 补齐或升级 1:1 配对体检与批次级一致性统计
+        cur_h = c.get("health") if isinstance(c.get("health"), dict) else {}
+        if pages_by_id and (not cur_h or "m3" not in cur_h or "short_stat" not in (cur_h.get("m3") or {})):
             recompute_cluster_health(c, pages_by_id)
         c["distill_summary"] = summarize_cluster_distill(c)
 

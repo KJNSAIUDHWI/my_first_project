@@ -345,6 +345,61 @@ class TestLayoutClusterAndPrimitives(unittest.TestCase):
             self.assertEqual(ev["orphan_boxes"][0]["cls"], 6)
             self.assertEqual(ev["orphan_boxes"][0]["slot_id"], "z1")
 
+    def test_m2_extra_option_only_downgrades_to_warn_and_batch_stats_clear(self):
+        """选择题全题号 100% 配对、仅部分页多 1 个杂框选项时应降级为温和 warn，且整批统计不与当前页矛盾。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_dir = Path(tmp) / "recognized"
+            (rec_dir / "pages").mkdir(parents=True)
+            pages = []
+            for idx in range(3):
+                pid = f"p{idx:03d}"
+                img = rec_dir / "pages" / f"{pid}.jpg"
+                _make_exam_img(img, "A")
+                boxes = [
+                    {"cls": 1, "box": [100, 100, 900, 380]},
+                    {"cls": 2, "box": [130, 140, 165, 175]},
+                    {"cls": 3, "box": [175, 140, 340, 175]},
+                    {"cls": 2, "box": [130, 210, 165, 245]},
+                    {"cls": 3, "box": [175, 210, 340, 245]},
+                    {"cls": 4, "box": [100, 420, 900, 830]},
+                    {"cls": 6, "box": [125, 455, 160, 490]},
+                    {"cls": 6, "box": [125, 650, 160, 685]},
+                ]
+                if idx == 1:
+                    # 仅 p001 选择区多 1 个无害印刷字杂框选项（cls=3）
+                    boxes.append({"cls": 3, "box": [420, 110, 560, 130]})
+                if idx == 0:
+                    # p000 非选区 2 个大题框完整；p001 / p002 漏切第 2 个大题框
+                    boxes.append({"cls": 5, "box": [120, 450, 860, 610]})
+                    boxes.append({"cls": 5, "box": [120, 645, 860, 800]})
+                else:
+                    boxes.append({"cls": 5, "box": [120, 450, 860, 610]})
+                pages.append({
+                    "id": pid, "name": pid, "image": f"pages/{pid}.jpg",
+                    "width": 1000, "height": 1400, "boxes": boxes, "items": [],
+                })
+            (rec_dir / "results.json").write_text(json.dumps({"pages": pages}, ensure_ascii=False), encoding="utf-8")
+
+            plan = layout_cluster.build_initial_routing_plan("batch_warn", rec_dir, root=Path(tmp))
+            cl = plan["clusters"][0]
+            h = cl["health"]
+            # M2 必须为温和 warn（不是红灯 defect！），且明确说明 2/2 全配对 + 1/3 页多杂框
+            self.assertEqual(h["m2"]["status"], "warn")
+            self.assertEqual(h["m2"]["defect_pages"], 0)
+            self.assertEqual(h["m2"]["warn_pages"], 1)
+            self.assertEqual(h["m2"]["warn_page_ids"], ["p001"])
+            self.assertEqual(cl["choice_slots"][0]["health"]["status"], "warn")
+            self.assertIn("全配对", cl["choice_slots"][0]["health"]["reason"])
+            self.assertIn("1/3", cl["choice_slots"][0]["health"]["reason"])
+
+            # M3 大题号 3/3 页稳定一致，2/3 页缺框，并给出可跳转异常页列表
+            self.assertEqual(h["m3"]["status"], "defect")
+            self.assertEqual(h["m3"]["qno_consistent_pages"], 3)
+            self.assertEqual(h["m3"]["qno_mode"], 2)
+            self.assertEqual(h["m3"]["defect_pages"], 2)
+            self.assertEqual(h["m3"]["defect_page_ids"], ["p001", "p002"])
+            self.assertIn("3/3", h["m3"]["short_stat"])
+
 
 if __name__ == "__main__":
     unittest.main()

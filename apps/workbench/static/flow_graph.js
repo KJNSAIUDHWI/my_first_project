@@ -352,12 +352,23 @@ const PipeFlow = (() => {
 })();
 
 let _resizeRaf = 0;
-window.addEventListener('resize', () => {
+function _scheduleFlowRelayout() {
   if (_resizeRaf) cancelAnimationFrame(_resizeRaf);
   _resizeRaf = requestAnimationFrame(() => {
     _resizeRaf = 0;
     if (CURRENT_VIEW === 'check') drawEnvArchConnectors(true);
     if (CURRENT_VIEW === 'overview') PipeFlow.relayout(true);
   });
-});
+}
+window.addEventListener('resize', _scheduleFlowRelayout);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', _scheduleFlowRelayout);
+}
+if (typeof ResizeObserver !== 'undefined') {
+  const _dagStageRo = new ResizeObserver(_scheduleFlowRelayout);
+  ['envDagStage', 'envArchStage', 'pipeArchStage'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) _dagStageRo.observe(el);
+  });
+}
 

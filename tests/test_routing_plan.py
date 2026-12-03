@@ -399,6 +399,83 @@ class TestRoutingPlanAndDistillation(unittest.TestCase):
             self.assertEqual(disk_cfg["distill"]["default_input_mode"], "with_ref")
             self.assertAlmostEqual(disk_cfg["distill"]["max_cost_cny"], 6.5)
 
+    def test_streaming_auto_plan_tok_per_sec_and_per_page_atomic_flush(self):
+        """验证 AI 自动配置真流式 tok/s SSE 与蒸馏执行逐页原子落盘 results.json（不等全部完成才刷新）。"""
+        from training import vlm_box_infer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batches = root / "batches"
+            rec_dir = _seed_batch(batches, "20261203_stream")
+            state = wb_serve.WorkbenchState(root=root, batches_root=batches, port=0)
+            state.routing_get_plan(auto_cluster=True)
+
+            # 1) 验证 _stream_vlm_transport 真流式解析与 tok/s 回调
+            deltas_seen = []
+            fake_chunks = [
+                {"choices": [{"delta": {"content": '{"slots":[{"slot_id":"z1","m3_engine":"yolo","reason":"完整"},'}}]},
+                {"choices": [{"delta": {"content": '{"slot_id":"z2","m3_engine":"vlm_api","m3_classes":[5],"reason":"缺框"}]}'}}]},
+                {"choices": [], "usage": {"prompt_tokens": 500, "completion_tokens": 42}},
+            ]
+            cfg_mock = {"provider": "mock", "model": "mock-vlm", "endpoint": "http://mock", "api_key": "mock"}
+            stream_res = vlm_box_infer._stream_vlm_transport(
+                cfg_mock, "sys", "usr", b"img",
+                on_delta=lambda d: deltas_seen.append(d),
+                stream_iter=lambda payload: iter(fake_chunks),
+            )
+            self.assertEqual(stream_res["tokens"], 42)
+            self.assertGreater(stream_res["tok_per_sec"], 0.0)
+            self.assertTrue(any(d.get("stage") == "streaming" and d.get("tok_per_sec", 0) > 0 for d in deltas_seen))
+
+            # 2) 验证 routing_auto_plan 透传 on_delta 发射 auto_plan_stream SSE
+            q = state.bus.subscribe()
+
+            def fake_stream_auto_tx(cfg, sp, up, raw, on_delta=None):
+                if on_delta:
+                    on_delta({"stage": "streaming", "tokens": 20, "tok_per_sec": 48.5, "elapsed_s": 0.4})
+                return stream_res
+
+            ap = state.routing_auto_plan({}, transport=fake_stream_auto_tx, sync=True, pace_seconds=0.0)
+            self.assertTrue(ap["ok"])
+            self.assertEqual(ap["api_recommended"], 1)
+
+            stream_evts = []
+            while not q.empty():
+                stream_evts.append(q.get_nowait())
+            ap_streams = [e for e in stream_evts if e.get("step") == "routing_plan" and e.get("action") == "auto_plan_stream"]
+            self.assertTrue(len(ap_streams) >= 1)
+            self.assertAlmostEqual(ap_streams[0]["tok_per_sec"], 48.5, places=1)
+
+            # 3) 验证 routing_execute 逐页原子落盘 results.json（第 1 页刚完，磁盘即可读到第 1 页新框！）
+            res_path = rec_dir / "results.json"
+            mid_disk_saw_p0_vlm = []
+            call_seq = [0]
+
+            def fake_incremental_box_tx(cfg, sp, up, raw):
+                call_seq[0] += 1
+                if call_seq[0] == 2:
+                    # 第 2 页调用开始时，第 1 页必须已经原子落盘到 results.json！
+                    disk_mid = json.loads(res_path.read_text(encoding="utf-8"))
+                    p0_vlm = [b for b in disk_mid["pages"][0]["boxes"] if b.get("source") == "vlm_api"]
+                    mid_disk_saw_p0_vlm.append(len(p0_vlm))
+                return {
+                    "ms": 10.0,
+                    "usage": {"prompt_tokens": 500, "completion_tokens": 50},
+                    "content": json.dumps({"blocks": [{"q": "20", "box": [20, 50, 960, 480]}]}),
+                }
+
+            ex = state.routing_execute({"concurrency": 1}, transport=fake_incremental_box_tx, sync=True)
+            self.assertTrue(ex["ok"])
+            self.assertEqual(mid_disk_saw_p0_vlm, [1], "第 1 页蒸馏完成后必须立刻原子落盘到 results.json")
+
+            exec_evts = []
+            while not q.empty():
+                exec_evts.append(q.get_nowait())
+            prog_evts = [e for e in exec_evts if e.get("step") == "routing_plan" and e.get("action") == "execute_progress"]
+            self.assertEqual(len(prog_evts), 3)
+            self.assertEqual([e.get("page_id") for e in prog_evts], ["p000", "p001", "p002"])
+            self.assertTrue(all(e.get("page_ok") is True and e.get("flushed") is True for e in prog_evts))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import inspect
 import io
 import json
 import threading
@@ -22,6 +23,7 @@ from training import ref_examples
 from training.vlm_box_infer import (
     _compute_cost_cny,
     _default_vlm_transport,
+    _stream_vlm_transport,
     infer_m1_vlm_on_image,
     infer_m2_vlm_on_image,
     infer_m3_vlm_on_image,
@@ -30,21 +32,25 @@ from training.vlm_box_infer import (
     resolve_vlm_price,
 )
 
-AUTO_PLAN_SYSTEM_PROMPT = """你是试卷版面质检与蒸馏路由专家。
-你看到的是一张同版面试卷的代表页：
-- **蓝色/红色粗框 + 标签（非选区 1 / z1, 非选区 2 / z2, ...）** 是 M1 识别出的各个「非选答题区」；
-- **绿色细框** 是当前免费本地 M3 YOLO 在这些区内切出的「大题框」；
-- **红色虚线标出的孤儿框** 是本地 1:1 配对体检发现的未配对大题号或未配对大题框。
+AUTO_PLAN_SYSTEM_PROMPT = """你是试卷 M3 蒸馏配置专家。请根据代表页画面和整批本地统计，直接输出精简的蒸馏配置 JSON（不要任何解释长文）。
+画面图例：
+- **蓝色/红色粗框 + 标签（z1 / 非选区 1, z2 / 非选区 2, ...）**：M1 切出的非选答题区；
+- **绿色细框**：当前免费本地 M3 YOLO 切出的「大题框 (cls=5)」；
+- **红色细框**：当前本地 M3 YOLO 切出的「大题号 (cls=6)」。
 
-请你结合本地 1:1 配对体检结果与画面实景，逐一检查每一个非选区槽位（z1, z2, ...），判断该区当前的**本地 M3 YOLO**是否足够好用：
-1. 如果该区 1:1 配对完整且绿框完整包住所有大题（没有漏题、粘连或截断电路图/实验图），则**保留本地 YOLO**（`m3_engine: "yolo"`，省钱！）。
-2. 只有当该区出现**未配对大题号/大题框、明显漏题、错切、重叠碎框、多题合并或严重截断附图**时，才切换为 **API 蒸馏标框**（`m3_engine: "vlm_api"`）。
-3. 若该区本地大题号(6)基本准确、只是大题框(5)漏切或错切，可在 `m3_classes` 中返回 `[5]`（仅补大题框，省钱且保留精准大题号）；若大题号也不准则返回 `[5, 6]`。
-4. **重要领域规则**：试卷中的「作图题」（如“四、作图题”）在 M1 阶段刻意不画框，**绝不要因为作图题无框而误选其他区**。
-5. 默认不开启 M4（`m4_engine: "skip"`），除非用户明确要求或该题是极复杂多空实验题。
+判定规则：
+1. 聚焦检查每个非选区（z1, z2, ...）的本地 **M3 YOLO** 是否达标：
+   - 整批大题框基本完整且绿框包住所有大题（无漏切、无多题合并、无截断实验/电路图）→ 保留本地 YOLO（`m3_engine: "yolo"`，省钱）。
+   - 出现明显漏切大题框、0 框、错切、重叠碎框或截断附图 → 切换 API 蒸馏（`m3_engine: "vlm_api"`）。
+2. 类别选择（`m3_classes`）：
+   - 若该区本地大题号(6)在整批高度稳定准确，仅大题框(5)漏切/错切 → 必须返回 `[5]`（仅补大题框，保留高精度本地大题号）；
+   - 仅当大题号(6)本身也漏检或错检时才返回 `[5, 6]`。
+3. **重要防误报规则**：
+   - 试卷中的「作图题」在 M1 阶段刻意不画框，**绝不要因此误选其他区**；
+   - 默认不要自动开启 M4（`m4_engine: "skip"`），应先人工审核确认 M3 大题框后再按需做 M4。
 
-严格返回合法 JSON，不要输出多余说明：
-{"slots":[{"slot_id":"z1","m3_engine":"yolo","m3_classes":[5],"m4_engine":"skip","confidence":0.92,"reason":"15字以内简短中文理由"}]}"""
+只返回合法 JSON：
+{"slots":[{"slot_id":"z1","m3_engine":"yolo","m3_classes":[5],"m4_engine":"skip","confidence":0.95,"reason":"12字以内短原因"}]}"""
 
 
 def _load_font(size: int = 18):
@@ -1220,9 +1226,9 @@ class WorkbenchRoutingMixin:
         *,
         transport: Callable | None = None,
         sync: bool = False,
-        pace_seconds: float = 0.35,
+        pace_seconds: float = 0.2,
     ) -> dict:
-        """一键 AI 体检与分配演播：实时通过 SSE 推送扫光体检 -> 标红配对缺陷 -> 逐节点点亮横向状态树。"""
+        """AI 自动配置（流式输出 tok/s）：聚焦检查各版面代表页 M3 本地 YOLO 质量，直接返回并应用结构化蒸馏配置 JSON。"""
         active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
         plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
         assert plan is not None
@@ -1244,7 +1250,7 @@ class WorkbenchRoutingMixin:
 
         with self._lock:
             if self.routing_job.get("running"):
-                return {"ok": False, "error": "当前已有蒸馏选区或 API 标框任务运行中，请稍候"}
+                return {"ok": False, "error": "当前已有蒸馏配置或 API 标框任务运行中，请稍候"}
             self._routing_cancel.clear()
             self.routing_job = {
                 "running": True,
@@ -1253,22 +1259,62 @@ class WorkbenchRoutingMixin:
                 "vlm_profile": vlm_summary,
                 "total": len(clusters),
                 "done": 0,
+                "tokens": 0,
+                "tok_per_sec": 0.0,
                 "cost_cny": 0.0,
                 "status": "running",
-                "message": f"AI 正在体检并分配 {len(clusters)} 个版面...",
-                "logs": [f"[{core.now_str()}] 启动一键 AI 体检与分配（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，共 {len(clusters)} 个版面）"],
+                "message": f"AI 正在分析 {len(clusters)} 个版面的本地 M3 效果...",
+                "logs": [f"[{core.now_str()}] 启动 AI 自动配置（模型：{vlm_summary['label']} / {vlm_summary['model']}，共 {len(clusters)} 个版面）"],
                 "errors": [],
             }
 
         def _run() -> dict:
-            tx = transport or _default_vlm_transport
             price = resolve_vlm_price(cfg, root=self.root)
             results = core.read_json(rec_dir / "results.json", {}) or {}
             pages_by_id = {str(p.get("id") or ""): p for p in (results.get("pages") or [])}
             total_cost = 0.0
             api_recommended = 0
 
-            self.routing_set_switches({"batch_id": active["batch_id"], "api_prelabel_enabled": True}, source="ai")
+            def _call_auto_plan_vlm(cid: str, user_txt: str, img_bytes: bytes) -> dict:
+                def _on_delta(ev: dict):
+                    tps = float(ev.get("tok_per_sec") or 0.0)
+                    toks = int(ev.get("tokens") or 0)
+                    elapsed_s = float(ev.get("elapsed_s") or 0.0)
+                    with self._lock:
+                        self.routing_job["tokens"] = toks
+                        self.routing_job["tok_per_sec"] = tps
+                        self.routing_job["message"] = (
+                            f"AI 分析中 · {tps:.1f} tok/s" if tps > 0 else "AI 连接模型分析中..."
+                        )
+                        snap_now = self.routing_job_snapshot()
+                    self.bus.publish({
+                        "source": "ai",
+                        "step": "routing_plan",
+                        "action": "auto_plan_stream",
+                        "status": "running",
+                        "batch_id": active["batch_id"],
+                        "cluster_id": cid,
+                        "stage": str(ev.get("stage") or "streaming"),
+                        "tokens": toks,
+                        "tok_per_sec": tps,
+                        "elapsed_s": elapsed_s,
+                        "routing_job": snap_now,
+                        "message": snap_now["message"],
+                    })
+
+                if transport is None:
+                    return _stream_vlm_transport(
+                        cfg, AUTO_PLAN_SYSTEM_PROMPT, user_txt, img_bytes, on_delta=_on_delta,
+                    )
+                try:
+                    sig = inspect.signature(transport)
+                    params = sig.parameters
+                    has_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    if "on_delta" in params or has_kw:
+                        return transport(cfg, AUTO_PLAN_SYSTEM_PROMPT, user_txt, img_bytes, on_delta=_on_delta)
+                except (TypeError, ValueError):
+                    pass
+                return transport(cfg, AUTO_PLAN_SYSTEM_PROMPT, user_txt, img_bytes)
 
             for idx, cl in enumerate(clusters):
                 if self._routing_cancel.is_set():
@@ -1282,7 +1328,6 @@ class WorkbenchRoutingMixin:
                 if not img_path.is_file():
                     continue
 
-                # 演播阶段 1：切换视图 + 画布扫光扫描
                 self.routing_set_view({
                     "batch_id": active["batch_id"],
                     "cluster_id": cid,
@@ -1290,7 +1335,7 @@ class WorkbenchRoutingMixin:
                     "level": "m3",
                     "highlight_slot": "",
                     "actor": "ai",
-                    "message": f"AI 正在扫描 {cl['label']}（{cl['count']} 页）1:1 配对健康...",
+                    "message": f"AI 正在检查 {cl['label']}（{cl['count']} 页）M3 标框质量...",
                 }, source="ai")
                 self.bus.publish({
                     "source": "ai",
@@ -1300,46 +1345,29 @@ class WorkbenchRoutingMixin:
                     "batch_id": active["batch_id"],
                     "cluster_id": cid,
                     "page_id": rep_pid,
-                    "message": f"正在扫描 {cl['label']} 配对完整性...",
+                    "message": f"正在分析 {cl['label']} M3 质量...",
                 })
-                if pace_seconds > 0:
-                    time.sleep(min(0.45, pace_seconds))
-
-                # 演播阶段 2：汇报本地 1:1 配对体检结果（标红孤儿框与异常区）
-                cl_health = cl.get("health") or {}
-                m3_def_slots = (cl_health.get("m3") or {}).get("defective_slots") or []
-                m2_def_slots = (cl_health.get("m2") or {}).get("defective_slots") or []
-                self.bus.publish({
-                    "source": "ai",
-                    "step": "routing_plan",
-                    "action": "defects_found",
-                    "status": "running",
-                    "batch_id": active["batch_id"],
-                    "cluster_id": cid,
-                    "page_id": rep_pid,
-                    "defective_m2": m2_def_slots,
-                    "defective_m3": m3_def_slots,
-                    "summary_badge": cl_health.get("summary_badge") or "",
-                    "message": f"{cl['label']} 本地配对体检：{cl_health.get('summary_badge') or '已完成'}",
-                })
-                if pace_seconds > 0:
-                    time.sleep(min(0.35, pace_seconds))
 
                 try:
                     if cl.get("slots"):
                         img_bytes = _render_auto_plan_overlay(img_path, rep_page, cl["slots"])
-                        slot_summary = ", ".join(
-                            f"{s['slot_id']}({s.get('display_name') or s['slot_id']}: {(s.get('health') or {}).get('reason') or '未知'})"
+                        slot_summary = "; ".join(
+                            f"{s['slot_id']}({s.get('display_name') or s['slot_id']}: {(s.get('health') or {}).get('reason') or '未知'}, "
+                            f"当前页大题号{(s.get('health') or {}).get('num_cnt', 0)}/大题框{(s.get('health') or {}).get('big_cnt', 0)})"
                             for s in cl["slots"]
                         )
                         user_txt = (
-                            f"当前为 {cl['label']}（共 {cl['count']} 页），各非选区 1:1 配对体检如下：{slot_summary}。"
-                            "请判断哪些区域保留 yolo、哪些需要切 vlm_api 及所需类别，只返回 JSON："
+                            f"当前为 {cl['label']}（共 {cl['count']} 页），各非选区整批统计：{slot_summary}。"
+                            "请判断哪些区域保留 yolo、哪些需要 M3 API 蒸馏及类别，仅输出 JSON："
                         )
-                        resp = tx(cfg, AUTO_PLAN_SYSTEM_PROMPT, user_txt, img_bytes)
+                        resp = _call_auto_plan_vlm(cid, user_txt, img_bytes)
                         usage = resp.get("usage") or {}
                         cost = _compute_cost_cny(usage, price)
                         total_cost = round(total_cost + cost, 6)
+                        if resp.get("tok_per_sec") is not None:
+                            with self._lock:
+                                self.routing_job["tok_per_sec"] = float(resp.get("tok_per_sec") or 0.0)
+                                self.routing_job["tokens"] = int(resp.get("tokens") or 0)
                         parsed, _ = tolerant_json(str(resp.get("content") or ""))
                         slot_decisions = (parsed.get("slots") if isinstance(parsed, dict) else []) or []
 
@@ -1352,15 +1380,15 @@ class WorkbenchRoutingMixin:
                                 continue
                             m3_e = "vlm_api" if str(dec.get("m3_engine") or "").strip().lower() == "vlm_api" else "yolo"
                             m4_e = "vlm_api" if str(dec.get("m4_engine") or "").strip().lower() == "vlm_api" else "skip"
-                            reason = str(dec.get("reason") or ("建议 API 补框" if m3_e == "vlm_api" else "本地 YOLO 配对完整")).strip()[:100]
+                            reason = str(dec.get("reason") or ("建议 M3 补框" if m3_e == "vlm_api" else "本地 YOLO 完整")).strip()[:100]
                             conf = dec.get("confidence")
                             m3_cls = dec.get("m3_classes") if isinstance(dec.get("m3_classes"), list) else None
                             if m3_e == "vlm_api":
                                 api_recommended += 1
                             if pace_seconds > 0:
-                                time.sleep(pace_seconds)
+                                time.sleep(min(0.25, pace_seconds))
                             disp_name = valid_sids[sid].get("display_name") or sid
-                            sel_msg = f"AI 判定 {cl['label']}·{disp_name} → {'M3 API' if m3_e == 'vlm_api' else '保留本地 YOLO'}（{reason}）"
+                            sel_msg = f"AI 配置 {disp_name} → {'M3 API' if m3_e == 'vlm_api' else '本地 YOLO'}（{reason}）"
                             sel_res = self.routing_select_slot({
                                 "batch_id": active["batch_id"],
                                 "cluster_id": cid,
@@ -1373,7 +1401,6 @@ class WorkbenchRoutingMixin:
                                 "actor": "ai",
                                 "message": sel_msg,
                             }, source="ai")
-                            # 演播阶段 3：同步发射横向状态树高亮步骤事件
                             self.bus.publish({
                                 "source": "ai",
                                 "step": "routing_plan",
@@ -1395,31 +1422,36 @@ class WorkbenchRoutingMixin:
                 with self._lock:
                     self.routing_job["done"] = idx + 1
                     self.routing_job["cost_cny"] = total_cost
-                    self.routing_job["logs"].append(f"[{core.now_str()}] 已评估 {cl['label']}（累计评估花费 ¥{total_cost:.4f}）")
+                    self.routing_job["logs"].append(f"[{core.now_str()}] 已评估 {cl['label']}（累计花费 ¥{total_cost:.4f}）")
 
             latest = self._load_or_init_plan(active, rec_dir, auto_cluster=False)
             est = (latest or {}).get("estimate") or {}
-            fin_msg = (
-                f"AI 体检分配完成：推荐 {api_recommended} 个异常区走 API 蒸馏"
-                f"（预计 {est.get('total_api_calls', 0)} 次调用 · ¥{est.get('est_cost_cny', 0):.4f}），"
-                "建议先点「① 单图探测当前页」验证效果后再放量。"
-            )
+            if api_recommended > 0:
+                fin_msg = (
+                    f"AI 已配置 {api_recommended} 个待蒸馏区（预计 {est.get('total_api_calls', 0)} 次调用 · ¥{est.get('est_cost_cny', 0):.4f}），"
+                    "可点击「开始蒸馏」或先点画布区域试跑单页。"
+                )
+            else:
+                fin_msg = "本地 YOLO 已完整，无需 API 蒸馏（如需局部微调可直接在画布点击对应区域）。"
             with self._lock:
                 self.routing_job.update({
                     "running": False,
                     "status": "done",
                     "cost_cny": total_cost,
+                    "api_recommended": api_recommended,
                     "message": fin_msg,
                 })
                 self.routing_job["logs"].append(f"[{core.now_str()}] {fin_msg}")
+                final_snap = self.routing_job_snapshot()
             self.bus.publish({
                 "source": "ai",
                 "step": "routing_plan",
                 "action": "auto_plan_done",
                 "status": "ready",
                 "batch_id": active["batch_id"],
+                "api_recommended": api_recommended,
                 "plan": latest,
-                "routing_job": self.routing_job_snapshot(),
+                "routing_job": final_snap,
                 "message": fin_msg,
             })
             return {"ok": True, "plan": latest, "cost_cny": total_cost, "api_recommended": api_recommended, "message": fin_msg}
@@ -1437,7 +1469,7 @@ class WorkbenchRoutingMixin:
         transport: Callable | None = None,
         sync: bool = False,
     ) -> dict:
-        """批量增量 API 蒸馏执行器：支持全四级细粒度替换、按版面或全批执行，并自动零扣费复用匹配的单图探测结果。"""
+        """批量增量 API 蒸馏执行器：全四级细粒度替换、逐页实时原子落盘 results.json、SSE 实时推页并自动复用匹配的单图探测结果。"""
         active, rec_dir = self._resolve_routing_batch(body.get("batch_id"))
         plan = self._load_or_init_plan(active, rec_dir, auto_cluster=True)
         assert plan is not None
@@ -1450,7 +1482,7 @@ class WorkbenchRoutingMixin:
             if layout_cluster.cluster_has_api_tasks(cl):
                 target_clusters.append(cl)
         if not target_clusters:
-            return {"ok": False, "error": "当前未配置任何需要走 API 蒸馏的节点（全部保持免费本地 YOLO）"}
+            return {"ok": False, "error": "当前未选择任何需要蒸馏的区域或模型（请先点击画布区域配置，或点击「AI 自动配置」）"}
 
         req_profile = str(body.get("vlm_profile") or "").strip() or None
         if transport is not None:
@@ -1501,9 +1533,11 @@ class WorkbenchRoutingMixin:
                 "cost_cny": 0.0,
                 "max_cost_cny": max_cost,
                 "stopped_by": "",
+                "last_page_id": "",
+                "completed_pages": [],
                 "status": "running",
-                "message": f"正在对 {len(page_tasks)} 页执行增量 API 蒸馏...",
-                "logs": [f"[{core.now_str()}] 启动增量 API 蒸馏（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，{len(page_tasks)} 页，并发 {concurrency}）"],
+                "message": f"正在蒸馏 {len(page_tasks)} 页...",
+                "logs": [f"[{core.now_str()}] 开始流式 API 蒸馏（锁定模型：{vlm_summary['label']} / {vlm_summary['model']}，{len(page_tasks)} 页，并发 {concurrency}）"],
                 "errors": [],
             }
 
@@ -1514,6 +1548,15 @@ class WorkbenchRoutingMixin:
             res_lock = threading.Lock()
             stop_flag = threading.Event()
             vlm_model = str(cfg.get("model") or "")
+
+            def _sync_stats_and_flush_locked():
+                """在已持有 res_lock 内刷新 stats 并原子写盘 results.json，让 8904 与画布实时立即可见。"""
+                stats = results.get("stats")
+                if isinstance(stats, dict):
+                    all_items = [it for p in (results.get("pages") or []) for it in (p.get("items") or [])]
+                    stats["fill_items"] = sum(1 for it in all_items if it.get("kind") == "fill")
+                    stats["items_with_transcription"] = sum(1 for it in all_items if "transcription" in it and it.get("transcription"))
+                save_json(results_path, results)
 
             def _process_page(pid: str, cl: dict):
                 if stop_flag.is_set() or self._routing_cancel.is_set():
@@ -1531,6 +1574,9 @@ class WorkbenchRoutingMixin:
 
                 dc = cl.get("distill_config") or layout_cluster.default_cluster_distill_config(distill_defaults)
                 reused_probe = False
+                page_ok = False
+                page_counts: dict[str, int] = {"m1": 0, "m2": 0, "m3": 0, "m4": 0}
+                page_flushed = False
                 try:
                     # 优先零重复扣费复用匹配的单图探测结果
                     probe = cl.get("probe")
@@ -1597,16 +1643,23 @@ class WorkbenchRoutingMixin:
                                 save_json(page_file, pf)
                             except Exception:
                                 pass
+                        # 逐页原子落盘 results.json，确保 8904 与画布收到 SSE 的瞬间就能读到最新框！
+                        _sync_stats_and_flush_locked()
+                        page_flushed = True
+                        page_ok = True
                         cnts = out["counts"]
+                        page_counts = {k: int(cnts.get(k, 0)) for k in ("m1", "m2", "m3", "m4")}
                         self.routing_job["succeeded"] += 1
                         if reused_probe:
                             self.routing_job["reused_probe_pages"] += 1
-                        self.routing_job["m1_boxes_added"] += int(cnts.get("m1", 0))
-                        self.routing_job["m2_boxes_added"] += int(cnts.get("m2", 0))
-                        self.routing_job["m3_boxes_added"] += int(cnts.get("m3", 0))
-                        self.routing_job["m4_boxes_added"] += int(cnts.get("m4", 0))
+                        self.routing_job["m1_boxes_added"] += page_counts["m1"]
+                        self.routing_job["m2_boxes_added"] += page_counts["m2"]
+                        self.routing_job["m3_boxes_added"] += page_counts["m3"]
+                        self.routing_job["m4_boxes_added"] += page_counts["m4"]
                         self.routing_job["cost_cny"] = round(self.routing_job["cost_cny"] + float(out.get("cost_cny") or 0.0), 6)
                         self.routing_job["done"] += 1
+                        self.routing_job["last_page_id"] = pid
+                        self.routing_job["completed_pages"].append(pid)
                         if max_cost > 0 and self.routing_job["cost_cny"] >= max_cost:
                             self.routing_job["stopped_by"] = "budget"
                             stop_flag.set()
@@ -1624,8 +1677,13 @@ class WorkbenchRoutingMixin:
                     "action": "execute_progress",
                     "status": "running",
                     "batch_id": active["batch_id"],
+                    "cluster_id": cl["cluster_id"],
+                    "page_id": pid,
+                    "page_ok": page_ok,
+                    "page_counts": page_counts,
+                    "flushed": page_flushed,
                     "routing_job": snap,
-                    "message": f"增量 API 蒸馏：{snap['done']}/{snap['total']} 页（新增 {snap['m1_boxes_added'] + snap['m2_boxes_added'] + snap['m3_boxes_added'] + snap['m4_boxes_added']} 框 · ¥{snap['cost_cny']:.4f}）",
+                    "message": f"蒸馏中 {snap['done']}/{snap['total']} 页（{pid} · 新增 {snap['m1_boxes_added'] + snap['m2_boxes_added'] + snap['m3_boxes_added'] + snap['m4_boxes_added']} 框 · ¥{snap['cost_cny']:.4f}）",
                 })
 
             with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -1636,12 +1694,8 @@ class WorkbenchRoutingMixin:
                         self.routing_job["stopped_by"] = "cancelled"
                         stop_flag.set()
 
-            stats = results.get("stats")
-            if isinstance(stats, dict):
-                all_items = [it for p in (results.get("pages") or []) for it in (p.get("items") or [])]
-                stats["fill_items"] = sum(1 for it in all_items if it.get("kind") == "fill")
-                stats["items_with_transcription"] = sum(1 for it in all_items if "transcription" in it and it.get("transcription"))
-            save_json(results_path, results)
+            with res_lock:
+                _sync_stats_and_flush_locked()
 
             exec_summary = {
                 "finished_at": datetime.now().isoformat(timespec="seconds"),
@@ -1670,9 +1724,9 @@ class WorkbenchRoutingMixin:
             for lbl, key in (("M1", "m1_boxes_added"), ("M2", "m2_boxes_added"), ("M3", "m3_boxes_added"), ("M4", "m4_boxes_added")):
                 if exec_summary[key]:
                     parts.append(f"{lbl} +{exec_summary[key]}")
-            reuse_note = f"（复用 {exec_summary['reused_probe_pages']} 页单图探测，零重复扣费）" if exec_summary["reused_probe_pages"] else ""
+            reuse_note = f"（复用 {exec_summary['reused_probe_pages']} 页试跑，零重复扣费）" if exec_summary["reused_probe_pages"] else ""
             msg = (
-                f"增量 API 蒸馏完成：已处理 {exec_summary['succeeded']}/{len(page_tasks)} 页"
+                f"蒸馏完成：已处理 {exec_summary['succeeded']}/{len(page_tasks)} 页"
                 + (f"，新增 {' / '.join(parts)} 框" if parts else "")
                 + f"，实花 ¥{exec_summary['cost_cny']:.4f}{reuse_note}。"
             )

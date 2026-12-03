@@ -253,6 +253,8 @@ const state = {
   multiSelect: null,     // { itemId, slots: [{sub, blank}] }
   subboxTarget: null,    // { itemId, qno, parentBox, targets, busy }
   flashSlots: {},        // { "itemId|sub:blank": expireTs }
+  distilledPageIds: new Set(),
+  distillLiveJob: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -794,7 +796,14 @@ function updateLiveRunBanner() {
     ? stats.items_with_transcription
     : (res.pages || []).reduce((acc, p) => acc + (p.items || []).filter(i => i.transcription).length, 0);
 
-  if (st.includes("识别失败")) {
+  const dJob = state.distillLiveJob;
+  if (dJob && dJob.running && dJob.kind === "execute") {
+    const doneN = Number(dJob.done || 0);
+    const totalN = Math.max(1, Number(dJob.total || 1));
+    const lastPid = dJob.last_page_id ? ` · 刚完成 ${escHtml(dJob.last_page_id)}` : "";
+    banner.className = "live-run-banner show";
+    txt.innerHTML = `${uiIcon("sparkles", "ui-ico-sm")} 后台 API 蒸馏进行中（${doneN}/${totalN} 页${lastPid}）· 当前页完成后将自动原位热加载`;
+  } else if (st.includes("识别失败")) {
     banner.className = "live-run-banner show err";
     txt.innerHTML = `${uiIcon("alert", "ui-ico-sm")} ${escHtml(st)}（共 ${pagesN} 页，其中 ${stats.page_failures || 0} 页失败）。请返回工作台查看中文错误诊断与修复建议。`;
   } else if (isResultInProgress(res)) {
