@@ -24,6 +24,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 from training import row_log  # noqa: E402
+from engine import data_catalog  # noqa: E402
 from engine.lan_collab import resolve_host, print_access_urls  # noqa: E402
 
 DATA = os.path.join(ROOT, "data", "choice")
@@ -79,15 +80,12 @@ def file_stem_for(stem, row):
 
 
 def subject_for(row):
-    subject = (row.get("subject") or "").strip()
-    if subject:
-        return subject
-    parts = row["stem"].split(".")
-    if "选择题区" in parts:
-        position = parts.index("选择题区")
-        if position:
-            return parts[position - 1]
-    return "未知学科"
+    data_root = os.path.dirname(os.path.abspath(DATA))
+    return data_catalog.subject_of(
+        row.get("stem") or "",
+        data_root=data_root,
+        fallback_subject=row.get("subject") or "",
+    )
 
 
 def group_of(r):

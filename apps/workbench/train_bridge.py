@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from PIL import Image  # noqa: E402
-from engine import model_registry  # noqa: E402
+from engine import data_catalog, model_registry  # noqa: E402
 from engine.paths import (  # noqa: E402
     DATA,
     MODELS,
@@ -163,7 +163,7 @@ def detect_hardware() -> dict:
 
 
 def _parent_group(stem: str) -> str:
-    return stem.split(".选择题区")[0].split(".填空题区")[0].split(".单题")[0]
+    return data_catalog.parent_page_stem(stem)
 
 
 def _deterministic_split(group: str, val_ratio: float = 0.15) -> str:
@@ -596,6 +596,9 @@ def create_yolo_workbench_snapshot(
         row_plan = plan.get(stem)
         if row_plan and row_plan.get("split") in ("test", "exclude", "empty_test"):
             continue
+        baseline_pinned = stem in bval
+        if not baseline_pinned and data_catalog.is_duplicate(stem, data_root=eff_data_root):
+            continue
         try:
             with Image.open(img_path) as im:
                 _ = im.size
@@ -616,7 +619,6 @@ def create_yolo_workbench_snapshot(
             skipped_invalid.append({"name": stem, "error": str(exc)})
             continue
 
-        baseline_pinned = stem in bval
         if row_plan and row_plan.get("split") in ("train", "val"):
             split = row_plan["split"]
             group = row_plan.get("group") or _parent_group(stem)
@@ -627,6 +629,9 @@ def create_yolo_workbench_snapshot(
             split = "val" if baseline_pinned else ""
             stage = 0
             subj = ""
+        cat_subj = data_catalog.subject_of(stem, data_root=eff_data_root, fallback_subject=subj)
+        if cat_subj and cat_subj != "未知学科":
+            subj = cat_subj
 
         if explicit_new is not None:
             cohort = "new" if (stem in explicit_new and not baseline_pinned) else "old"

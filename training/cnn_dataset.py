@@ -8,6 +8,7 @@ from pathlib import Path
 import math
 
 from engine.paths import DATA, ROOT
+from engine import data_catalog
 from .records import read_csv, read_json, write_json
 from . import split_plan as fixed_dataset, row_log
 from .split_plan import read_plan
@@ -24,7 +25,7 @@ def _read_parent_plans():
 
 
 def _parent_identity(stem, plans, split_fallback=''):
-    parent = stem.split('.选择题区')[0].split('.填空题区')[0]
+    parent = data_catalog.parent_page_stem(stem)
     for plan in plans:
         if stem in plan or parent in plan:
             row = plan.get(stem, plan.get(parent))
@@ -85,9 +86,13 @@ def data_bases(task):
 
 
 def choice_subject_rows(rows, subject):
-    """英语实验仅筛选；同一原始页的其他区域不能留在训练侧。"""
-    selected = [r for r in rows if ('.' + subject + '.') in r['stem']]
-    parent = lambda r: r['stem'].split('.选择题区')[0]
+    """按总表学科筛选（兼容无总表目录）；同一原始页的其他区域不能留在训练侧。"""
+    target = data_catalog.normalize_subject(subject)
+    selected = [
+        r for r in rows
+        if data_catalog.subject_of(r['stem'], data_root=DATA, fallback_subject=r.get('subject', '')) == target
+    ]
+    parent = lambda r: data_catalog.parent_page_stem(r['stem'])
     val_parents = {parent(r) for r in selected if r['split'] == 'val'}
     return [r for r in selected if r['split'] != 'train' or parent(r) not in val_parents]
 
@@ -137,8 +142,10 @@ def collect(task, allow_inferred=False, persist_cache=True, subject=None):
             for r in read_csv(base / 'manifest.csv'):
                 manifest.setdefault(r['stem'], []).append(r)
             for stem, rows in manifest.items():
-                if subject and ('.' + subject + '.') not in stem:
-                    continue
+                if subject:
+                    row_sub = rows[0].get('subject', '') if rows else ''
+                    if data_catalog.subject_of(stem, data_root=DATA, fallback_subject=row_sub) != data_catalog.normalize_subject(subject):
+                        continue
                 for r in rows:
                     if incremental:
                         split, group = _parent_identity(stem, plans)
