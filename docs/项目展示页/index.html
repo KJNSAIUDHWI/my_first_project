@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>一张答题卡的旅程 · 自动改卷原理交互演示</title>
+<meta name="description" content="下拉即可交互式体验自动改卷全链路：YOLO 三层版面与大题定位、192×48 CNN 多选涂卡识别、紧凑拼图、本地隐私保护与云端 VLM 手写转录。">
+<link rel="stylesheet" href="./demo.css">
+<!-- __DEMO_ASSET_BASE__ -->
+</head>
+<body>
+
+  <!-- ==================== 顶部固定导航与阅读进度条 ==================== -->
+  <header class="nav-bar">
+    <div class="nav-inner">
+      <a class="nav-brand" href="#hero">
+        <span class="nav-mark" aria-hidden="true">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m9 12 2 2 4-4"/></svg>
+        </span>
+        <span>自动改卷 · 原理交互演示</span>
+      </a>
+      <nav class="nav-dots" aria-label="章节跳转">
+        <button class="nav-dot active" type="button" data-nav-target="hero">开篇</button>
+        <button class="nav-dot" type="button" data-nav-target="step-m1">M1 分区</button>
+        <button class="nav-dot" type="button" data-nav-target="step-m2">M2 选择</button>
+        <button class="nav-dot" type="button" data-nav-target="step-cnn">CNN 涂卡</button>
+        <button class="nav-dot" type="button" data-nav-target="step-m3">M3 大题</button>
+        <button class="nav-dot" type="button" data-nav-target="sec-packing">紧凑拼图</button>
+        <button class="nav-dot" type="button" data-nav-target="sec-privacy">本地隐私</button>
+        <button class="nav-dot" type="button" data-nav-target="sec-cost">实测成本</button>
+      </nav>
+      <span id="navChapterTag" class="nav-chapter-tag">开篇</span>
+    </div>
+    <div class="read-progress"><div id="readProgressFill" class="read-progress-fill"></div></div>
+  </header>
+
+  <!-- ==================== 首屏 Hero ==================== -->
+  <section id="hero" class="hero">
+    <div>
+      <span class="pill">下拉交互式原理演示 · 电脑 / 手机自适应</span>
+      <h1 class="hero-title">
+        一张答题卡，<br>
+        <span class="hl-blue">涂出来的选择</span>与<span class="hl-orange">写下来的答案</span>，<br>
+        电脑怎样读懂它？
+      </h1>
+      <p class="hero-desc">
+        不用看 4 分钟视频——直接向下滑动，跟着同一张真实脱敏物理答题卡，亲手点开每一层的检测框、CNN 反色张量、紧凑拼图与手写转录结果。
+      </p>
+      <div class="hero-actions">
+        <a class="cta-primary" href="#step-full">
+          <span>开始往下看</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+        </a>
+        <a class="chip-btn" href="#sec-packing">直接体验拼图探针</a>
+        <a class="chip-btn" href="#sec-cost">算一算班级成本</a>
+      </div>
+      <div class="hero-stats">
+        <div class="hero-stat">
+          <b>3 层 YOLO 本地定位</b>
+          <span>M1 整页分区 · M2 选择 · M3 大题</span>
+        </div>
+        <div class="hero-stat">
+          <b>192 × 48 CNN 多选</b>
+          <span>整行涂卡独立判别，不漏多选</span>
+        </div>
+        <div class="hero-stat">
+          <b>身份 100% 留本地</b>
+          <span>姓名学号离线读取，云端仅见匿名拼图</span>
+        </div>
+        <div class="hero-stat">
+          <b>约 3.68 秒 / 页 · &lt; 1 分钱</b>
+          <span>基于 10 页连续实测均值（¥0.0045/页）</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hero-visual">
+      <div class="hero-paper-frame">
+        <img data-asset="assets/paper.png" alt="脱敏物理答题卡示例卷 A" loading="eager">
+        <div class="hero-scan-beam" aria-hidden="true"></div>
+      </div>
+      <div class="hero-caption">示例卷 A（2026-11-01 10 页物理实测脱敏副本 · 页顶姓名/考号/条码已遮盖）</div>
+    </div>
+  </section>
+
+  <!-- ==================== 核心 Scrollytelling：真卷相机联动舞台 ==================== -->
+  <section class="scrolly-section" aria-label="真卷逐层拆解">
+    <div class="scrolly-steps">
+
+      <!-- Step 1: 整卷 -->
+      <article id="step-full" class="step-card is-active">
+        <span class="pill">起点 · 真实答题卡</span>
+        <h3>一切从一张普通扫描卷开始</h3>
+        <p>
+          同一张物理答题卡上，既有铅笔涂黑的单选/多选题，也有手写的文字、数字和物理公式，顶部还有学校、姓名、考号和条形码。
+        </p>
+        <p>
+          直接把整张高清原图丢给大模型既昂贵又容易串题，还会把学生身份暴露到云端。因此系统先把整卷<strong>本地拆解</strong>，再各走最优路线。
+        </p>
+        <div class="step-note">
+          互动提示：随时可点击右侧（手机端上方）工具栏的 <strong>M1 / M2 / M3</strong> 图层按钮，自由叠看真实检测框。
+        </div>
+      </article>
+
+      <!-- Step 2: M1 -->
+      <article id="step-m1" class="step-card">
+        <span class="pill pill-sage">第一步 · M1 整页版面分区</span>
+        <h3>先分清：哪里是什么题</h3>
+        <p>
+          第一层 <strong>M1</strong> 使用本地 <strong>YOLO 目标检测</strong>，在约 0.1 秒内把整张试卷划分为 3 类核心区域：
+        </p>
+        <div class="tech-box sage">
+          <div class="tech-box-title">三色区域各司其职</div>
+          <div class="tech-box-body">
+            <strong>灰绿 · 身份信息</strong>：锁在本地电脑读取，绝不上传云端。<br>
+            <strong>蓝色 · 选择题区</strong>：送入 M2 + OCR + CNN 离线秒读。<br>
+            <strong>橙色 · 填空 / 实验区</strong>：送入 M3 切出独立手写大题。
+          </div>
+        </div>
+        <div class="step-note">
+          本批 10 页实测 · M1 累计仅耗时 <strong>1.21 秒</strong> · 点击卷面上任意方框可查看 YOLO 置信度（97.8% ~ 98.5%）。
+        </div>
+      </article>
+
+      <!-- Step 3: M2 -->
+      <article id="step-m2" class="step-card">
+        <span class="pill pill-blue">第二步 · M2 选择题定位与配对</span>
+        <h3>镜头推近：题号一框，选项一框</h3>
+        <p>
+          镜头进入 M1 切出的蓝色选择题区。<strong>M2</strong> 会把每一道题的<strong>印刷题号</strong>和<strong>选项横条</strong>分别框出来。
+        </p>
+        <p>
+          找到位置后，按同一排的左右几何距离做<strong>一对一配对</strong>（图中第 1 题的橙色虚线），彻底避免漏框导致后面全部题号串行；再用本地 <strong>PaddleOCR</strong> 读出清晰题号。
+        </p>
+        <div class="tech-box">
+          <div class="tech-box-title">点一道题，看它在卷面上的精确位置与答案</div>
+          <div id="choicePillsWrap" class="choice-pills-grid"></div>
+        </div>
+        <div class="step-note">
+          本批 10 页实测 · M2 累计仅耗时 <strong>0.82 秒</strong> · 全部选择题均在本地离线读完，0 API 费用。
+        </div>
+      </article>
+
+      <!-- Step 4: CNN -->
+      <article id="step-cnn" class="step-card">
+        <span class="pill pill-blue">涂黑识别 · 192 × 48 多标签 CNN</span>
+        <h3>涂了哪些，就读出哪些</h3>
+        <p>
+          学生涂了哪个选项，不用规则数像素，而是交给专门训练的<strong>轻量卷积神经网络（CNN）</strong>：
+        </p>
+        <p>
+          先裁掉左侧题号、保留完整的 <strong>A 到 D</strong> 整行选项，等比缩放并补白为 <strong>192 × 48 灰度反色图</strong>（图中发亮的笔画就是铅笔涂黑区）。
+        </p>
+        <div class="tech-box">
+          <div class="tech-box-title">为什么支持多选？</div>
+          <div class="tech-box-body">
+            CNN 对 A、B、C、D 四个位置<strong>各自独立判断是否涂黑</strong>，不会强制只选最高分那一项——因此像第 11 题 <strong>B、C</strong> 和第 12 题 <strong>A、D</strong> 都能一次准确读出。
+          </div>
+        </div>
+        <div class="step-note">
+          在舞台面板上切换「第 11 题 (BC)」和「第 12 题 (AD)」，亲眼对比原选项行与模型实际看到的像素张量。
+        </div>
+      </article>
+
+      <!-- Step 5: M3 -->
+      <article id="step-m3" class="step-card">
+        <span class="pill pill-orange">第三步 · M3 拆解手写大题</span>
+        <h3>回到整卷，进入手写答题区</h3>
+        <p>
+          选择题离线整理完毕，镜头切入 M1 分出的两块橙色手写区。<strong>M3</strong> 同样基于本地 YOLO，把大区域进一步细拆成一道道独立大题，并与对应的大题号配对。
+        </p>
+        <p>
+          每道题裁切出来时，本地自动记下它的<strong>匿名编号 → 原卷 → 原题号</strong>映射关系，确保后面云端返回答案能严丝合缝贴回原卷。
+        </p>
+        <div class="tech-box orange">
+          <div class="tech-box-title">点任意一道手写大题，查看裁图与转录结果</div>
+          <div id="fillPillsWrap" class="choice-pills-grid"></div>
+        </div>
+        <div class="step-note">
+          本批 10 页实测 · M3 累计耗时 <strong>4.37 秒</strong> · 全部 10 道手写题完整切出、无一漏题。
+        </div>
+      </article>
+
+    </div>
+
+    <!-- 右侧（手机端吸顶）视觉舞台 -->
+    <div class="scrolly-stage-col">
+      <div class="stage-shell">
+        <div class="stage-toolbar">
+          <span class="stage-badge">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/></svg>
+            <span id="stageBadgeText">全景 · 真实物理答题卡</span>
+          </span>
+          <div class="stage-layer-toggles">
+            <button class="layer-btn" type="button" data-layer="m1">M1 分区</button>
+            <button class="layer-btn" type="button" data-layer="m2">M2 选择</button>
+            <button class="layer-btn" type="button" data-layer="m3">M3 大题</button>
+            <button id="btnZoomStage" class="layer-btn" type="button" title="放大全屏查看原卷">放大</button>
+          </div>
+        </div>
+
+        <div id="cameraViewport" class="camera-viewport">
+          <div id="cameraWorld" class="camera-world">
+            <img class="paper-img" data-asset="assets/paper.png" alt="脱敏物理答题卡">
+            <svg id="cameraSvg" class="camera-svg" viewBox="0 0 3008 2063" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+
+          <!-- 第 4 幕：CNN 实验室覆层 -->
+          <div id="cnnOverlay" class="cnn-overlay">
+            <div class="cnn-head">
+              <strong id="cnnSampleTitle" style="font-size:14px;color:var(--blue);">第 11 题（多选题）· 识别输出：B、C</strong>
+              <div style="display:flex;gap:6px;">
+                <button class="chip-btn active-blue" type="button" data-cnn-pick="0">第 11 题 (BC)</button>
+                <button class="chip-btn" type="button" data-cnn-pick="1">第 12 题 (AD)</button>
+              </div>
+            </div>
+            <div class="cnn-step-box">
+              <div class="cnn-step-label">
+                <span>① M2 裁出选项行（已去题号，完整保留 A~D）</span>
+                <span>原图裁切</span>
+              </div>
+              <img id="cnnRawImg" class="cnn-img-raw" alt="选项行原图">
+            </div>
+            <div class="cnn-step-box">
+              <div class="cnn-step-label">
+                <span>② 等比缩放 + 补白 + 灰度反色（亮色=涂黑笔画）</span>
+                <span>192 × 48 张量</span>
+              </div>
+              <img id="cnnTensorImg" class="cnn-img-tensor" alt="192x48 反色张量">
+            </div>
+            <div id="cnnProbsWrap" class="cnn-probs"></div>
+          </div>
+        </div>
+
+        <div class="stage-inspector">
+          <div class="inspector-left">
+            <div id="inspectorTitle" class="inspector-title">示例卷 A（3008 × 2063 px）</div>
+            <div id="inspectorSub" class="inspector-sub">向下滑动自动推进，也可直接点击卷面上的任意方框。</div>
+          </div>
+          <img id="inspectorCrop" class="inspector-crop" alt="局部裁图预览" style="display:none;">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 第四步：紧凑拼图探针 ==================== -->
+  <section id="sec-packing" class="wide-section">
+    <div class="section-header">
+      <span class="pill pill-orange">第四步 · 紧凑拼图探针</span>
+      <h2>每道题保留完整，紧凑装进一张 1500 × 1500 方图</h2>
+      <p>
+        如果每道手写题都单独请求一次云端模型，既慢又贵。程序会把不同卷子的完整大题按空间紧凑排进方图，每块带上<strong>独立匿名编号</strong>——点一点左侧拼图里的任意题块，亲眼看看它来自哪张卷、云端转录出了什么字！
+      </p>
+    </div>
+
+    <div class="pack-layout">
+      <div class="pack-canvas-card">
+        <div class="pack-toolbar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="chip-btn active-orange" type="button" data-grid-pick="0">拼图 g006（示例卷A为主）</button>
+            <button class="chip-btn" type="button" data-grid-pick="1">拼图 g005（跨卷混装演示）</button>
+          </div>
+          <button id="btnAnimatePack" class="chip-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>演示装图动画</span>
+          </button>
+        </div>
+
+        <div class="pack-stage">
+          <img id="packBgImg" class="pack-bg" alt="真实 1500x1500 紧凑拼图">
+          <div id="packHotspots"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:10px;margin-top:10px;font-size:12px;color:var(--muted);flex-wrap:wrap;">
+          <span><strong style="color:var(--orange);">橙框</strong> = 示例卷 A (p004) · <strong style="color:var(--blue);">蓝框</strong> = 其他学生卷 (p003)</span>
+          <span>点击任意方框查看溯源与转录</span>
+        </div>
+      </div>
+
+      <div class="pack-detail-card">
+        <div id="packDetailMeta" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"></div>
+        <div class="pack-crop-box">
+          <img id="packDetailCrop" alt="选中题块高清裁图">
+        </div>
+        <div>
+          <div style="font-size:13px;font-weight:800;color:var(--ink);margin-bottom:8px;">
+            云端豆包 Lite 逐空手写转录结果（按匿名编号精准回填）
+          </div>
+          <div id="packDetailAns" class="ans-grid"></div>
+        </div>
+        <div class="step-note" style="margin-top:0;">
+          即使不同学生的卷子都有「第 13 题」（如 <code>p004_006</code> 与 <code>p003_020</code>），因为每个图块独立编号，拼进同一张图也绝不会张冠李戴。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 第五步：隐私红线 & 四并发 ==================== -->
+  <section id="sec-privacy" class="wide-section">
+    <div class="section-header">
+      <span class="pill pill-sage">第五步 · 隐私红线与云端分工</span>
+      <h2>学校、姓名、学号留在自己电脑，云端只见匿名答案</h2>
+      <p>
+        整套架构把「身份敏感区」与「手写转录」物理切开：联网发出的只有不含任何个人信息的匿名拼图。
+      </p>
+    </div>
+
+    <div class="privacy-grid">
+      <div class="priv-card local">
+        <span class="pill pill-sage">本地电脑 · 离线闭环</span>
+        <h3>原卷、身份与定位，全部留在本地</h3>
+        <ul class="priv-checklist">
+          <li><span class="priv-tag keep">本机留存</span><span><strong>M1 / M2 / M3 + PaddleOCR + CNN</strong>：版面分区、题号与选择题涂黑识别全程离线完成。</span></li>
+          <li><span class="priv-tag keep">本机大模型</span><span><strong>姓名、学校、学号</strong>由本地运行的 <code>Qwen3.6 35B A3B</code> 读取，绝不经过第三方公网 API。</span></li>
+          <li><span class="priv-tag keep">本机映射</span><span>「匿名编号 <code>p004_006</code> ↔ 原卷原题」对照表仅保存在自己电脑里。</span></li>
+        </ul>
+      </div>
+
+      <div class="priv-card cloud">
+        <span class="pill pill-orange">云端 API · 仅做手写转录</span>
+        <h3>只发匿名拼图，看不到学生是谁</h3>
+        <ul class="priv-checklist">
+          <li><span class="priv-tag send">仅发这些</span><span>约 <code>1500 × 1500</code> 匿名答题拼图 + 图块匿名编号与题号结构。</span></li>
+          <li><span class="priv-tag ban">绝不上传</span><span>学生姓名、学校名称、班级考号、条形码与完整整页原卷。</span></li>
+        </ul>
+        <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;">
+          <button class="chip-btn active-orange" type="button" data-packet-mode="cloud">查看云端实际收到的数据包</button>
+          <button class="chip-btn" type="button" data-packet-mode="local">查看本地留存的对应表</button>
+        </div>
+        <pre id="packetPreviewBox" class="packet-box"></pre>
+      </div>
+    </div>
+
+    <div class="concurrency-strip">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:16px;">最多 4 并发流水线发送 · 结果按编号自动归位</strong>
+          <div style="font-size:13px;color:var(--muted);">下方 4 张图均为 10 页物理实测中真实送检的紧凑拼图（g004 ~ g007），并行处理大幅压缩等待时间。</div>
+        </div>
+        <span class="pill pill-orange">豆包 Lite · 4 路并发</span>
+      </div>
+      <div class="conc-grid">
+        <div class="conc-card">
+          <img data-asset="assets/g004.png" alt="拼图 g004" loading="lazy">
+          <div class="conc-bar"><i></i></div>
+          <div style="font-size:12px;font-weight:700;color:var(--orange);">请求 1 · g004</div>
+        </div>
+        <div class="conc-card">
+          <img data-asset="assets/g005.png" alt="拼图 g005" loading="lazy">
+          <div class="conc-bar"><i></i></div>
+          <div style="font-size:12px;font-weight:700;color:var(--orange);">请求 2 · g005</div>
+        </div>
+        <div class="conc-card">
+          <img data-asset="assets/g006.png" alt="拼图 g006" loading="lazy">
+          <div class="conc-bar"><i></i></div>
+          <div style="font-size:12px;font-weight:700;color:var(--orange);">请求 3 · g006</div>
+        </div>
+        <div class="conc-card">
+          <img data-asset="assets/g007.png" alt="拼图 g007" loading="lazy">
+          <div class="conc-bar"><i></i></div>
+          <div style="font-size:12px;font-weight:700;color:var(--orange);">请求 4 · g007</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 第六步：实测基准 & 互动成本测算器 ==================== -->
+  <section id="sec-cost" class="wide-section">
+    <div class="section-header">
+      <span class="pill pill-blue">第六步 · 实测基准与班级测算器</span>
+      <h2>快不快、贵不贵？拖动滑块直接算</h2>
+      <p>
+        以下数字来自 2026-11-01 真实 10 页物理试卷连续实测（已转正图像、含首次模型加载），整批与摊算每页分开透明展示。
+      </p>
+    </div>
+
+    <div class="calc-card">
+      <div class="bench-row">
+        <div class="bench-item">
+          <span>10 页整批总耗时</span>
+          <b style="color:var(--blue);">36.8 秒</b>
+          <small>含首次模型加载与 14 次并发请求</small>
+        </div>
+        <div class="bench-item">
+          <span>平均每页摊算用时</span>
+          <b style="color:var(--sage);">3.68 秒</b>
+          <small>整批合计 ÷ 10 页</small>
+        </div>
+        <div class="bench-item">
+          <span>10 页整批 API 估算</span>
+          <b style="color:var(--orange);">¥ 0.045</b>
+          <small>约 4 分 5 厘人民币</small>
+        </div>
+        <div class="bench-item">
+          <span>平均每页 API 费用</span>
+          <b style="color:var(--orange);">¥ 0.0045</b>
+          <small>约 0.45 分 · 不到 1 分钱</small>
+        </div>
+      </div>
+
+      <div class="slider-panel">
+        <div class="slider-head">
+          <div>
+            <strong style="font-size:15px;">按你的实际考试规模测算</strong>
+            <div style="font-size:12.5px;color:var(--muted);">拖动滑块或点快捷人数，按实测均值即时估算</div>
+          </div>
+          <div id="sliderPagesVal" class="slider-pages-big">50 页试卷</div>
+        </div>
+
+        <input id="pagesSlider" class="page-slider" type="range" min="10" max="1500" step="10" value="50" aria-label="试卷页数">
+
+        <div class="preset-row">
+          <button class="chip-btn active" type="button" data-preset-pages="50">1 个班 · 50 页</button>
+          <button class="chip-btn" type="button" data-preset-pages="150">3 个班 · 150 页</button>
+          <button class="chip-btn" type="button" data-preset-pages="600">一个年级 · 600 页</button>
+          <button class="chip-btn" type="button" data-preset-pages="1200">全校统考 · 1200 页</button>
+        </div>
+
+        <div class="calc-results">
+          <div class="calc-res-box">
+            <span>预估总处理耗时</span>
+            <b id="calcTimeOut" style="color:var(--blue);">3 分 4 秒</b>
+          </div>
+          <div class="calc-res-box">
+            <span>预估云端 API 费用</span>
+            <b id="calcCostOut" style="color:var(--orange);">¥ 0.224</b>
+          </div>
+          <div class="calc-res-box">
+            <span>预估紧凑拼图请求</span>
+            <b id="calcReqOut" style="color:var(--sage);">约 70 次拼图请求</b>
+          </div>
+        </div>
+      </div>
+
+      <div class="step-note">
+        口径说明：单页单独处理耗时受首次加载与并发重叠影响会有所波动；估算费用基于测试批次对应模型单价，仅作量级参考，不代表实时平台账单。
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 收尾：架构总览与持续演进 ==================== -->
+  <section class="wide-section" style="padding-top:16px;">
+    <div class="section-header">
+      <span class="pill">一张图记住全链路</span>
+      <h2>分工清晰，才能既快、又省、又守住隐私</h2>
+    </div>
+
+    <div class="summary-grid">
+      <div class="summary-card">
+        <div class="summary-code" style="color:var(--sage);">M1</div>
+        <h4>整页版面分区</h4>
+        <p>本地 YOLO 秒级划开身份区、选择题区与非选答题区，奠定隐私隔离边界。</p>
+      </div>
+      <div class="summary-card blue">
+        <div class="summary-code" style="color:var(--blue);">M2</div>
+        <h4>选择题离线识别</h4>
+        <p>题号与选项一对一配对 + PaddleOCR + 192×48 多标签 CNN，离线零成本读出单选与多选。</p>
+      </div>
+      <div class="summary-card orange">
+        <div class="summary-code" style="color:var(--orange);">M3</div>
+        <h4>手写大题拼图转录</h4>
+        <p>逐题裁出绑定匿名编号，紧凑拼进 1500px 方图，4 并发交由云端 VLM 精准转录并回填。</p>
+      </div>
+      <div class="summary-card ink">
+        <div class="summary-code" style="color:var(--ink);">M4+</div>
+        <h4>填空细框与多学科演进</h4>
+        <p>持续迭代中的小题号与填空横线细粒度检测、9 学科扩展及桌面/云端人机复核闭环。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>自动改卷 · 《一张答题卡的旅程》交互式原理展示</span>
+    <span>全部示例素材取自公开脱敏实测卷（无学生真实身份信息）</span>
+  </footer>
+
+  <!-- 灯箱放大器 -->
+  <div id="zoomModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="图片放大预览">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span id="zoomModalTitle">原图预览</span>
+        <button id="btnCloseModal" class="chip-btn" type="button">关闭 (Esc)</button>
+      </div>
+      <div class="modal-body">
+        <img id="zoomModalImg" alt="放大预览">
+      </div>
+    </div>
+  </div>
+
+<script src="./journey_data.js"></script>
+<script src="./demo.js"></script>
+</body>
+</html>
