@@ -1,0 +1,1478 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>自动改卷 · 云端工作台</title>
+<link rel="stylesheet" href="/cloud/static/cloud.css">
+<script src="/cloud/static/cloud_crypto.js"></script>
+</head>
+<body>
+
+  <!-- ==================== 管理员控制台 ==================== -->
+  <div id="adminApp" style="display:none;">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark" style="width:34px;height:34px;border-radius:10px;" aria-hidden="true">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m9 12 2 2 4-4"/></svg>
+        </span>
+        <span class="topbar-title">自动改卷 · 云端工作台</span>
+        <span class="role-pill admin">管理员</span>
+      </div>
+      <div class="topbar-right">
+        <label class="nick-box" title="自己进入审校时显示的署名">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <input id="adminNickInput" type="text" maxlength="20" placeholder="署名">
+        </label>
+        <button id="btnAdminRefresh" class="btn btn-sm" type="button">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span>刷新</span>
+        </button>
+        <button id="btnAdminLogout" class="btn btn-sm" type="button">退出</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- 主 Tab 导航（默认落到「试卷图库」，「任务分配」独立成页，空「试卷改卷」自动隐藏） -->
+      <nav class="tab-bar" role="tablist">
+        <button class="tab-btn active" type="button" role="tab" data-tab="library">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>试卷图库</span>
+          <span id="tabLibraryCount" class="tab-count">0</span>
+        </button>
+        <button class="tab-btn" type="button" role="tab" data-tab="dispatch">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          <span>任务分配</span>
+          <span id="tabDispatchCount" class="tab-count">0</span>
+        </button>
+        <button id="tabBtnBatches" class="tab-btn" type="button" role="tab" data-tab="batches" style="display:none;">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>试卷改卷</span>
+          <span id="tabBatchCount" class="tab-count">0</span>
+        </button>
+        <button class="tab-btn" type="button" role="tab" data-tab="settings">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>安全与设置</span>
+        </button>
+      </nav>
+
+      <!-- ==================== Tab 1: 试卷图库（纯浏览） ==================== -->
+      <section id="panelLibrary" class="tab-panel active">
+        <div class="section-head">
+          <div>
+            <h2>试卷图库（按批次加密存档）</h2>
+            <span class="section-sub">纯粹浏览各批次试卷原图、学科分布与各阶段进度；需要发口令给别人时切到「任务分配」</span>
+          </div>
+          <button id="btnGoDispatch" class="btn btn-soft-accent btn-sm" type="button">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            <span>去分配任务</span>
+          </button>
+        </div>
+        <div id="datasetBatchWrap" class="ds-batch-list"></div>
+      </section>
+
+      <!-- ==================== Tab 2: 任务分配（独立派发中心） ==================== -->
+      <section id="panelDispatch" class="tab-panel">
+        <div class="dispatch-builder">
+          <div class="dispatch-builder-head">
+            <h2>
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+              <span>新建协作任务</span>
+            </h2>
+            <span class="section-sub">支持给同一批次不同协作者各自发放独立口令、指定编号区间，并随时单独吊销</span>
+          </div>
+
+          <form id="assignCreateForm" autocomplete="off">
+            <div class="builder-grid">
+              <div class="builder-field">
+                <label for="selAssignBatch">1. 选择试卷批次</label>
+                <select id="selAssignBatch"></select>
+              </div>
+              <div class="builder-field">
+                <label for="selAssignSubject">2. 选择学科（可选）</label>
+                <select id="selAssignSubject"></select>
+              </div>
+              <div class="builder-field">
+                <label>3. 选择标框阶段</label>
+                <div id="assignStageSeg" class="stage-seg"></div>
+              </div>
+            </div>
+
+            <div class="range-row">
+              <span style="font-size:12.5px;font-weight:700;color:var(--text);">4. 分配范围</span>
+              <div class="range-mode-group" role="group" aria-label="分配范围模式">
+                <button id="btnModeAll" class="range-mode-btn active" type="button" data-range-mode="all">整批动态领图（防撞车）</button>
+                <button id="btnModeRange" class="range-mode-btn" type="button" data-range-mode="range">手动指定编号区间</button>
+              </div>
+              <div id="rangeInputsWrap" class="range-inputs" style="display:none;">
+                <span style="font-size:12.5px;color:var(--text-muted);">第</span>
+                <input id="inpRangeStart" type="number" min="1" step="1" placeholder="1">
+                <span style="font-size:12.5px;color:var(--text-muted);">~</span>
+                <input id="inpRangeEnd" type="number" min="1" step="1" placeholder="100">
+                <span style="font-size:12.5px;color:var(--text-muted);">张</span>
+                <button class="btn btn-xs" type="button" data-quick-span="50">+50 张</button>
+                <button class="btn btn-xs" type="button" data-quick-span="100">+100 张</button>
+                <button class="btn btn-xs" type="button" id="btnQuickNext">续接下一段</button>
+                <button class="btn btn-xs" type="button" id="btnQuickToEnd">到末尾</button>
+              </div>
+            </div>
+
+            <div id="scopePreviewBar" class="scope-preview-bar">
+              <span>正在计算所选范围…</span>
+            </div>
+
+            <div class="builder-submit-row">
+              <div class="builder-field">
+                <label for="inpAssignee">指派对象 / 署名（选填）</label>
+                <input id="inpAssignee" type="text" maxlength="24" placeholder="如：小王（对方登录自动带此署名）">
+              </div>
+              <div class="builder-field">
+                <label for="inpAssignNote">任务备注（选填）</label>
+                <input id="inpAssignNote" type="text" maxlength="80" placeholder="如：先标前100张">
+              </div>
+              <div class="builder-field">
+                <label for="inpAssignCode">专属口令（留空随机生成 6 位）</label>
+                <input id="inpAssignCode" type="text" maxlength="24" placeholder="留空自动生成易读口令">
+              </div>
+              <button id="btnCreateAssign" class="btn btn-primary" type="submit" style="height:39px;">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                <span>生成口令并派发</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div class="section-head">
+          <div>
+            <h2>进行中的派发任务</h2>
+            <span class="section-sub">每个专属口令直达对应范围的 8900 标框页，看不到后台及其他未授权图片</span>
+          </div>
+          <span id="assignLockSummary" class="badge badge-muted">0 项在线锁定</span>
+        </div>
+
+        <div class="assign-tip-bar">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span>想亲自预览协作者界面？生成任务后点「复制直达链接」，打开浏览器无痕窗口粘贴即可体验，测完点「停止并收回」立即失效。</span>
+        </div>
+
+        <div id="assignListWrap" class="assign-list"></div>
+      </section>
+
+      <!-- ==================== Tab 3: 试卷改卷（仅存在改卷批次时出现） ==================== -->
+      <section id="panelBatches" class="tab-panel">
+        <div class="section-head">
+          <h2>试卷改卷批次</h2>
+          <span class="section-sub">本机跑完自动识别后推送上来的 8904 阅卷审校批次</span>
+        </div>
+        <div id="batchGrid" class="card-grid"></div>
+      </section>
+
+      <!-- ==================== Tab 4: 安全与设置 ==================== -->
+      <section id="panelSettings" class="tab-panel">
+        <div class="admin-panels">
+          <div class="panel-card">
+            <h3>
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>管理员口令与通用候补口令</span>
+            </h3>
+            <p class="panel-note">日常派活推荐在「任务分配」里按需生成独立专属口令；此处保留的「通用候补口令」作为备用通道，仅在显式勾选开放任务时生效。</p>
+            <div id="authMetaRows"></div>
+            <div class="inline-form">
+              <input id="customCollabCode" type="text" placeholder="留空随机生成新通用候补口令" style="flex:1;min-width:170px;">
+              <button id="btnRotateCollab" class="btn btn-primary btn-sm" type="button">重置通用候补口令</button>
+            </div>
+            <div class="inline-form">
+              <input id="customAdminCode" type="password" placeholder="输入新管理员口令（至少 4 位）" style="flex:1;min-width:170px;">
+              <button id="btnRotateAdmin" class="btn btn-sm" type="button">修改管理员口令</button>
+            </div>
+            <div id="newCodeBanner" class="code-banner"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>云端 VLM API 与每日预算熔断</span>
+            </h3>
+            <div id="vlmMetaRows"></div>
+            <div class="inline-form">
+              <label class="switch-label"><input id="chkVlmEnabled" type="checkbox"> 启用云端 VLM 重识</label>
+              <label class="switch-label"><input id="chkVlmCollab" type="checkbox"> 允许协作者调用</label>
+            </div>
+            <div class="inline-form">
+              <label style="font-size:12.5px;color:var(--text-muted);">日预算(元)
+                <input id="inpBudgetCny" type="number" step="1" min="0" style="width:76px;margin-left:4px;">
+              </label>
+              <label style="font-size:12.5px;color:var(--text-muted);">日上限(次)
+                <input id="inpMaxCalls" type="number" step="10" min="0" style="width:82px;margin-left:4px;">
+              </label>
+              <button id="btnSaveVlmPolicy" class="btn btn-admin btn-sm" type="button">保存策略</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== 极简协作者兜底视图（仅通用口令开放 0 或 >=2 项时出现） ==================== -->
+  <div id="collabApp" style="display:none;">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark" style="width:34px;height:34px;border-radius:10px;" aria-hidden="true">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m9 12 2 2 4-4"/></svg>
+        </span>
+        <span class="topbar-title">自动改卷 · 审核任务</span>
+      </div>
+      <div class="topbar-right">
+        <label class="nick-box" title="多人同审时显示的署名">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <input id="collabNickInput" type="text" maxlength="20" placeholder="署名">
+        </label>
+        <button id="btnCollabLogout" class="btn btn-sm" type="button">退出</button>
+      </div>
+    </header>
+    <main id="collabMain"></main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+(function () {
+  const TASK_LABELS = {
+    m1: { title: "M1 · 版面分区", short: "M1 版面分区", emptyHint: "未入库整页" },
+    m2: { title: "M2 · 选择题区", short: "M2 选择题区", emptyHint: "待 M1 切图" },
+    m3: { title: "M3 · 非选答题区", short: "M3 非选答题区", emptyHint: "待 M1 切图" },
+    m4: { title: "M4 · 填空细框", short: "M4 填空细框", emptyHint: "待 M3 切图" }
+  };
+  const STAGE_ORDER = ["m1", "m2", "m3", "m4"];
+
+  const SESSION_CODE_KEY = "ag_cloud_admin_task_codes_v2";
+  let state = null;
+  let toastTimer = null;
+  let activeTab = "library";
+  let archiveDrawerOpen = false;
+  let openRotateAssignId = "";
+  const selectedBatchSubject = {};
+
+  // 任务分配构建器状态
+  const builder = {
+    initialized: false,
+    batchId: "",
+    subject: "",
+    stage: "m1",
+    rangeMode: "all",
+    preview: null,
+    previewTimer: null
+  };
+
+  try {
+    const savedTab = sessionStorage.getItem("ag_cloud_admin_tab_v2");
+    if (savedTab === "library" || savedTab === "dispatch" || savedTab === "batches" || savedTab === "settings") {
+      activeTab = savedTab;
+    }
+  } catch (_) {}
+
+  function loadSessionCodes() {
+    try {
+      const raw = sessionStorage.getItem(SESSION_CODE_KEY);
+      const obj = raw ? JSON.parse(raw) : {};
+      return (obj && typeof obj === "object") ? obj : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveSessionCode(scopeKey, code, epoch) {
+    try {
+      const cur = loadSessionCodes();
+      if (code) cur[scopeKey] = { code: String(code), epoch: Number(epoch || 0) };
+      else delete cur[scopeKey];
+      sessionStorage.setItem(SESSION_CODE_KEY, JSON.stringify(cur));
+    } catch (_) {}
+  }
+
+  function getCachedCode(scopeKey, epoch) {
+    const rec = loadSessionCodes()[scopeKey];
+    if (!rec || !rec.code) return "";
+    if (epoch && rec.epoch && Number(rec.epoch) !== Number(epoch)) return "";
+    return rec.code;
+  }
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function esc(s) {
+    return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function copyText(txt, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => toast(okMsg)).catch(() => fallbackCopy(txt, okMsg));
+    } else {
+      fallbackCopy(txt, okMsg);
+    }
+  }
+
+  function fallbackCopy(txt, okMsg) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      toast(okMsg);
+    } catch (_) {
+      toast("请手动复制内容");
+    }
+  }
+
+  function buildInviteUrl(code) {
+    return window.location.origin + "/login?invite=1#code=" + encodeURIComponent(code);
+  }
+
+  function buildInviteMessage(displayName, code) {
+    const url = buildInviteUrl(code);
+    return (
+      "请你帮忙审核「" + displayName + "」\n" +
+      "直达链接（点开直接开审）：" + url + "\n" +
+      "或打开 " + window.location.origin + " 输入口令：" + code
+    );
+  }
+
+  function genHumanCode(len) {
+    const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const rnd = new Uint8Array(len);
+    crypto.getRandomValues(rnd);
+    let out = "";
+    for (let i = 0; i < len; i++) out += alphabet[rnd[i] % alphabet.length];
+    return out;
+  }
+
+  function displayNameOf(kind, id) {
+    if (kind === "task") {
+      const raw = String(id || "");
+      const atIdx = raw.indexOf("@");
+      if (atIdx > 0) {
+        const stage = raw.slice(0, atIdx);
+        const scope = raw.slice(atIdx + 1);
+        const sLabel = (TASK_LABELS[stage] && TASK_LABELS[stage].short) || stage.toUpperCase();
+        const colonIdx = scope.indexOf(":");
+        if (colonIdx > 0) {
+          return scope.slice(0, colonIdx) + " · " + scope.slice(colonIdx + 1) + " · " + sLabel;
+        }
+        return scope + " · " + sLabel;
+      }
+      return (TASK_LABELS[raw] && TASK_LABELS[raw].title) || raw.toUpperCase();
+    }
+    return String(id || "");
+  }
+
+  function formatAssignTitle(asg) {
+    const base = displayNameOf(asg.kind || "task", asg.target_id || "");
+    const parts = [base];
+    if (asg.range_start || asg.range_end) {
+      parts.push("第 " + (asg.range_start || 1) + "~" + (asg.range_end || "末") + " 张");
+    }
+    if (asg.assignee) {
+      parts.push(asg.assignee);
+    }
+    return parts.join(" · ");
+  }
+
+  async function api(url, opts) {
+    const resp = await fetch(url, { cache: "no-store", ...opts });
+    if (resp.status === 401) {
+      window.location.href = "/login?expired=1";
+      throw new Error("未登录");
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || ("请求失败 " + resp.status));
+    return data;
+  }
+
+  function setActiveTab(tabName) {
+    const hasBatches = state && (state.batches || []).length > 0;
+    if (tabName === "batches" && !hasBatches) {
+      tabName = "library";
+    }
+    activeTab = tabName;
+    try { sessionStorage.setItem("ag_cloud_admin_tab_v2", tabName); } catch (_) {}
+    document.querySelectorAll(".tab-btn").forEach(b => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    });
+    document.getElementById("panelLibrary").classList.toggle("active", tabName === "library");
+    document.getElementById("panelDispatch").classList.toggle("active", tabName === "dispatch");
+    document.getElementById("panelBatches").classList.toggle("active", tabName === "batches");
+    document.getElementById("panelSettings").classList.toggle("active", tabName === "settings");
+    if (tabName === "dispatch") {
+      scheduleScopePreview(0);
+    }
+  }
+
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+  });
+  document.getElementById("btnGoDispatch").addEventListener("click", () => setActiveTab("dispatch"));
+
+  async function doLogout() {
+    if (window.CloudCrypto) window.CloudCrypto.clearDataKey();
+    try { sessionStorage.removeItem(SESSION_CODE_KEY); } catch (_) {}
+    await fetch("/api/cloud/logout", { method: "POST" }).catch(() => {});
+    window.location.href = "/login";
+  }
+
+  document.getElementById("btnAdminLogout").addEventListener("click", doLogout);
+  document.getElementById("btnCollabLogout").addEventListener("click", doLogout);
+  document.getElementById("btnAdminRefresh").addEventListener("click", () => loadOverview(true));
+
+  async function updateNickname(nick) {
+    const v = String(nick || "").trim();
+    if (!v) return;
+    try {
+      const r = await api("/api/cloud/nickname", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname: v })
+      });
+      if (r.nickname) {
+        state.me.nickname = r.nickname;
+        try {
+          localStorage.setItem("cloudNickname", r.nickname);
+          localStorage.setItem("reviewUserName", r.nickname);
+          localStorage.setItem("annotationReviewerName", r.nickname);
+        } catch (_) {}
+        toast("署名已更新为：" + r.nickname);
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  document.getElementById("adminNickInput").addEventListener("change", function () { updateNickname(this.value); });
+  document.getElementById("collabNickInput").addEventListener("change", function () { updateNickname(this.value); });
+
+  // ==================== 独立任务分配：构建器与范围预览 ====================
+  function getBatchById(bid) {
+    return (state && state.dataset_batches || []).find(b => b.batch_id === bid) || null;
+  }
+
+  function populateBuilderControls() {
+    const dsBatches = (state && state.dataset_batches) || [];
+    const selBatch = document.getElementById("selAssignBatch");
+    const selSubj = document.getElementById("selAssignSubject");
+    if (!dsBatches.length) {
+      selBatch.innerHTML = `<option value="">暂无已同步批次</option>`;
+      selSubj.innerHTML = `<option value="">全部学科</option>`;
+      document.getElementById("assignStageSeg").innerHTML = "";
+      return;
+    }
+
+    if (!builder.initialized) {
+      // 默认选中第一个有待审的批次（如 B004）
+      const firstActive = dsBatches.find(b => (b.total_pending_train || 0) > 0) || dsBatches[0];
+      builder.batchId = firstActive ? firstActive.batch_id : "";
+      builder.subject = "";
+      builder.stage = "m1";
+      builder.initialized = true;
+    }
+
+    const opts = dsBatches.map(b => {
+      const label = b.batch_id + (b.display_name && b.display_name !== b.batch_id ? (" · " + b.display_name) : "");
+      return `<option value="${esc(b.batch_id)}" ${builder.batchId === b.batch_id ? "selected" : ""}>${esc(label)}</option>`;
+    });
+    opts.push(`<option value="__ALL__" ${builder.batchId === "__ALL__" ? "selected" : ""}>全部批次（整库）</option>`);
+    selBatch.innerHTML = opts.join("");
+
+    syncBuilderSubjectAndStages();
+  }
+
+  function syncBuilderSubjectAndStages() {
+    const selSubj = document.getElementById("selAssignSubject");
+    const stageSeg = document.getElementById("assignStageSeg");
+    const db = builder.batchId && builder.batchId !== "__ALL__" ? getBatchById(builder.batchId) : null;
+
+    if (db) {
+      const subs = db.subjects || [];
+      if (builder.subject && !subs.some(s => s.subject === builder.subject)) {
+        builder.subject = "";
+      }
+      const sOpts = [`<option value="" ${!builder.subject ? "selected" : ""}>全部学科</option>`];
+      subs.forEach(s => {
+        const tot = s.m1_total > 0 ? s.m1_total : s.total;
+        const pend = s.m1_total > 0 ? s.m1_pending : s.pending;
+        const suffix = pend > 0 ? ("（待审 " + pend + " / " + tot + "）") : ("（" + tot + " 张）");
+        sOpts.push(`<option value="${esc(s.subject)}" ${builder.subject === s.subject ? "selected" : ""}>${esc(s.subject + suffix)}</option>`);
+      });
+      selSubj.innerHTML = sOpts.join("");
+      selSubj.disabled = false;
+    } else {
+      builder.subject = "";
+      selSubj.innerHTML = `<option value="">全部学科（整库）</option>`;
+      selSubj.disabled = true;
+    }
+
+    // 阶段按钮可用性
+    let stageSource = {};
+    if (db) {
+      const subObj = builder.subject ? (db.subjects || []).find(s => s.subject === builder.subject) : null;
+      stageSource = subObj ? (subObj.stages || {}) : (db.stages || {});
+    } else {
+      (state.tasks || []).forEach(t => { stageSource[t.task] = t; });
+    }
+
+    const availStages = STAGE_ORDER.filter(st => stageSource[st] && (stageSource[st].total || 0) > 0);
+    if (availStages.length && !availStages.includes(builder.stage)) {
+      builder.stage = availStages[0];
+    }
+
+    stageSeg.innerHTML = STAGE_ORDER.map(st => {
+      const info = stageSource[st];
+      const hasData = !!(info && info.total > 0);
+      const isAct = builder.stage === st;
+      return `<button class="stage-seg-btn ${isAct ? "active" : ""}" type="button" data-pick-stage="${st}" ${hasData ? "" : "disabled"}>${st.toUpperCase()}</button>`;
+    }).join("");
+
+    stageSeg.querySelectorAll("[data-pick-stage]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        builder.stage = btn.dataset.pickStage;
+        syncBuilderSubjectAndStages();
+        scheduleScopePreview(0);
+      });
+    });
+  }
+
+  function setRangeMode(mode) {
+    builder.rangeMode = mode === "range" ? "range" : "all";
+    document.getElementById("btnModeAll").classList.toggle("active", builder.rangeMode === "all");
+    document.getElementById("btnModeRange").classList.toggle("active", builder.rangeMode === "range");
+    document.getElementById("rangeInputsWrap").style.display = builder.rangeMode === "range" ? "flex" : "none";
+    if (builder.rangeMode === "range") {
+      const rsEl = document.getElementById("inpRangeStart");
+      const reEl = document.getElementById("inpRangeEnd");
+      if (!rsEl.value) rsEl.value = String((builder.preview && builder.preview.suggested_next_start) || 1);
+      if (!reEl.value && builder.preview && builder.preview.total_in_scope) {
+        const s = Number(rsEl.value || 1);
+        reEl.value = String(Math.min(builder.preview.total_in_scope, s + 99));
+      }
+    }
+    scheduleScopePreview(0);
+  }
+
+  function scheduleScopePreview(delayMs) {
+    clearTimeout(builder.previewTimer);
+    builder.previewTimer = setTimeout(fetchScopePreview, delayMs || 0);
+  }
+
+  async function fetchScopePreview() {
+    const bar = document.getElementById("scopePreviewBar");
+    if (!state || !(state.dataset_batches || []).length) {
+      bar.className = "scope-preview-bar is-warn";
+      bar.innerHTML = `<span>暂无可派发的训练批次。</span>`;
+      return;
+    }
+    const bid = builder.batchId === "__ALL__" ? "" : builder.batchId;
+    const params = new URLSearchParams();
+    params.set("stage", builder.stage || "m1");
+    if (bid) params.set("batch", bid);
+    if (builder.subject) params.set("subject", builder.subject);
+    if (builder.rangeMode === "range") {
+      const rs = document.getElementById("inpRangeStart").value.trim();
+      const re_ = document.getElementById("inpRangeEnd").value.trim();
+      if (rs) params.set("range_start", rs);
+      if (re_) params.set("range_end", re_);
+    }
+    try {
+      const data = await api("/api/cloud/admin/scope-preview?" + params.toString());
+      builder.preview = data;
+      if (!data.exists || data.range_total <= 0) {
+        bar.className = "scope-preview-bar is-warn";
+        bar.innerHTML = `<span>当前所选条件匹配 <strong>0 张</strong> 图片（共 ${data.total_in_scope || 0} 张可选），请调整序号范围或条件。</span>`;
+        return;
+      }
+      bar.className = "scope-preview-bar";
+      const stemTxt = data.first_stem === data.last_stem
+        ? data.first_stem
+        : (data.first_stem + "  →  " + data.last_stem);
+      const evalHint = data.pending_eval > 0 ? ("（含 " + data.pending_eval + " 张验证/测试集）") : "";
+      bar.innerHTML = `
+        <span>匹配 <strong>${data.range_total} 张</strong>（范围总计 ${data.total_in_scope} 张 · 待审 <strong>${data.range_pending}</strong>${esc(evalHint)} · 已审 ${data.range_reviewed}）</span>
+        <span class="scope-preview-stems">${esc(stemTxt)}</span>
+      `;
+    } catch (e) {
+      bar.className = "scope-preview-bar is-warn";
+      bar.innerHTML = `<span>${esc(e.message)}</span>`;
+    }
+  }
+
+  document.getElementById("selAssignBatch").addEventListener("change", function () {
+    builder.batchId = this.value;
+    builder.subject = "";
+    syncBuilderSubjectAndStages();
+    scheduleScopePreview(0);
+  });
+  document.getElementById("selAssignSubject").addEventListener("change", function () {
+    builder.subject = this.value;
+    syncBuilderSubjectAndStages();
+    scheduleScopePreview(0);
+  });
+  document.getElementById("btnModeAll").addEventListener("click", () => setRangeMode("all"));
+  document.getElementById("btnModeRange").addEventListener("click", () => setRangeMode("range"));
+  document.getElementById("inpRangeStart").addEventListener("input", () => scheduleScopePreview(180));
+  document.getElementById("inpRangeEnd").addEventListener("input", () => scheduleScopePreview(180));
+
+  document.querySelectorAll("[data-quick-span]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const span = Number(btn.dataset.quickSpan || 50);
+      const rsEl = document.getElementById("inpRangeStart");
+      const reEl = document.getElementById("inpRangeEnd");
+      const start = Math.max(1, Number(rsEl.value || 1));
+      const maxTot = (builder.preview && builder.preview.total_in_scope) || (start + span - 1);
+      rsEl.value = String(start);
+      reEl.value = String(Math.min(maxTot, start + span - 1));
+      scheduleScopePreview(0);
+    });
+  });
+
+  document.getElementById("btnQuickNext").addEventListener("click", () => {
+    const nextStart = (builder.preview && builder.preview.suggested_next_start) || 1;
+    const maxTot = (builder.preview && builder.preview.total_in_scope) || (nextStart + 99);
+    document.getElementById("inpRangeStart").value = String(nextStart);
+    document.getElementById("inpRangeEnd").value = String(Math.min(maxTot, nextStart + 99));
+    scheduleScopePreview(0);
+  });
+
+  document.getElementById("btnQuickToEnd").addEventListener("click", () => {
+    const maxTot = (builder.preview && builder.preview.total_in_scope) || 0;
+    if (!maxTot) return;
+    const rsEl = document.getElementById("inpRangeStart");
+    if (!rsEl.value) rsEl.value = "1";
+    document.getElementById("inpRangeEnd").value = String(maxTot);
+    scheduleScopePreview(0);
+  });
+
+  function jumpToDispatchWith(batchId, subject, preferredStage) {
+    builder.initialized = true;
+    builder.batchId = batchId || "__ALL__";
+    builder.subject = subject || "";
+    if (preferredStage) builder.stage = preferredStage;
+    populateBuilderControls();
+    setActiveTab("dispatch");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function buildZkCodePayload(customCode) {
+    const cleanCustom = String(customCode || "").trim();
+    if (cleanCustom && cleanCustom.length < 4) {
+      throw new Error("任务口令至少需要 4 位");
+    }
+    const am = (state && state.auth_meta) || {};
+    if (am.crypto_enabled && am.kdf_salt && window.CloudCrypto) {
+      const dk = window.CloudCrypto.loadDataKey();
+      if (!dk) {
+        window.location.href = "/login?unlock=1&next=" + encodeURIComponent("/");
+        return null;
+      }
+      const plainCode = cleanCustom || genHumanCode(6);
+      const derived = await window.CloudCrypto.derivePasscodeKeys(plainCode, am.kdf_salt, am.kdf_iters);
+      const env = window.CloudCrypto.sealKeyEnvelope(dk, derived.unlockKey);
+      return {
+        plainCode,
+        payload: {
+          login_token: derived.loginToken,
+          envelope: env,
+          hint: plainCode.slice(0, 2) + "****"
+        }
+      };
+    }
+    return {
+      plainCode: cleanCustom,
+      payload: { new_code: cleanCustom || null }
+    };
+  }
+
+  document.getElementById("assignCreateForm").addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    const btn = document.getElementById("btnCreateAssign");
+    btn.disabled = true;
+    try {
+      const bid = builder.batchId === "__ALL__" ? "" : builder.batchId;
+      const st = builder.stage || "m1";
+      let targetId = st;
+      if (bid && builder.subject) targetId = st + "@" + bid + ":" + builder.subject;
+      else if (bid) targetId = st + "@" + bid;
+
+      let rs = null;
+      let re_ = null;
+      if (builder.rangeMode === "range") {
+        const sVal = document.getElementById("inpRangeStart").value.trim();
+        const eVal = document.getElementById("inpRangeEnd").value.trim();
+        rs = sVal ? Number(sVal) : null;
+        re_ = eVal ? Number(eVal) : null;
+      }
+      const assignee = document.getElementById("inpAssignee").value.trim();
+      const note = document.getElementById("inpAssignNote").value.trim();
+      const customCode = document.getElementById("inpAssignCode").value.trim();
+
+      const zk = await buildZkCodePayload(customCode);
+      if (!zk) return;
+
+      const r = await api("/api/cloud/admin/assignments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "task",
+          target_id: targetId,
+          range_start: rs,
+          range_end: re_,
+          assignee,
+          note,
+          ...zk.payload
+        })
+      });
+      const finalCode = r.new_code || zk.plainCode;
+      saveSessionCode("assign:" + r.id, finalCode, r.epoch);
+      document.getElementById("inpAssignee").value = "";
+      document.getElementById("inpAssignNote").value = "";
+      document.getElementById("inpAssignCode").value = "";
+      toast("已创建派发任务，专属口令：" + finalCode);
+      await loadOverview(true);
+      scheduleScopePreview(0);
+    } catch (e) {
+      toast(e.message || "创建失败");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  async function rotateAssignment(aid, customCode) {
+    const zk = await buildZkCodePayload(customCode);
+    if (!zk) return;
+    const r = await api("/api/cloud/admin/assignments/rotate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assignment_id: aid, ...zk.payload })
+    });
+    const finalCode = r.new_code || zk.plainCode;
+    saveSessionCode("assign:" + aid, finalCode, r.epoch);
+    openRotateAssignId = "";
+    toast("口令已重置：" + finalCode);
+    await loadOverview(true);
+  }
+
+  async function revokeAssignment(aid) {
+    await api("/api/cloud/admin/assignments/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assignment_id: aid })
+    });
+    saveSessionCode("assign:" + aid, "", 0);
+    if (openRotateAssignId === aid) openRotateAssignId = "";
+    toast("已停止派发并下线该协作者会话");
+    await loadOverview(true);
+    scheduleScopePreview(0);
+  }
+
+  async function revokeLegacyTaskCode(kind, targetId) {
+    await api("/api/cloud/admin/task-code/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, id: targetId })
+    });
+    toast("已停止旧版任务口令");
+    await loadOverview(true);
+  }
+
+  // ==================== 管理员视图渲染 ====================
+  function renderLibraryTab() {
+    const dsBatches = state.dataset_batches || [];
+    const batchWrap = document.getElementById("datasetBatchWrap");
+
+    function renderBatchCardHtml(db, isArchive) {
+      const subs = db.subjects || [];
+      let curSubj = selectedBatchSubject[db.batch_id] || "";
+      if (curSubj && !subs.some(s => s.subject === curSubj)) {
+        curSubj = "";
+        selectedBatchSubject[db.batch_id] = "";
+      }
+      const activeSubObj = curSubj ? subs.find(s => s.subject === curSubj) : null;
+      const stageSource = activeSubObj ? (activeSubObj.stages || {}) : (db.stages || {});
+
+      // 诚实清晰的批次状态徽章：区分真正待审新卷 vs 验证/测试预留 vs 已归档
+      const bBadges = [];
+      const pendTrain = Number(db.total_pending_train || 0);
+      const pendEval = Number(db.total_pending_eval || 0);
+      const m1PendTrain = Number((db.stages && db.stages.m1 && db.stages.m1.pending_train) || 0);
+      const m4Pend = Number((db.stages && db.stages.m4 && db.stages.m4.pending) || 0);
+
+      if (db.total_pending === 0) {
+        bBadges.push(`<span class="badge badge-muted">已全审 · 加密归档</span>`);
+      } else if (pendEval > 0 && m1PendTrain === 0) {
+        const extraM4 = m4Pend > 0 ? (" + " + m4Pend + " 张M4") : "";
+        bBadges.push(`<span class="badge badge-admin">训练集已全审 · 余 ${pendEval} 张验证/测试${extraM4}</span>`);
+      } else {
+        bBadges.push(`<span class="badge badge-warn">待审 ${db.total_pending} 张</span>`);
+      }
+      if ((db.active_assignments || 0) > 0) {
+        bBadges.push(`<span class="badge badge-ok">已派发 ${db.active_assignments} 个任务</span>`);
+      } else if (db.has_active_code) {
+        bBadges.push(`<span class="badge badge-ok">派发中</span>`);
+      }
+      if (db.active_locks > 0) {
+        bBadges.push(`<span class="badge badge-admin">在线锁定 ${db.active_locks} 张</span>`);
+      }
+
+      const metaParts = [];
+      if (db.ingested_date) metaParts.push("入库 " + db.ingested_date);
+      if (db.captured_range) metaParts.push("采集 " + db.captured_range);
+      if (db.source_type) metaParts.push(db.source_type);
+      metaParts.push("共 " + db.total_images + " 张 · 已审 " + db.total_reviewed + (db.total_special ? (" · 特殊 " + db.total_special) : ""));
+
+      const galleryHref = "/gallery/" + encodeURIComponent(db.batch_id) + "/" + (curSubj ? ("?subject=" + encodeURIComponent(curSubj)) : "");
+      const showDisplayName = db.display_name && db.display_name !== db.batch_id;
+
+      let subjStripHtml = "";
+      if (subs.length > 0) {
+        const m1AllTotal = (db.stages && db.stages.m1 && db.stages.m1.total) || db.total_images;
+        const m1AllRev = (db.stages && db.stages.m1 && db.stages.m1.reviewed) || db.total_reviewed;
+        let pills = `
+          <button class="subject-pill ${!curSubj ? "active" : ""}" type="button" data-batch-subj-bid="${esc(db.batch_id)}" data-batch-subj="">
+            <span>全部学科</span>
+            <span class="subject-pill-cnt">${m1AllRev}/${m1AllTotal}</span>
+          </button>
+        `;
+        subs.forEach(s => {
+          const showTot = s.m1_total > 0 ? s.m1_total : s.total;
+          const showRev = s.m1_total > 0 ? s.m1_reviewed : s.reviewed;
+          pills += `
+            <button class="subject-pill ${curSubj === s.subject ? "active" : ""}" type="button" data-batch-subj-bid="${esc(db.batch_id)}" data-batch-subj="${esc(s.subject)}">
+              <span>${esc(s.subject)}</span>
+              <span class="subject-pill-cnt">${showRev}/${showTot}</span>
+            </button>
+          `;
+        });
+        subjStripHtml = `<div class="subject-pill-row">${pills}</div>`;
+      }
+
+      const preferredStage = STAGE_ORDER.find(k => stageSource[k] && (stageSource[k].pending || 0) > 0)
+        || STAGE_ORDER.find(k => stageSource[k] && (stageSource[k].total || 0) > 0)
+        || "m1";
+
+      const stageCellsHtml = STAGE_ORDER.map(stKey => {
+        const meta = TASK_LABELS[stKey] || { short: stKey.toUpperCase(), emptyHint: "暂无" };
+        const st = stageSource[stKey];
+        if (!st || !st.total) {
+          return `
+            <div class="lib-stage-cell is-empty">
+              <div class="lib-stage-top">
+                <span class="lib-stage-title">${esc(meta.short)}</span>
+                <span class="badge badge-muted">未入库</span>
+              </div>
+              <div class="lib-stage-note">${esc(meta.emptyHint)}</div>
+            </div>
+          `;
+        }
+        const pct = st.total ? Math.round((st.reviewed / st.total) * 100) : 0;
+        const tid = st.target_id;
+        let stStatus = `<span class="badge badge-muted">已全审</span>`;
+        if (st.pending > 0) {
+          if ((st.pending_eval || 0) === st.pending) {
+            stStatus = `<span class="badge badge-admin">验证/测试 ${st.pending}</span>`;
+          } else {
+            stStatus = `<span class="badge badge-warn">待审 ${st.pending}</span>`;
+          }
+        }
+        const enterBtn = st.pending > 0
+          ? `<a class="btn btn-xs btn-primary" href="/a/${encodeURIComponent(tid)}/?filter=pending&auto_claim=1">进标框台</a>`
+          : `<a class="btn btn-xs" href="/a/${encodeURIComponent(tid)}/">查看标框</a>`;
+
+        return `
+          <div class="lib-stage-cell">
+            <div class="lib-stage-top">
+              <span class="lib-stage-title">${esc(meta.short)}${curSubj ? (" · " + esc(curSubj)) : ""}</span>
+              ${stStatus}
+            </div>
+            <div>
+              <div class="progress-row"><span>${st.reviewed} / ${st.total} 张${st.special ? (" · 特殊" + st.special) : ""}</span><span>${pct}%</span></div>
+              <div class="progress-bar"><div class="progress-fill ${pct >= 100 ? "done" : ""}" style="width:${pct}%"></div></div>
+            </div>
+            <div class="lib-stage-foot">
+              <span class="lib-stage-note">${st.active_locks ? ("锁定 " + st.active_locks + " 张") : ""}</span>
+              ${enterBtn}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="ds-batch-card ${db.has_active_code ? "has-active" : (isArchive ? "archive-card" : "")}">
+          <div class="ds-batch-head">
+            <div class="ds-batch-title-wrap">
+              <span class="ds-batch-id-tag">${esc(db.batch_id)}</span>
+              ${showDisplayName ? `<span class="ds-batch-name">${esc(db.display_name)}</span>` : ""}
+              <span class="ds-batch-meta">${esc(metaParts.join(" · "))}</span>
+            </div>
+            <div class="ds-batch-head-right">
+              <a class="btn btn-sm btn-soft-accent" href="${esc(galleryHref)}" title="无标框浏览该批次全部试卷原图">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>纯净看图</span>
+              </a>
+              <button class="btn btn-sm" type="button" data-jump-dispatch-bid="${esc(db.batch_id)}" data-jump-dispatch-subj="${esc(curSubj)}" data-jump-dispatch-stage="${esc(preferredStage)}">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                <span>分配任务</span>
+              </button>
+              <div class="badge-group">${bBadges.join("")}</div>
+            </div>
+          </div>
+          ${subjStripHtml}
+          <div class="lib-stage-grid">${stageCellsHtml}</div>
+        </div>
+      `;
+    }
+
+    if (!dsBatches.length) {
+      batchWrap.innerHTML = `<div class="empty-box">暂无已同步的试卷批次。在本机运行 <code>python -m apps.cloud push --all-tasks</code> 即可同步。</div>`;
+      return;
+    }
+
+    const activeList = dsBatches.filter(b => b.total_pending > 0 || b.has_active_code);
+    const archiveList = dsBatches.filter(b => b.total_pending === 0 && !b.has_active_code);
+    let html = activeList.map(b => renderBatchCardHtml(b, false)).join("");
+    if (!activeList.length) {
+      html += `<div class="empty-box">所有试卷批次均已审完，可展开下方归档查看原图。</div>`;
+    }
+    if (archiveList.length) {
+      const archImgs = archiveList.reduce((s, b) => s + (b.total_images || 0), 0);
+      html += `
+        <details id="archiveBatchDrawer" class="archive-drawer" ${archiveDrawerOpen ? "open" : ""}>
+          <summary>
+            <span>历史已审归档批次（${archiveList.length} 批 · 共 ${archImgs} 张无损加密备份）</span>
+            <span class="archive-drawer-hint">点击展开 / 收起</span>
+          </summary>
+          <div class="ds-batch-list">
+            ${archiveList.map(b => renderBatchCardHtml(b, true)).join("")}
+          </div>
+        </details>
+      `;
+    }
+    batchWrap.innerHTML = html;
+
+    const drawerEl = document.getElementById("archiveBatchDrawer");
+    if (drawerEl) {
+      drawerEl.addEventListener("toggle", () => { archiveDrawerOpen = !!drawerEl.open; });
+    }
+    batchWrap.querySelectorAll("[data-batch-subj-bid]").forEach(btn => {
+      btn.addEventListener("click", function () {
+        selectedBatchSubject[this.dataset.batchSubjBid] = this.dataset.batchSubj || "";
+        renderLibraryTab();
+      });
+    });
+    batchWrap.querySelectorAll("[data-jump-dispatch-bid]").forEach(btn => {
+      btn.addEventListener("click", function () {
+        jumpToDispatchWith(this.dataset.jumpDispatchBid, this.dataset.jumpDispatchSubj, this.dataset.jumpDispatchStage);
+      });
+    });
+  }
+
+  function collectLegacyTaskCodes() {
+    const out = [];
+    const am = (state && state.auth_meta) || {};
+    const tcMap = am.task_codes || {};
+    Object.values(tcMap).forEach(tc => {
+      if (tc && tc.enabled) out.push(tc);
+    });
+    return out;
+  }
+
+  function renderAssignmentsList() {
+    const assigns = state.assignments || [];
+    const legacyCodes = collectLegacyTaskCodes();
+    const totalActive = assigns.length + legacyCodes.length;
+    const tabCnt = document.getElementById("tabDispatchCount");
+    tabCnt.textContent = totalActive > 0 ? (totalActive + " 进行中") : "0";
+
+    const totalLocks = assigns.reduce((s, a) => s + (a.active_locks || 0), 0);
+    const lockBadge = document.getElementById("assignLockSummary");
+    lockBadge.textContent = totalLocks + " 项在线锁定";
+    lockBadge.className = totalLocks > 0 ? "badge badge-ok" : "badge badge-muted";
+
+    const wrap = document.getElementById("assignListWrap");
+    if (!totalActive) {
+      wrap.innerHTML = `<div class="empty-box">当前没有进行中的协作派发任务。在上方选好批次、阶段和范围后点击 <strong>「生成口令并派发」</strong> 即可创建。</div>`;
+      return;
+    }
+
+    let html = assigns.map(asg => {
+      const pct = asg.total ? Math.round((asg.reviewed / asg.total) * 100) : 0;
+      const sk = "assign:" + asg.id;
+      const cached = getCachedCode(sk, asg.epoch);
+      const titleStr = formatAssignTitle(asg);
+      const rangeBadge = (asg.range_start || asg.range_end)
+        ? `<span class="assign-range-pill">第 ${asg.range_start || 1} ~ ${asg.range_end || "末"} 张</span>`
+        : `<span class="assign-range-pill">整批动态领图</span>`;
+      const personTag = asg.assignee
+        ? `<span class="assign-person">${esc(asg.assignee)}</span>`
+        : `<span class="badge badge-muted">不限署名</span>`;
+      const stemInfo = asg.first_stem
+        ? (asg.first_stem === asg.last_stem ? asg.first_stem : (asg.first_stem + " ~ " + asg.last_stem))
+        : "";
+      const lockInfo = asg.active_locks
+        ? ("在线锁定 " + asg.active_locks + " 张" + (asg.lock_users && asg.lock_users.length ? (" · " + asg.lock_users.join("、")) : ""))
+        : "当前空闲";
+      const subParts = [];
+      if (asg.note) subParts.push("备注：" + asg.note);
+      if (stemInfo) subParts.push("图号：" + stemInfo);
+      subParts.push(lockInfo);
+
+      let codeStripHtml = "";
+      if (cached) {
+        codeStripHtml = `
+          <div class="assign-code-strip">
+            <div class="assign-code-left">
+              <span>专属直达口令</span>
+              <span class="dispatch-code-big">${esc(cached)}</span>
+            </div>
+            <div class="card-actions-group">
+              <button class="btn btn-xs btn-soft-ok" type="button" data-copy-code="${esc(cached)}">复制口令</button>
+              <button class="btn btn-xs" type="button" data-copy-link="${esc(cached)}">复制直达链接</button>
+              <button class="btn btn-xs" type="button" data-copy-invite-name="${esc(titleStr)}" data-copy-invite-code="${esc(cached)}">复制微信邀请文案</button>
+            </div>
+          </div>
+        `;
+      } else {
+        codeStripHtml = `
+          <div class="assign-code-strip">
+            <div class="assign-code-left">
+              <span>专属口令生效：<strong>${esc(asg.hint || "******")}</strong>（第 ${asg.epoch || 1} 代）</span>
+              <span style="opacity:0.8;">云端不存明文，需重新复制请点「重置口令」</span>
+            </div>
+          </div>
+        `;
+      }
+
+      const rotateFormHtml = openRotateAssignId === asg.id ? `
+        <form class="dispatch-form" data-rotate-assign-form="${esc(asg.id)}">
+          <input type="text" maxlength="24" placeholder="输入新口令（留空随机生成 6 位）" autofocus>
+          <button class="btn btn-primary btn-xs" type="submit">确认重置</button>
+          <button class="btn btn-xs" type="button" data-cancel-rotate>取消</button>
+        </form>
+      ` : "";
+
+      return `
+        <div class="assign-card">
+          <div class="assign-card-top">
+            <div>
+              <div class="assign-title-row">
+                ${personTag}
+                <span class="assign-target">${esc(displayNameOf(asg.kind || "task", asg.target_id))}</span>
+                ${rangeBadge}
+              </div>
+              <div class="assign-sub">${esc(subParts.join(" · "))}</div>
+            </div>
+            <div class="badge-group">
+              ${asg.pending > 0 ? `<span class="badge badge-warn">待审 ${asg.pending} 张</span>` : `<span class="badge badge-ok">已全部审完</span>`}
+            </div>
+          </div>
+
+          <div>
+            <div class="progress-row">
+              <span>进度 ${asg.reviewed} / ${asg.total} 张${asg.special ? (" · 特殊 " + asg.special) : ""}</span>
+              <span>${pct}%</span>
+            </div>
+            <div class="progress-bar"><div class="progress-fill ${pct >= 100 ? "done" : ""}" style="width:${pct}%"></div></div>
+          </div>
+
+          ${codeStripHtml}
+          ${rotateFormHtml}
+
+          <div class="card-actions">
+            <div class="card-actions-group">
+              <button class="btn btn-xs" type="button" data-open-rotate="${esc(asg.id)}">重置口令</button>
+              <button class="btn btn-xs btn-danger-ghost" type="button" data-revoke-assign="${esc(asg.id)}">停止并收回</button>
+            </div>
+            <div class="card-actions-group">
+              <a class="btn btn-xs" href="${esc(asg.mount_url)}" target="_blank">管理员查看该范围</a>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    // 若存在旧版单切片 task_code，仍清晰列出并允许一键停止
+    if (legacyCodes.length) {
+      html += legacyCodes.map(tc => `
+        <div class="assign-card">
+          <div class="assign-card-top">
+            <div>
+              <div class="assign-title-row">
+                <span class="badge badge-muted">旧版口令</span>
+                <span class="assign-target">${esc(displayNameOf(tc.kind, tc.id))}</span>
+              </div>
+              <div class="assign-sub">口令前缀 ${esc(tc.hint || "******")} · 第 ${tc.epoch || 1} 代</div>
+            </div>
+            <button class="btn btn-xs btn-danger-ghost" type="button" data-revoke-legacy-kind="${esc(tc.kind)}" data-revoke-legacy-id="${esc(tc.id)}">停止并收回</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    wrap.innerHTML = html;
+
+    wrap.querySelectorAll("[data-copy-code]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyCode, "口令已复制"));
+    });
+    wrap.querySelectorAll("[data-copy-link]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(buildInviteUrl(btn.dataset.copyLink), "直达链接已复制（点开直接开审）"));
+    });
+    wrap.querySelectorAll("[data-copy-invite-code]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        copyText(buildInviteMessage(btn.dataset.copyInviteName, btn.dataset.copyInviteCode), "微信邀请文案已复制");
+      });
+    });
+    wrap.querySelectorAll("[data-open-rotate]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        openRotateAssignId = btn.dataset.openRotate;
+        renderAssignmentsList();
+      });
+    });
+    wrap.querySelectorAll("[data-cancel-rotate]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        openRotateAssignId = "";
+        renderAssignmentsList();
+      });
+    });
+    wrap.querySelectorAll("form[data-rotate-assign-form]").forEach(form => {
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const aid = this.dataset.rotateAssignForm;
+        const inp = this.querySelector("input");
+        const submit = this.querySelector("button[type='submit']");
+        if (submit) submit.disabled = true;
+        try {
+          await rotateAssignment(aid, inp ? inp.value : "");
+        } catch (e) {
+          toast(e.message);
+          if (submit) submit.disabled = false;
+        }
+      });
+    });
+    wrap.querySelectorAll("[data-revoke-assign]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await revokeAssignment(btn.dataset.revokeAssign);
+        } catch (e) {
+          toast(e.message);
+        }
+      });
+    });
+    wrap.querySelectorAll("[data-revoke-legacy-kind]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await revokeLegacyTaskCode(btn.dataset.revokeLegacyKind, btn.dataset.revokeLegacyId);
+        } catch (e) {
+          toast(e.message);
+        }
+      });
+    });
+  }
+
+  function renderBatchesTab() {
+    const batches = state.batches || [];
+    const tabBtn = document.getElementById("tabBtnBatches");
+    tabBtn.style.display = batches.length > 0 ? "" : "none";
+    document.getElementById("tabBatchCount").textContent = String(batches.length);
+
+    const bGrid = document.getElementById("batchGrid");
+    if (!batches.length) {
+      bGrid.innerHTML = `<div class="empty-box">暂无已同步的改卷批次。</div>`;
+      return;
+    }
+    bGrid.innerHTML = batches.map(b => {
+      const pct = b.pages_total ? Math.round((b.pages_reviewed / b.pages_total) * 100) : 0;
+      const rem = Math.max(0, (b.pages_total || 0) - (b.pages_reviewed || 0));
+      return `
+        <div class="task-card">
+          <div class="task-top">
+            <div>
+              <div class="task-name">${esc(b.id)}</div>
+              <div class="task-sub">${rem > 0 ? ("剩余待审 " + rem + " 页") : "已全部审完"}</div>
+            </div>
+            <span class="badge badge-muted">8904 阅卷</span>
+          </div>
+          <div>
+            <div class="progress-row"><span>审校进度 ${b.pages_reviewed} / ${b.pages_total} 页</span><span>${pct}%</span></div>
+            <div class="progress-bar"><div class="progress-fill ${pct >= 100 ? "done" : ""}" style="width:${pct}%"></div></div>
+          </div>
+          <div class="card-actions">
+            <a class="btn btn-xs" href="/r/${encodeURIComponent(b.id)}/api/grading.csv" target="_blank">导出 CSV</a>
+            <a class="btn btn-primary btn-sm" href="/r/${encodeURIComponent(b.id)}/">进入审校</a>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderSettingsTab() {
+    const am = state.auth_meta || {};
+    const encBadge = am.crypto_enabled
+      ? `<span class="badge badge-ok">零知识端侧加密已启用 · ChaCha20-Poly1305</span>`
+      : `<span class="badge badge-muted">未启用端侧加密</span>`;
+    document.getElementById("authMetaRows").innerHTML = `
+      <div class="kv-row"><span class="kv-k">图像存储加密</span><span class="kv-v">${encBadge}</span></div>
+      <div class="kv-row"><span class="kv-k">通用候补口令前缀 / 版本</span><span class="kv-v">${esc(am.collab_hint || "-")} · 第 ${am.collab_epoch || 1} 代</span></div>
+      <div class="kv-row"><span class="kv-k">管理员口令版本</span><span class="kv-v">第 ${am.admin_epoch || 1} 代</span></div>
+      <div class="kv-row"><span class="kv-k">上次口令更新</span><span class="kv-v">${esc(am.updated_at || "-")}</span></div>
+    `;
+
+    const vlm = state.vlm || {};
+    const pol = vlm.policy || {};
+    const usage = vlm.usage || {};
+    document.getElementById("vlmMetaRows").innerHTML = `
+      <div class="kv-row"><span class="kv-k">服务端凭证状态</span><span class="kv-v">${vlm.configured ? `<span class="badge badge-ok">已配置</span>` : `<span class="badge badge-warn">未同步</span>`}</span></div>
+      <div class="kv-row"><span class="kv-k">模型 / 密钥脱敏</span><span class="kv-v">${esc(vlm.model || "-")} · ${esc(vlm.api_key_masked || "-")}</span></div>
+      <div class="kv-row"><span class="kv-k">今日调用 / 预估费用</span><span class="kv-v">${usage.calls || 0} 次 · ¥${Number(usage.estimated_cny || 0).toFixed(2)}</span></div>
+    `;
+    const activeEl = document.activeElement;
+    if (!activeEl || !["chkVlmEnabled", "chkVlmCollab", "inpBudgetCny", "inpMaxCalls"].includes(activeEl.id)) {
+      document.getElementById("chkVlmEnabled").checked = !!pol.enabled;
+      document.getElementById("chkVlmCollab").checked = !!pol.allow_collab;
+      document.getElementById("inpBudgetCny").value = pol.daily_budget_cny ?? 15;
+      document.getElementById("inpMaxCalls").value = pol.daily_max_calls ?? 500;
+    }
+  }
+
+  function renderAdmin() {
+    document.getElementById("adminApp").style.display = "block";
+    document.getElementById("collabApp").style.display = "none";
+
+    const nickEl = document.getElementById("adminNickInput");
+    if (document.activeElement !== nickEl) {
+      nickEl.value = state.me.nickname || "";
+    }
+
+    const dsBatches = state.dataset_batches || [];
+    document.getElementById("tabLibraryCount").textContent = dsBatches.length + " 批";
+
+    renderBatchesTab();
+    setActiveTab(activeTab);
+    renderLibraryTab();
+    if (!builder.initialized) {
+      populateBuilderControls();
+    }
+    renderAssignmentsList();
+    renderSettingsTab();
+  }
+
+  // ==================== 协作者兜底视图 ====================
+  function renderCollab() {
+    document.getElementById("adminApp").style.display = "none";
+    document.getElementById("collabApp").style.display = "block";
+
+    const nickEl = document.getElementById("collabNickInput");
+    if (document.activeElement !== nickEl) {
+      nickEl.value = state.me.nickname || "";
+    }
+
+    const batches = state.batches || [];
+    const tasks = state.tasks || [];
+    const allItems = [];
+    batches.forEach(b => {
+      const rem = Math.max(0, (b.pages_total || 0) - (b.pages_reviewed || 0));
+      allItems.push({
+        tag: "试卷改卷",
+        name: b.id,
+        progress: "已审 " + (b.pages_reviewed || 0) + " / " + (b.pages_total || 0) + " 页",
+        pct: b.pages_total ? Math.round((b.pages_reviewed / b.pages_total) * 100) : 0,
+        remText: rem > 0 ? ("待审 " + rem + " 页") : "已全部审完",
+        url: "/r/" + encodeURIComponent(b.id) + "/"
+      });
+    });
+    tasks.forEach(t => {
+      const tid = t.target_id || t.task;
+      allItems.push({
+        tag: t.batch_id ? "批次标框复核" : "标框复核",
+        name: displayNameOf("task", tid),
+        progress: "已审 " + (t.reviewed || 0) + " / " + (t.total || 0) + " 张",
+        pct: t.total ? Math.round((t.reviewed / t.total) * 100) : 0,
+        remText: (t.pending || 0) > 0 ? ("待审 " + t.pending + " 张") : "已全部审完",
+        url: "/a/" + encodeURIComponent(tid) + "/?filter=pending&auto_claim=1"
+      });
+    });
+
+    const main = document.getElementById("collabMain");
+    if (!allItems.length) {
+      main.innerHTML = `
+        <div class="collab-empty-card">
+          <div class="collab-empty-icon">
+            <svg class="ui-ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          </div>
+          <h2>当前暂无分配的审核任务</h2>
+          <p>请联系管理员发放专属任务口令，或更换口令重新登录。</p>
+          <div style="display:flex;gap:10px;justify-content:center;">
+            <button class="btn btn-sm" type="button" id="btnCollabRefresh">刷新检查</button>
+            <button class="btn btn-primary btn-sm" type="button" id="btnCollabSwitch">换一个口令</button>
+          </div>
+        </div>
+      `;
+      document.getElementById("btnCollabRefresh").onclick = () => loadOverview(true);
+      document.getElementById("btnCollabSwitch").onclick = doLogout;
+      return;
+    }
+
+    main.innerHTML = `
+      <div class="collab-wrap">
+        <div class="section-head">
+          <h2>请选择要开始的审核任务</h2>
+          <span class="section-sub">点击卡片即可直接进入并自动领取下一张未审内容</span>
+        </div>
+        <div class="card-grid">
+          ${allItems.map(it => `
+            <div class="task-card">
+              <div class="task-top">
+                <div>
+                  <div class="task-name">${esc(it.name)}</div>
+                  <div class="task-sub">${esc(it.tag)} · ${esc(it.remText)}</div>
+                </div>
+                <span class="badge badge-ok">可开始</span>
+              </div>
+              <div>
+                <div class="progress-row"><span>${esc(it.progress)}</span><span>${it.pct}%</span></div>
+                <div class="progress-bar"><div class="progress-fill ${it.pct >= 100 ? "done" : ""}" style="width:${it.pct}%"></div></div>
+              </div>
+              <div class="card-actions">
+                <span style="font-size:12px;color:var(--text-muted);">自动分配未审卷，多人不撞车</span>
+                <a class="btn btn-primary btn-sm" href="${esc(it.url)}">开始审核</a>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    if (!state) return;
+    try {
+      if (state.me && state.me.nickname) {
+        localStorage.setItem("cloudNickname", state.me.nickname);
+        localStorage.setItem("reviewUserName", state.me.nickname);
+        localStorage.setItem("annotationReviewerName", state.me.nickname);
+      }
+    } catch (_) {}
+
+    if (state.me.role === "admin") {
+      renderAdmin();
+    } else {
+      if (state.me.landing_url && state.me.landing_url !== "/") {
+        window.location.replace(state.me.landing_url);
+        return;
+      }
+      renderCollab();
+    }
+  }
+
+  async function loadOverview(force) {
+    if (!force && openRotateAssignId) return;
+    try {
+      state = await api("/api/cloud/overview");
+      if (state.crypto && state.crypto.crypto_enabled && window.CloudCrypto && !window.CloudCrypto.loadDataKey()) {
+        window.location.href = "/login?unlock=1&next=" + encodeURIComponent("/");
+        return;
+      }
+      render();
+    } catch (e) {
+      toast(e.message || "加载失败");
+    }
+  }
+
+  // ==================== 口令轮换与 VLM 预算 ====================
+  document.getElementById("btnRotateCollab").addEventListener("click", async () => {
+    const custom = document.getElementById("customCollabCode").value.trim();
+    try {
+      const zk = await buildZkCodePayload(custom);
+      if (!zk) return;
+      const body = zk.payload.login_token
+        ? { role: "collab", new_login_token: zk.payload.login_token, new_envelope: zk.payload.envelope, collab_hint: zk.payload.hint }
+        : { role: "collab", new_code: custom || null };
+      const r = await api("/api/cloud/admin/rotate-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const finalCode = r.new_code || zk.plainCode;
+      document.getElementById("customCollabCode").value = "";
+      const banner = document.getElementById("newCodeBanner");
+      const inviteUrl = buildInviteUrl(finalCode);
+      banner.innerHTML = `
+        <div>新通用候补口令已生效（旧会话已下线）：</div>
+        <div class="code-big">${esc(finalCode)}</div>
+        <div style="font-size:12px;word-break:break-all;margin-bottom:8px;">直达链接：${esc(inviteUrl)}</div>
+        <button class="btn btn-xs" type="button" id="btnCopyInvite">复制邀请文案</button>
+      `;
+      banner.classList.add("show");
+      document.getElementById("btnCopyInvite").onclick = () => {
+        copyText(buildInviteMessage("云端协作审核", finalCode), "邀请文案已复制");
+      };
+      await loadOverview(true);
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+
+  document.getElementById("btnRotateAdmin").addEventListener("click", async () => {
+    const custom = document.getElementById("customAdminCode").value.trim();
+    if (custom.length < 4) {
+      toast("新管理员口令至少需要 4 位");
+      return;
+    }
+    try {
+      const zk = await buildZkCodePayload(custom);
+      if (!zk) return;
+      const body = zk.payload.login_token
+        ? { role: "admin", new_login_token: zk.payload.login_token, new_envelope: zk.payload.envelope }
+        : { role: "admin", new_code: custom };
+      await api("/api/cloud/admin/rotate-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      document.getElementById("customAdminCode").value = "";
+      toast("管理员口令已更新（本地重封密钥信封，当前会话已续签）");
+      await loadOverview(true);
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+
+  document.getElementById("btnSaveVlmPolicy").addEventListener("click", async () => {
+    try {
+      await api("/api/cloud/admin/vlm-policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: document.getElementById("chkVlmEnabled").checked,
+          allow_collab: document.getElementById("chkVlmCollab").checked,
+          daily_budget_cny: Number(document.getElementById("inpBudgetCny").value || 0),
+          daily_max_calls: Number(document.getElementById("inpMaxCalls").value || 0)
+        })
+      });
+      toast("VLM API 预算与权限策略已保存");
+      await loadOverview(true);
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+
+  loadOverview(true);
+  setInterval(() => loadOverview(false), 15000);
+})();
+</script>
+</body>
+</html>

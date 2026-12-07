@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>自动改卷 · 纯净看图</title>
+<link rel="stylesheet" href="/cloud/static/cloud.css">
+<script src="/cloud/static/cloud_crypto.js"></script>
+</head>
+<body class="gallery-body">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="btn btn-sm" href="/" title="返回云端管理大厅">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        <span>返回大厅</span>
+      </a>
+      <span id="galBatchPill" class="role-pill admin">加载中</span>
+      <span id="galBatchTitle" class="topbar-title">纯净看图</span>
+    </div>
+    <div class="topbar-right">
+      <div id="galStageSwitch" class="view-switch" role="group" aria-label="阶段切换"></div>
+      <div class="view-switch" role="group" aria-label="网格密度">
+        <button class="view-switch-btn active" type="button" data-density="normal">舒适</button>
+        <button class="view-switch-btn" type="button" data-density="compact">紧凑</button>
+      </div>
+      <a id="galAnnotateLink" class="btn btn-sm" href="#">打开 8900 标框</a>
+    </div>
+  </header>
+
+  <main class="container gallery-container">
+    <section class="gal-meta-card">
+      <div class="gal-meta-top">
+        <div id="galMetaTags" class="gal-meta-tags"></div>
+        <div class="gal-search-wrap">
+          <input id="galSearchInput" type="search" placeholder="搜索图名 / 备注 / 原图名...">
+        </div>
+      </div>
+      <div id="galSubjectPills" class="subject-pill-row"></div>
+      <div class="gal-filter-bar">
+        <div class="gal-status-pills" id="galStatusPills">
+          <button class="filter-chip active" type="button" data-status="all">全部 <span id="cntAll">0</span></button>
+          <button class="filter-chip" type="button" data-status="pending">未审 <span id="cntPending">0</span></button>
+          <button class="filter-chip" type="button" data-status="reviewed">已审 <span id="cntReviewed">0</span></button>
+          <button class="filter-chip" type="button" data-status="special">特殊 <span id="cntSpecial">0</span></button>
+          <button class="filter-chip" type="button" data-status="dup">标记重复 <span id="cntDup">0</span></button>
+        </div>
+        <div class="gal-pager" id="galPagerTop"></div>
+      </div>
+    </section>
+
+    <section id="galGrid" class="gal-grid"></section>
+    <div id="galPagerBottom" class="gal-pager-bottom"></div>
+  </main>
+
+  <!-- 全屏无框灯箱 -->
+  <div id="lightbox" class="lb-backdrop" style="display:none;" role="dialog" aria-modal="true">
+    <div class="lb-shell">
+      <div class="lb-head">
+        <div class="lb-head-left">
+          <span id="lbPos" class="badge badge-admin">1 / 1</span>
+          <strong id="lbStem" class="lb-stem"></strong>
+          <span id="lbSubject" class="badge badge-muted"></span>
+          <span id="lbStatus" class="badge badge-muted"></span>
+        </div>
+        <div class="lb-head-actions">
+          <button id="lbBtnRotate" class="btn btn-xs" type="button" title="旋转预览 90 度（快捷键 R）">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>旋转预览</span>
+          </button>
+          <button id="lbBtnZoom" class="btn btn-xs" type="button">100% 细节</button>
+          <button id="lbBtnFull" class="btn btn-xs" type="button">加载无损原图</button>
+          <a id="lbBtnAnnotate" class="btn btn-primary btn-xs" href="#">去 8900 标框</a>
+          <button id="lbBtnClose" class="btn btn-xs" type="button" aria-label="关闭灯箱">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="lb-stage" id="lbStage">
+        <button id="lbPrev" class="lb-nav lb-prev" type="button" aria-label="上一张">
+          <svg class="ui-ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <div id="lbImgWrap" class="lb-img-wrap">
+          <div id="lbLoading" class="lb-loading">正在本地解密图像...</div>
+          <img id="lbImg" alt="无框原图预览" style="display:none;">
+        </div>
+        <button id="lbNext" class="lb-nav lb-next" type="button" aria-label="下一张">
+          <svg class="ui-ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      </div>
+      <div id="lbMetaBar" class="lb-meta-bar"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+(function () {
+  const STAGE_NAMES = {
+    m1: "M1 整页",
+    m2: "M2 选择题区",
+    m3: "M3 非选答题区",
+    m4: "M4 填空细框"
+  };
+  const PAGE_SIZE = 60;
+  const MAX_CONCURRENT_DECODE = 4;
+
+  const pathSegs = window.location.pathname.split("/").filter(Boolean);
+  const batchId = decodeURIComponent(pathSegs[1] || "");
+  const initParams = new URLSearchParams(window.location.search);
+
+  let curStage = (initParams.get("stage") || "m1").toLowerCase();
+  let curSubject = initParams.get("subject") || "";
+  let curStatus = "all";
+  let curQuery = "";
+  let curPage = 1;
+  let density = "normal";
+
+  let payload = null;
+  let filteredItems = [];
+  let pageBlobUrls = [];
+  let lbBlobUrl = "";
+  let lbIndex = -1;
+  let lbRotateDeg = 0;
+  let lbZoomed = false;
+  let lbFullMode = false;
+  let decodeQueue = [];
+  let activeDecodes = 0;
+  let observer = null;
+  let toastTimer = null;
+
+  function esc(s) {
+    return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  async function fetchDecryptedBlobUrl(url) {
+    const resp = await fetch(url, { cache: "no-store" });
+    if (resp.status === 401) {
+      window.location.href = "/login?expired=1";
+      throw new Error("未登录");
+    }
+    if (!resp.ok) throw new Error("加载失败 " + resp.status);
+    const isEnc = resp.headers.get("X-AG-Enc") === "1";
+    const mime = resp.headers.get("X-AG-Mime") || resp.headers.get("Content-Type") || "image/webp";
+    const buf = await resp.arrayBuffer();
+    if (isEnc) {
+      if (!window.CloudCrypto) throw new Error("缺少端侧解密引擎");
+      const dk = window.CloudCrypto.loadDataKey();
+      if (!dk) {
+        window.location.href = "/login?unlock=1&next=" + encodeURIComponent(window.location.pathname + window.location.search);
+        throw new Error("请重新输入口令解锁端侧密钥");
+      }
+      const plain = window.CloudCrypto.decryptBytes(new Uint8Array(buf), dk);
+      return URL.createObjectURL(new Blob([plain], { type: mime }));
+    }
+    return URL.createObjectURL(new Blob([buf], { type: mime }));
+  }
+
+  function revokePageBlobs() {
+    decodeQueue = [];
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    for (const u of pageBlobUrls) {
+      try { URL.revokeObjectURL(u); } catch (_) {}
+    }
+    pageBlobUrls = [];
+  }
+
+  function pumpDecodeQueue() {
+    while (activeDecodes < MAX_CONCURRENT_DECODE && decodeQueue.length > 0) {
+      const task = decodeQueue.shift();
+      if (!task || !task.imgEl || !document.body.contains(task.imgEl)) continue;
+      activeDecodes += 1;
+      fetchDecryptedBlobUrl(task.url).then(blobUrl => {
+        if (!document.body.contains(task.imgEl)) {
+          try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+          return;
+        }
+        pageBlobUrls.push(blobUrl);
+        task.imgEl.src = blobUrl;
+        task.imgEl.classList.add("loaded");
+        if (task.phEl) task.phEl.style.display = "none";
+      }).catch(() => {
+        if (task.phEl) task.phEl.textContent = "加载失败";
+      }).finally(() => {
+        activeDecodes = Math.max(0, activeDecodes - 1);
+        pumpDecodeQueue();
+      });
+    }
+  }
+
+  function statusLabel(it) {
+    if (it.special) return { cls: "badge-danger", text: "特殊" };
+    if (it.reviewed) return { cls: "badge-ok", text: it.status || "已审" };
+    return { cls: "badge-warn", text: "未审" };
+  }
+
+  function syncUrlQuery() {
+    const p = new URLSearchParams();
+    if (curStage && curStage !== "m1") p.set("stage", curStage);
+    if (curSubject) p.set("subject", curSubject);
+    const qs = p.toString();
+    const target = window.location.pathname + (qs ? ("?" + qs) : "");
+    window.history.replaceState(null, "", target);
+  }
+
+  function applyFilters(resetPage) {
+    if (!payload) return;
+    const all = payload.items || [];
+    const bySubj = curSubject ? all.filter(it => it.subject === curSubject) : all;
+    const q = curQuery.trim().toLowerCase();
+    const byQ = q
+      ? bySubj.filter(it =>
+          (it.stem || "").toLowerCase().includes(q)
+          || (it.note || "").toLowerCase().includes(q)
+          || (it.orig_name || "").toLowerCase().includes(q)
+          || (it.captured_at || "").toLowerCase().includes(q)
+        )
+      : bySubj;
+
+    document.getElementById("cntAll").textContent = String(byQ.length);
+    document.getElementById("cntPending").textContent = String(byQ.filter(x => !x.reviewed && !x.special).length);
+    document.getElementById("cntReviewed").textContent = String(byQ.filter(x => x.reviewed && !x.special).length);
+    document.getElementById("cntSpecial").textContent = String(byQ.filter(x => x.special).length);
+    document.getElementById("cntDup").textContent = String(byQ.filter(x => !!x.duplicate_of).length);
+
+    if (curStatus === "pending") filteredItems = byQ.filter(x => !x.reviewed && !x.special);
+    else if (curStatus === "reviewed") filteredItems = byQ.filter(x => x.reviewed && !x.special);
+    else if (curStatus === "special") filteredItems = byQ.filter(x => x.special);
+    else if (curStatus === "dup") filteredItems = byQ.filter(x => !!x.duplicate_of);
+    else filteredItems = byQ;
+
+    if (resetPage) curPage = 1;
+    const maxPage = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
+    if (curPage > maxPage) curPage = maxPage;
+
+    const scopeTarget = curSubject ? (curStage + "@" + batchId + ":" + curSubject) : (curStage + "@" + batchId);
+    document.getElementById("galAnnotateLink").href = "/a/" + encodeURIComponent(scopeTarget) + "/";
+
+    renderGrid();
+  }
+
+  function renderPagerHtml(total, page, maxPage) {
+    if (total <= 0) return `<span class="gal-pager-info">0 张</span>`;
+    const start = (page - 1) * PAGE_SIZE + 1;
+    const end = Math.min(total, page * PAGE_SIZE);
+    return `
+      <span class="gal-pager-info">第 ${start}-${end} 张 / 共 ${total} 张</span>
+      <button class="btn btn-xs" type="button" data-page-act="prev" ${page <= 1 ? "disabled" : ""}>上一页</button>
+      <span class="gal-pager-num">${page} / ${maxPage}</span>
+      <button class="btn btn-xs" type="button" data-page-act="next" ${page >= maxPage ? "disabled" : ""}>下一页</button>
+    `;
+  }
+
+  function bindPagerEvents(container) {
+    container.querySelectorAll("[data-page-act]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const maxPage = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
+        if (btn.dataset.pageAct === "prev" && curPage > 1) curPage -= 1;
+        if (btn.dataset.pageAct === "next" && curPage < maxPage) curPage += 1;
+        renderGrid();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+  }
+
+  function renderGrid() {
+    revokePageBlobs();
+    const grid = document.getElementById("galGrid");
+    grid.className = "gal-grid" + (density === "compact" ? " compact" : "");
+    const total = filteredItems.length;
+    const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const pagerHtml = renderPagerHtml(total, curPage, maxPage);
+    const pTop = document.getElementById("galPagerTop");
+    const pBot = document.getElementById("galPagerBottom");
+    pTop.innerHTML = pagerHtml;
+    pBot.innerHTML = total > PAGE_SIZE ? pagerHtml : "";
+    bindPagerEvents(pTop);
+    bindPagerEvents(pBot);
+
+    if (!total) {
+      grid.innerHTML = `<div class="empty-box" style="grid-column:1/-1;">当前筛选条件下暂无图片。</div>`;
+      return;
+    }
+
+    const startIdx = (curPage - 1) * PAGE_SIZE;
+    const slice = filteredItems.slice(startIdx, startIdx + PAGE_SIZE);
+
+    grid.innerHTML = slice.map((it, offset) => {
+      const globalIdx = startIdx + offset;
+      const st = statusLabel(it);
+      const dupTag = it.duplicate_of ? `<span class="badge badge-warn" title="重复于 ${esc(it.duplicate_of)}">重复</span>` : "";
+      const rotStyle = it.rotation ? ` style="transform:rotate(${it.rotation}deg);"` : "";
+      return `
+        <article class="gal-card" data-idx="${globalIdx}">
+          <div class="gal-thumb-box">
+            <div class="gal-thumb-ph">解密中...</div>
+            <img class="gal-thumb-img" alt="${esc(it.stem)}" data-src="${esc(it.preview_url)}"${rotStyle}>
+            <span class="gal-subj-tag">${esc(it.subject)}</span>
+          </div>
+          <div class="gal-card-foot">
+            <div class="gal-stem" title="${esc(it.stem)}">${esc(it.stem)}</div>
+            <div class="gal-card-sub">
+              <span class="badge ${st.cls}">${esc(st.text)}</span>
+              ${dupTag}
+              <span class="gal-time">${esc(it.captured_at || it.ingested_at || "")}</span>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join("");
+
+    observer = new IntersectionObserver(entries => {
+      entries.forEach(ent => {
+        if (!ent.isIntersecting) return;
+        const card = ent.target;
+        observer.unobserve(card);
+        const imgEl = card.querySelector("img.gal-thumb-img");
+        const phEl = card.querySelector(".gal-thumb-ph");
+        if (imgEl && imgEl.dataset.src && !imgEl.dataset.queued) {
+          imgEl.dataset.queued = "1";
+          decodeQueue.push({ url: imgEl.dataset.src, imgEl, phEl });
+          pumpDecodeQueue();
+        }
+      });
+    }, { rootMargin: "240px 0px" });
+
+    grid.querySelectorAll(".gal-card").forEach(card => {
+      observer.observe(card);
+      card.addEventListener("click", () => openLightbox(Number(card.dataset.idx)));
+    });
+  }
+
+  function renderHeader() {
+    const b = payload.batch || {};
+    document.title = (b.batch_id || batchId) + " · 纯净看图 · 自动改卷";
+    document.getElementById("galBatchPill").textContent = b.batch_id || batchId;
+    document.getElementById("galBatchTitle").textContent = (b.display_name && b.display_name !== b.batch_id)
+      ? (b.display_name + " · 纯净看图")
+      : "纯净看图（无标框）";
+
+    const tags = [];
+    if (b.ingested_date) tags.push(`<span class="meta-chip">入库日期：${esc(b.ingested_date)}</span>`);
+    if (b.captured_range) tags.push(`<span class="meta-chip">采集时间：${esc(b.captured_range)}</span>`);
+    if (b.source_type) tags.push(`<span class="meta-chip">来源：${esc(b.source_type)}</span>`);
+    if (b.note) tags.push(`<span class="meta-chip meta-chip-muted">${esc(b.note)}</span>`);
+    document.getElementById("galMetaTags").innerHTML = tags.join("");
+
+    const stWrap = document.getElementById("galStageSwitch");
+    stWrap.innerHTML = (payload.available_stages || []).map(st => `
+      <button class="view-switch-btn ${st === curStage ? "active" : ""}" type="button" data-stage="${esc(st)}">${esc(STAGE_NAMES[st] || st.toUpperCase())}</button>
+    `).join("");
+    stWrap.querySelectorAll("[data-stage]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.stage === curStage) return;
+        curStage = btn.dataset.stage;
+        syncUrlQuery();
+        loadGallery();
+      });
+    });
+
+    const subs = payload.subjects || [];
+    const totalAll = (payload.items || []).length;
+    const pillsWrap = document.getElementById("galSubjectPills");
+    let pillsHtml = `
+      <button class="subject-pill ${!curSubject ? "active" : ""}" type="button" data-subj="">
+        <span>全部学科</span>
+        <span class="subject-pill-cnt">${totalAll}</span>
+      </button>
+    `;
+    subs.forEach(s => {
+      pillsHtml += `
+        <button class="subject-pill ${curSubject === s.subject ? "active" : ""}" type="button" data-subj="${esc(s.subject)}">
+          <span>${esc(s.subject)}</span>
+          <span class="subject-pill-cnt">${s.reviewed}/${s.total}</span>
+        </button>
+      `;
+    });
+    pillsWrap.innerHTML = pillsHtml;
+    pillsWrap.querySelectorAll("[data-subj]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        curSubject = btn.dataset.subj || "";
+        pillsWrap.querySelectorAll("[data-subj]").forEach(b => b.classList.toggle("active", b === btn));
+        syncUrlQuery();
+        applyFilters(true);
+      });
+    });
+  }
+
+  function closeLightbox() {
+    document.getElementById("lightbox").style.display = "none";
+    document.body.style.overflow = "";
+    if (lbBlobUrl) {
+      try { URL.revokeObjectURL(lbBlobUrl); } catch (_) {}
+      lbBlobUrl = "";
+    }
+    lbIndex = -1;
+  }
+
+  function applyLbTransform() {
+    const img = document.getElementById("lbImg");
+    const wrap = document.getElementById("lbImgWrap");
+    img.style.transform = lbRotateDeg ? ("rotate(" + lbRotateDeg + "deg)") : "";
+    wrap.classList.toggle("zoomed", lbZoomed);
+    document.getElementById("lbBtnZoom").textContent = lbZoomed ? "适应屏幕" : "100% 细节";
+  }
+
+  async function renderLightboxItem() {
+    if (lbIndex < 0 || lbIndex >= filteredItems.length) return;
+    const it = filteredItems[lbIndex];
+    const st = statusLabel(it);
+    document.getElementById("lbPos").textContent = (lbIndex + 1) + " / " + filteredItems.length;
+    document.getElementById("lbStem").textContent = it.stem;
+    document.getElementById("lbSubject").textContent = it.subject;
+    const stEl = document.getElementById("lbStatus");
+    stEl.className = "badge " + st.cls;
+    stEl.textContent = st.text;
+    document.getElementById("lbBtnAnnotate").href = it.annotator_url;
+    document.getElementById("lbBtnFull").textContent = lbFullMode ? "切换轻量预览" : "加载无损原图";
+    document.getElementById("lbPrev").disabled = lbIndex <= 0;
+    document.getElementById("lbNext").disabled = lbIndex >= filteredItems.length - 1;
+
+    const metaParts = [];
+    if (it.captured_at) metaParts.push("采集：" + it.captured_at);
+    if (it.ingested_at) metaParts.push("入库：" + it.ingested_at);
+    if (it.source_type) metaParts.push("来源：" + it.source_type);
+    if (it.side) metaParts.push("页码面：" + it.side);
+    if (it.width && it.height) metaParts.push("尺寸：" + it.width + "×" + it.height);
+    if (it.boxes) metaParts.push("标注框：" + it.boxes + " 个（此处已隐藏）");
+    if (it.duplicate_of) metaParts.push("重复于：" + it.duplicate_of);
+    if (it.note) metaParts.push("备注：" + it.note);
+    document.getElementById("lbMetaBar").textContent = metaParts.join("  ·  ");
+
+    const imgEl = document.getElementById("lbImg");
+    const loadingEl = document.getElementById("lbLoading");
+    imgEl.style.display = "none";
+    loadingEl.style.display = "block";
+    loadingEl.textContent = lbFullMode ? "正在拉取并解密无损原图..." : "正在本地解密图像...";
+
+    const reqIndex = lbIndex;
+    const reqFull = lbFullMode;
+    try {
+      const blobUrl = await fetchDecryptedBlobUrl(reqFull ? it.full_url : it.preview_url);
+      if (lbIndex !== reqIndex || lbFullMode !== reqFull) {
+        try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+        return;
+      }
+      if (lbBlobUrl) {
+        try { URL.revokeObjectURL(lbBlobUrl); } catch (_) {}
+      }
+      lbBlobUrl = blobUrl;
+      imgEl.src = blobUrl;
+      imgEl.style.display = "block";
+      loadingEl.style.display = "none";
+      applyLbTransform();
+    } catch (e) {
+      loadingEl.textContent = e.message || "图像加载失败";
+    }
+  }
+
+  function openLightbox(idx) {
+    if (idx < 0 || idx >= filteredItems.length) return;
+    lbIndex = idx;
+    lbRotateDeg = Number(filteredItems[idx].rotation || 0);
+    lbZoomed = false;
+    lbFullMode = false;
+    document.getElementById("lightbox").style.display = "flex";
+    document.body.style.overflow = "hidden";
+    renderLightboxItem();
+  }
+
+  async function loadGallery() {
+    const grid = document.getElementById("galGrid");
+    grid.innerHTML = `<div class="empty-box" style="grid-column:1/-1;">正在加载批次图像清单...</div>`;
+    try {
+      const resp = await fetch("/api/cloud/gallery/" + encodeURIComponent(batchId) + "?stage=" + encodeURIComponent(curStage), { cache: "no-store" });
+      if (resp.status === 401) {
+        window.location.href = "/login?expired=1";
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ("请求失败 " + resp.status));
+      if (data.crypto_enabled && window.CloudCrypto && !window.CloudCrypto.loadDataKey()) {
+        window.location.href = "/login?unlock=1&next=" + encodeURIComponent(window.location.pathname + window.location.search);
+        return;
+      }
+      payload = data;
+      curStage = data.stage || curStage;
+      if (curSubject && !(data.subjects || []).some(s => s.subject === curSubject)) {
+        curSubject = "";
+      }
+      renderHeader();
+      applyFilters(true);
+    } catch (e) {
+      grid.innerHTML = `<div class="empty-box" style="grid-column:1/-1;">${esc(e.message || "加载失败")}</div>`;
+    }
+  }
+
+  document.getElementById("galStatusPills").querySelectorAll("[data-status]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      curStatus = btn.dataset.status || "all";
+      document.getElementById("galStatusPills").querySelectorAll("[data-status]").forEach(b => b.classList.toggle("active", b === btn));
+      applyFilters(true);
+    });
+  });
+
+  document.getElementById("galSearchInput").addEventListener("input", function () {
+    curQuery = this.value || "";
+    applyFilters(true);
+  });
+
+  document.querySelectorAll("[data-density]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      density = btn.dataset.density || "normal";
+      document.querySelectorAll("[data-density]").forEach(b => b.classList.toggle("active", b === btn));
+      document.getElementById("galGrid").className = "gal-grid" + (density === "compact" ? " compact" : "");
+    });
+  });
+
+  document.getElementById("lbBtnClose").addEventListener("click", closeLightbox);
+  document.getElementById("lightbox").addEventListener("click", ev => {
+    if (ev.target && ev.target.id === "lightbox") closeLightbox();
+  });
+  document.getElementById("lbPrev").addEventListener("click", () => {
+    if (lbIndex > 0) {
+      lbIndex -= 1;
+      lbRotateDeg = Number(filteredItems[lbIndex].rotation || 0);
+      lbZoomed = false;
+      lbFullMode = false;
+      renderLightboxItem();
+    }
+  });
+  document.getElementById("lbNext").addEventListener("click", () => {
+    if (lbIndex < filteredItems.length - 1) {
+      lbIndex += 1;
+      lbRotateDeg = Number(filteredItems[lbIndex].rotation || 0);
+      lbZoomed = false;
+      lbFullMode = false;
+      renderLightboxItem();
+    }
+  });
+  document.getElementById("lbBtnRotate").addEventListener("click", () => {
+    lbRotateDeg = (lbRotateDeg + 90) % 360;
+    applyLbTransform();
+  });
+  document.getElementById("lbBtnZoom").addEventListener("click", () => {
+    lbZoomed = !lbZoomed;
+    applyLbTransform();
+  });
+  document.getElementById("lbBtnFull").addEventListener("click", () => {
+    lbFullMode = !lbFullMode;
+    renderLightboxItem();
+  });
+
+  document.addEventListener("keydown", ev => {
+    if (lbIndex < 0) return;
+    if (ev.key === "Escape") { closeLightbox(); }
+    else if (ev.key === "ArrowLeft") { document.getElementById("lbPrev").click(); }
+    else if (ev.key === "ArrowRight") { document.getElementById("lbNext").click(); }
+    else if (ev.key === "r" || ev.key === "R") { document.getElementById("lbBtnRotate").click(); }
+  });
+
+  loadGallery();
+})();
+</script>
+</body>
+</html>

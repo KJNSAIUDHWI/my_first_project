@@ -30,3 +30,4 @@ matplotlib>=3.9.0
 psutil>=6.0.0
 tqdm>=4.66.0
 safetensors>=0.4.5
+cryptography>=42.0.0              # 云端协作零知识端侧加密（ChaCha20-Poly1305）

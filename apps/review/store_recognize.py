@@ -2,6 +2,7 @@
 """审校单/连贯多子框即时重识别与手动框批量 VLM 识别 Mixin。"""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import time
@@ -29,6 +30,7 @@ class ReviewRecognizeMixin:
         targets: list[dict],
         reviewer: str = '审阅员',
         client_factory=None,
+        crop_image_b64: str | None = None,
     ) -> dict:
         """大框内真子集小框精准局部重识别（支持单空与几何连续多空，绝不改动原 YOLO 大框，绝不传标准答案）。"""
         from engine.exam_schema import get_effective_fill_answers, format_answers_as_text
@@ -56,7 +58,8 @@ class ReviewRecognizeMixin:
                 if not isinstance(pbox, list) or len(pbox) != 4:
                     raise ValueError('父大框坐标缺失')
                 img_path = self.folder / (page.get('image') or '')
-                if not img_path.is_file():
+                has_mem_crop = bool(str(crop_image_b64 or '').strip())
+                if not has_mem_crop and not img_path.is_file():
                     raise ValueError('页面原图缺失')
 
                 # 强制约束真子集：裁切在父大框范围内
@@ -91,18 +94,28 @@ class ReviewRecognizeMixin:
                         clean_targets = [{'sub': ordered_slots[k][0], 'blank': ordered_slots[k][1]} for k in idxs_sorted]
 
                 qno = str(((item.get('transcription') or {}).get('question_number') if isinstance(item.get('transcription'), dict) else '') or item.get('number') or '').strip()
-                with Image.open(img_path) as full_im:
-                    rgb_im = full_im.convert('RGB')
-                    w, h = rgb_im.size
-                    crop_rect = (
-                        max(0, int(round(cx1))),
-                        max(0, int(round(cy1))),
-                        min(w, int(round(cx2))),
-                        min(h, int(round(cy2))),
-                    )
-                    if crop_rect[2] <= crop_rect[0] or crop_rect[3] <= crop_rect[1]:
-                        raise ValueError('局部裁切区域无效')
-                    sub_im = rgb_im.crop(crop_rect)
+                if has_mem_crop:
+                    raw_b64 = str(crop_image_b64 or '').strip()
+                    if ',' in raw_b64:
+                        raw_b64 = raw_b64.split(',', 1)[1]
+                    try:
+                        with Image.open(io.BytesIO(base64.b64decode(raw_b64))) as mem_im:
+                            sub_im = mem_im.convert('RGB')
+                    except Exception as exc:
+                        raise ValueError(f'前端裁切图解码失败：{exc}') from exc
+                else:
+                    with Image.open(img_path) as full_im:
+                        rgb_im = full_im.convert('RGB')
+                        w, h = rgb_im.size
+                        crop_rect = (
+                            max(0, int(round(cx1))),
+                            max(0, int(round(cy1))),
+                            min(w, int(round(cx2))),
+                            min(h, int(round(cy2))),
+                        )
+                        if crop_rect[2] <= crop_rect[0] or crop_rect[3] <= crop_rect[1]:
+                            raise ValueError('局部裁切区域无效')
+                        sub_im = rgb_im.crop(crop_rect)
 
             # 释放 store.lock 执行网络 VLM 调用，避免阻塞其他页读写（仍持有 page_lock 防止同页竞争）
             try:
@@ -513,7 +526,8 @@ class ReviewRecognizeMixin:
                 raise ValueError('目标试卷页不存在：' + page_id)
             img_rel = str(page.get('image') or '')
             img_path = (self.folder / img_rel).resolve()
-            if not img_rel or not img_path.is_relative_to(self.folder) or not img_path.is_file():
+            mem_crop_b64 = str(request.get('crop_image_b64') or '').strip()
+            if not mem_crop_b64 and (not img_rel or not img_path.is_relative_to(self.folder) or not img_path.is_file()):
                 raise ValueError('找不到该页工作图，无法裁图调用 API 标框')
 
             p_boxes = list(page.get('boxes') or [])
@@ -550,19 +564,35 @@ class ReviewRecognizeMixin:
             if py1 > py2:
                 py1, py2 = py2, py1
 
-            with Image.open(img_path) as im_raw:
-                rgb_im = im_raw.convert('RGB')
-                pw, ph = rgb_im.size
-                if target == 'm4':
-                    cx1, cy1, cx2, cy2 = pad_thin_crop_bounds([px1, py1, px2, py2], pw, ph, min_h=38, pad_x=4, pad_bottom=4)
+            if mem_crop_b64:
+                raw_b64 = mem_crop_b64.split(',', 1)[1] if ',' in mem_crop_b64 else mem_crop_b64
+                try:
+                    with Image.open(io.BytesIO(base64.b64decode(raw_b64))) as mem_im:
+                        crop_im = mem_im.convert('RGB')
+                except Exception as exc:
+                    raise ValueError(f'前端裁切图解码失败：{exc}') from exc
+                crect = request.get('crop_rect')
+                if isinstance(crect, list) and len(crect) == 4:
+                    cx1, cy1, cx2, cy2 = [int(round(float(v))) for v in crect]
                 else:
-                    cx1 = max(0, min(pw - 1, int(round(px1))))
-                    cy1 = max(0, min(ph - 1, int(round(py1))))
-                    cx2 = max(cx1 + 1, min(pw, int(round(px2))))
-                    cy2 = max(cy1 + 1, min(ph, int(round(py2))))
+                    cx1, cy1, cx2, cy2 = int(round(px1)), int(round(py1)), int(round(px2)), int(round(py2))
                 if (cx2 - cx1) < 16 or (cy2 - cy1) < 14:
+                    crop_im.close()
                     raise ValueError('选中的父框区域过小，无法调用 API 标框')
-                crop_im = rgb_im.crop((cx1, cy1, cx2, cy2))
+            else:
+                with Image.open(img_path) as im_raw:
+                    rgb_im = im_raw.convert('RGB')
+                    pw, ph = rgb_im.size
+                    if target == 'm4':
+                        cx1, cy1, cx2, cy2 = pad_thin_crop_bounds([px1, py1, px2, py2], pw, ph, min_h=38, pad_x=4, pad_bottom=4)
+                    else:
+                        cx1 = max(0, min(pw - 1, int(round(px1))))
+                        cy1 = max(0, min(ph - 1, int(round(py1))))
+                        cx2 = max(cx1 + 1, min(pw, int(round(px2))))
+                        cy2 = max(cy1 + 1, min(ph, int(round(py2))))
+                    if (cx2 - cx1) < 16 or (cy2 - cy1) < 14:
+                        raise ValueError('选中的父框区域过小，无法调用 API 标框')
+                    crop_im = rgb_im.crop((cx1, cy1, cx2, cy2))
 
         # 释放 store.lock 执行 VLM API 推理，避免阻塞其他页读写
         try:

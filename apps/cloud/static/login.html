@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>自动改卷 · 云端工作台</title>
+<link rel="stylesheet" href="/cloud/static/cloud.css">
+<script src="/cloud/static/cloud_crypto.js"></script>
+</head>
+<body class="login-page">
+  <div class="login-card">
+    <div class="login-brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="ui-ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+      </span>
+      <div>
+        <h1>自动改卷 · 云端工作台</h1>
+        <p>输入任务口令直接开审，或输入管理口令进入后台</p>
+      </div>
+    </div>
+
+    <div id="alertBox" class="alert"></div>
+    <div id="autoBox" class="login-auto-box">正在校验任务口令并直达审核界面…</div>
+
+    <form id="loginForm" autocomplete="off">
+      <div class="field">
+        <label for="codeInput">访问口令</label>
+        <input id="codeInput" name="code" type="password" placeholder="请输入任务口令或管理员口令" required autofocus>
+      </div>
+      <div class="field field-subtle">
+        <label for="nickInput">协作署名（选填，多人同审时用于区分）</label>
+        <input id="nickInput" name="nickname" type="text" maxlength="20" placeholder="留空自动分配，随时可改">
+      </div>
+      <button id="submitBtn" class="btn btn-primary btn-block" type="submit">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+        <span>立即进入</span>
+      </button>
+    </form>
+
+    <div class="login-foot">私有加密协作空间 · 图像仅在当前浏览器本地解密</div>
+  </div>
+
+<script>
+(function () {
+  const qs = new URLSearchParams(window.location.search);
+  const hashRaw = (window.location.hash || "").replace(/^#/, "");
+  const hashParams = new URLSearchParams(hashRaw);
+  const codeInput = document.getElementById("codeInput");
+  const nickInput = document.getElementById("nickInput");
+  const alertBox = document.getElementById("alertBox");
+  const autoBox = document.getElementById("autoBox");
+  const loginForm = document.getElementById("loginForm");
+  const submitBtn = document.getElementById("submitBtn");
+  let authParamsPromise = null;
+
+  function loadAuthParams() {
+    if (!authParamsPromise) {
+      authParamsPromise = fetch("/api/cloud/auth-params", { cache: "no-store" })
+        .then(r => r.json())
+        .catch(() => ({ crypto_enabled: false }));
+    }
+    return authParamsPromise;
+  }
+  loadAuthParams();
+
+  function explicitNextUrl() {
+    const nxt = String(qs.get("next") || "").trim();
+    if (nxt.startsWith("/") && !nxt.startsWith("//") && !nxt.startsWith("/login") && nxt !== "/") {
+      return nxt;
+    }
+    return "";
+  }
+
+  function showAlert(msg, kind) {
+    alertBox.textContent = msg;
+    alertBox.className = "alert show " + (kind || "alert-err");
+  }
+
+  function clearAlert() {
+    alertBox.textContent = "";
+    alertBox.className = "alert";
+  }
+
+  try {
+    const savedNick = localStorage.getItem("cloudNickname") || localStorage.getItem("reviewUserName") || "";
+    if (savedNick) nickInput.value = savedNick;
+  } catch (_) {}
+
+  if (qs.get("unlock") === "1") {
+    showAlert("新标签页需要输入口令以在本地浏览器中解锁加密图像。", "alert-warn");
+  } else if (qs.get("expired") === "1") {
+    showAlert("登录状态已过期或任务口令已更新，请重新输入口令。", "alert-warn");
+  }
+
+  async function performLogin(rawCode, { isAuto = false } = {}) {
+    const code = String(rawCode || "").trim();
+    const nickname = nickInput.value.trim();
+    if (!code) {
+      showAlert("请输入访问口令", "alert-err");
+      return;
+    }
+    clearAlert();
+    submitBtn.disabled = true;
+    if (isAuto) {
+      autoBox.classList.add("show");
+      loginForm.style.display = "none";
+    }
+    try {
+      const params = await loadAuthParams();
+      let payload;
+      let unlockKey = null;
+      if (params && params.crypto_enabled && params.kdf_salt && window.CloudCrypto) {
+        const derived = await window.CloudCrypto.derivePasscodeKeys(code, params.kdf_salt, params.kdf_iters);
+        unlockKey = derived.unlockKey;
+        payload = {
+          login_token: derived.loginToken,
+          nickname
+        };
+      } else {
+        payload = { code, nickname };
+      }
+
+      const resp = await fetch("/api/cloud/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        autoBox.classList.remove("show");
+        loginForm.style.display = "";
+        showAlert(data.error || ("口令校验失败 (" + resp.status + ")"), "alert-err");
+        submitBtn.disabled = false;
+        codeInput.focus();
+        return;
+      }
+      if (data.crypto_enabled && data.key_envelope && unlockKey && window.CloudCrypto) {
+        try {
+          const dk = window.CloudCrypto.openKeyEnvelope(data.key_envelope, unlockKey);
+          window.CloudCrypto.saveDataKey(dk);
+        } catch (_) {
+          autoBox.classList.remove("show");
+          loginForm.style.display = "";
+          showAlert("本地解锁密钥信封失败，请联系管理员重新生成口令", "alert-err");
+          submitBtn.disabled = false;
+          return;
+        }
+      }
+      if (data.nickname) {
+        try {
+          localStorage.setItem("cloudNickname", data.nickname);
+          localStorage.setItem("reviewUserName", data.nickname);
+          localStorage.setItem("annotationReviewerName", data.nickname);
+        } catch (_) {}
+      }
+      const nxt = explicitNextUrl();
+      const target = nxt || data.landing_url || "/";
+      window.location.replace(target);
+    } catch (_) {
+      autoBox.classList.remove("show");
+      loginForm.style.display = "";
+      showAlert("网络连接异常，请稍后重试", "alert-err");
+      submitBtn.disabled = false;
+    }
+  }
+
+  // 一键直达邀请链接：读取 URL #code= 后立即清除地址栏，不经服务器直达开审
+  const hashCode = (hashParams.get("code") || "").trim();
+  const queryCode = (qs.get("code") || "").trim();
+  if (hashCode || queryCode) {
+    try {
+      const cleanPath = "/login" + (explicitNextUrl() ? ("?next=" + encodeURIComponent(explicitNextUrl())) : "");
+      window.history.replaceState(null, "", cleanPath);
+    } catch (_) {}
+    if (hashCode) {
+      codeInput.value = hashCode;
+      performLogin(hashCode, { isAuto: true });
+    } else if (queryCode) {
+      codeInput.value = queryCode;
+      codeInput.type = "text";
+      if (qs.get("expired") !== "1" && qs.get("unlock") !== "1") {
+        performLogin(queryCode, { isAuto: true });
+      }
+    }
+  }
+
+  loginForm.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    performLogin(codeInput.value, { isAuto: false });
+  });
+})();
+</script>
+</body>
+</html>

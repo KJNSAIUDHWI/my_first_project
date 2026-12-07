@@ -524,7 +524,7 @@ document.getElementById('dsSelect').onchange = async e => {
 async function loadList() {
   const d = await (await fetch('/api/list')).json();
   if (labelMode === null) {
-    const dataset = d.data.replace(/\\/g, '/').split('/').pop();
+    const dataset = d.data.replace(/\\/g, '/').split('/').pop().split('@')[0];
     setLabelMode(LABEL_MODES[dataset] ? dataset : 'all');
   }
   let items = d.items;
@@ -545,10 +545,15 @@ async function loadList() {
   if (state.list.length) {
     let startIdx = 0;
     try {
-      const targetStem = (typeof location !== 'undefined' && location.search) ? new URLSearchParams(location.search).get('stem') : '';
+      const params = (typeof location !== 'undefined' && location.search) ? new URLSearchParams(location.search) : null;
+      const targetStem = params ? params.get('stem') : '';
       if (targetStem && !state._stemApplied) {
         const hit = state.list.findIndex(x => x.stem === targetStem);
         if (hit >= 0) { startIdx = hit; state._stemApplied = true; }
+      } else if (params && params.get('auto_claim') === '1' && !state._autoClaimApplied && (state.counts.pending || 0) > 0) {
+        state._autoClaimApplied = true;
+        await claimNextUnreviewed();
+        return;
       }
     } catch (_) {}
     await loadImage(startIdx);
@@ -557,7 +562,7 @@ async function loadList() {
     state.idx = 0; state.img = null; state.boxes = []; state.original = '[]'; state.selected = -1;
     document.getElementById('pos').textContent = '0/0';
     document.getElementById('curName').textContent = '';
-    document.getElementById('curStatus').textContent = '当前分类暂无图片';
+    document.getElementById('curStatus').textContent = FILTER === 'pending' ? '当前待审图片已全部审完！' : '当前分类暂无图片';
     draw(); renderBoxList();
   }
 }

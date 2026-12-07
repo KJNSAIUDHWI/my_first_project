@@ -209,6 +209,7 @@ def handle_post(self, ctx):
                 targets=value.get('targets') or [],
                 reviewer=str(value.get('reviewer') or ('AI助手' if is_cli else '审阅员')),
                 client_factory=client_factory,
+                crop_image_b64=value.get('crop_image_b64'),
             )
             _, grading_now = _load_grading_snapshot(None, out.get('feedback'))
             out['grading'] = grading_now
